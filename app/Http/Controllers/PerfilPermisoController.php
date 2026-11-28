@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\Concerns\AuditsOwnerRecord;
 use App\Support\ServerError;
+use App\Support\VeolabLanguage;
 use App\Support\VeolabPermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +21,10 @@ use Illuminate\Validation\ValidationException;
  * {"permisos": [{"funcionalidad", "acceso", "especial"}]} cambia solo las
  * indicadas; los grupos se recalculan y las funcionalidades de módulos no
  * visibles se conservan. Se audita sobre el perfil (campo ACCPYF).
+ *
+ * El grupo WEB (portal web) no se lista ni se cambia: todo perfil lo tiene
+ * siempre (VeolabPermissions::ensureWeb, también al grabar). Las descripciones
+ * van en el idioma pedido (?idioma= o Accept-Language, VeolabLanguage).
  */
 class PerfilPermisoController extends Controller
 {
@@ -38,7 +43,7 @@ class PerfilPermisoController extends Controller
             return response()->json(['message' => 'Registro no encontrado'], 404);
         }
 
-        $tree = VeolabPermissions::tree();
+        $tree = VeolabPermissions::tree(VeolabLanguage::fromRequest($request));
         $values = VeolabPermissions::values(...$profile);
         $data = $this->permissions($tree, $values);
 
@@ -78,7 +83,7 @@ class PerfilPermisoController extends Controller
                 return response()->json(['message' => 'Registro no encontrado'], 404);
             }
 
-            $tree = VeolabPermissions::tree();
+            $tree = VeolabPermissions::tree(VeolabLanguage::fromRequest($request));
             $before = VeolabPermissions::values(...$profile);
             ksort($before);
             $after = $this->apply($tree, $before, $body['permisos']);
@@ -87,6 +92,7 @@ class PerfilPermisoController extends Controller
                 $this->save($tree, $profile, $after);
                 $this->recordOwnerChange('ACCPER', 'PER1COD', (string) $profile[1], $profile[0], 'ACCPYF');
             }
+            VeolabPermissions::ensureWeb(...$profile);
 
             $db->commit();
 
@@ -130,6 +136,9 @@ class PerfilPermisoController extends Controller
             $code = (string) $change['funcionalidad'];
             if (isset($tree['groups'][$code])) {
                 throw new BusinessRuleException("'{$code}' es un grupo: su acceso se calcula con el de sus funcionalidades");
+            }
+            if (in_array($code, VeolabPermissions::WEB_FUNCTIONS, true)) {
+                throw new BusinessRuleException("'{$code}' es del portal web: todos los perfiles la tienen siempre");
             }
             if (! isset($tree['functions'][$code])) {
                 throw new BusinessRuleException("La funcionalidad '{$code}' no existe o su módulo no está disponible");

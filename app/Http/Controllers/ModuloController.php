@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\VeolabLicense;
+use App\Support\VeolabLanguage;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -28,9 +29,7 @@ class ModuloController extends BaseController
     protected function appendRelatedData(array $rows): array
     {
         $db = DB::connection('dynamic');
-        $texts = $db->table('IDICAD')->where('IDI3COD', 1)
-            ->whereIn('CAD1COD', array_filter(array_column($rows, 'cadena_idioma')))
-            ->pluck('CADCDES', 'CAD1COD');
+        $texts = VeolabLanguage::texts(array_column($rows, 'cadena_idioma'), VeolabLanguage::fromRequest());
 
         foreach ($rows as &$row) {
             $row['descripcion'] = (string) ($texts[$row['cadena_idioma']] ?? $row['codigo']);

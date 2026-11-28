@@ -828,8 +828,10 @@ Cada fila del GET de permisos: `funcionalidad`, `descripcion`, `grupo`,
 `null` sin acceso), `especial` (privilegio especial elegido, 0-7; `null` sin
 acceso), `valor` (la máscara `PYFNACC` tal cual) y `especiales` (opciones de
 privilegio especial de esa funcionalidad: `[{especial, descripcion}]`, de los
-textos `ESP_<funcionalidad>0n`). Las descripciones son las de Veolab en español
-(`IDICAD`). `meta.grupos` lista los grupos visibles con su acceso grabado
+textos `ESP_<funcionalidad>0n`). Las descripciones son las de Veolab (`IDICAD`) en el
+idioma pedido con `?idioma=` (1 español, 2 inglés, 3 catalán, 4 gallego, o `es`/`en`/`ca`/`gl`)
+o, si no, con `Accept-Language` (`VeolabLanguage`); por defecto, y para los textos que falten,
+en español. Igual en `/funcionalidades` y `/modulos`. `meta.grupos` lista los grupos visibles con su acceso grabado
 (`E` si alguna de sus funcionalidades tiene acceso); el PUT también lo devuelve.
 
 PUT: `{ "permisos": [ { "funcionalidad": "LAB_OPE", "acceso": "E", "especial": 2 } ] }`.
@@ -848,7 +850,14 @@ PUT: `{ "permisos": [ { "funcionalidad": "LAB_OPE", "acceso": "E", "especial": 2
 - Se graba con DELETE+INSERT de las filas visibles, como Veolab, y se audita sobre
   el perfil (suceso de fila y de campo `ACCPYF`) solo si algo cambia. La respuesta
   trae la lista completa resultante.
-- Un perfil nuevo no tiene permisos; al borrarlo se borran sus `ACCPYF`.
+- **Portal web** (Veolab 3): el grupo `WEB` (`WEB`, `WEB_RES`, `WEB_DOC`) no se lista y no se
+  puede cambiar (`422`). Todo perfil lo tiene siempre con acceso 3, porque el portal PHP exige
+  esas filas; que haya portal lo decide el módulo `WEB`. `VeolabPermissions::ensureWeb` las
+  añade (y sube a 3 las que tengan 0) al crear o modificar un perfil y al grabar sus permisos,
+  como `SES_AsegurarFuncionalidadesWeb` en el escritorio.
+- `LAB_MUE` (Muestreo, Veolab 3): funcionalidad del grupo Laboratorio sin módulo, de ámbito `W`
+  (solo Veolab Web; el escritorio no la pone en su menú, pero se concede en los perfiles).
+- Un perfil nuevo no tiene más permisos que el portal web; al borrarlo se borran sus `ACCPYF`.
 
 ## 11 quater. Contraseña y firma de usuario
 

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabPermissions;
 use Illuminate\Support\Facades\DB;
 
 class PerfilController extends BaseController
@@ -103,6 +104,19 @@ class PerfilController extends BaseController
             if ($exists) {
                 throw new BusinessRuleException('El código del perfil ya está en uso');
             }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Todo perfil tiene el portal web (WEB, WEB_RES y WEB_DOC con acceso 3),
+     * que no se ve en sus permisos: al crearlo y al modificarlo, como FichaPerfil.
+     */
+    protected function updateAdditionalData(array $data, array $keys): array
+    {
+        if (isset($keys['codigo']) && $keys['codigo'] !== '') {
+            VeolabPermissions::ensureWeb((string) ($keys['delegacion'] ?? ''), (int) $keys['codigo']);
         }
 
         return $data;

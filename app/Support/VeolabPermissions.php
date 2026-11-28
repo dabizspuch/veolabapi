@@ -17,6 +17,11 @@ use Illuminate\Support\Facades\DB;
  * 4..256 = privilegio especial 1..7 (uno solo). Lectura = 1, escritura = 3.
  * Con acceso, Veolab graba siempre un especial (el 0 se guarda como el 1).
  * El grupo se graba con 3 si alguna de sus funcionalidades tiene acceso.
+ *
+ * Veolab 3: el grupo WEB (portal web PHP: WEB, WEB_RES y WEB_DOC) no se ve en
+ * los perfiles y todo perfil lo tiene siempre con acceso 3, porque el portal
+ * exige esas filas en ACCPYF (SES_AsegurarFuncionalidadesWeb, ensureWeb()).
+ * Que haya portal lo decide el módulo WEB.
  */
 class VeolabPermissions
 {
@@ -25,13 +30,18 @@ class VeolabPermissions
     public const ESPECIAL1 = 0x4;
     public const GRUPO = self::ACCESO | self::ESCRITURA;
 
+    /** Grupo oculto del portal web y sus funcionalidades, siempre concedidas. */
+    public const WEB_GROUP = 'WEB';
+    public const WEB_FUNCTIONS = ['WEB', 'WEB_RES', 'WEB_DOC'];
+
     /**
      * Árbol visible: ['groups' => [cod => fila], 'functions' => [cod => fila]]
      * en el orden de Veolab (nivel, FUNNORD). Cada fila lleva codigo,
      * descripcion, grupo, modulo, ambito, exportacion y principal; las
      * funcionalidades además 'especiales' (opciones de privilegio especial).
+     * Los textos van en el idioma pedido (VeolabLanguage), con el español de respaldo.
      */
-    public static function tree(): array
+    public static function tree(int $language = VeolabLanguage::SPANISH): array
     {
         $db = DB::connection('dynamic');
         $database = $db->getDatabaseName();
@@ -43,13 +53,16 @@ class VeolabPermissions
             ->get(['ACCFUN.FUN1COD', 'ACCFUN.FUNCDES', 'ACCFUN.FUNNNIV', 'ACCFUN.FUNNEXP', 'ACCFUN.FUNCWOE',
                 'ACCFUN.FUN2COD', 'ACCMOD.MOD1COD', 'ACCMOD.MODBACT']);
 
-        $texts = self::texts($rows->pluck('FUNCDES')->filter()->unique()->all());
-        $special = self::specialTexts();
+        $texts = VeolabLanguage::texts($rows->pluck('FUNCDES')->filter()->unique()->all(), $language);
+        $special = self::specialTexts($language);
 
         $groups = [];
         $functions = [];
         $licensed = [];
         foreach ($rows as $row) {
+            if (substr((string) $row->FUN1COD, 0, 3) === self::WEB_GROUP) {
+                continue;   // Portal web: no se configura en los perfiles
+            }
             $module = (string) ($row->MOD1COD ?? '');
             if ($module !== '') {
                 if ($row->MODBACT !== 'T') {
@@ -141,27 +154,43 @@ class VeolabPermissions
         return $value | (self::ESPECIAL1 << (max($special, 1) - 1));
     }
 
-    /** Textos de idioma (IDICAD, idioma 1 = español): clave => texto. */
-    private static function texts(array $keys): array
+    /**
+     * Da al perfil WEB, WEB_RES y WEB_DOC con acceso 3 si no las tiene, y
+     * sube a 3 las que tengan acceso 0 (SES_AsegurarFuncionalidadesWeb). Solo
+     * las que existen en ACCFUN. Va dentro de la transacción de quien llama.
+     */
+    public static function ensureWeb(string $delegation, int $profile): void
     {
-        if (! $keys) {
-            return [];
+        $db = DB::connection('dynamic');
+        $existing = $db->table('ACCFUN')->whereIn('FUN1COD', self::WEB_FUNCTIONS)->pluck('FUN1COD')->all();
+        if (! $existing) {
+            return;
         }
 
-        return DB::connection('dynamic')->table('IDICAD')
-            ->where('IDI3COD', 1)->whereIn('CAD1COD', array_values($keys))
-            ->pluck('CADCDES', 'CAD1COD')->map(fn ($t) => (string) $t)->all();
+        $have = $db->table('ACCPYF')->where('DEL3COD', $delegation)->where('PER3COD', $profile)
+            ->whereIn('FUN3COD', $existing)->pluck('PYFNACC', 'FUN3COD')->all();
+
+        $rows = [];
+        foreach ($existing as $code) {
+            if (! array_key_exists($code, $have)) {
+                $rows[] = ['DEL3COD' => $delegation, 'PER3COD' => $profile, 'FUN3COD' => $code, 'PYFNACC' => self::GRUPO];
+            }
+        }
+        if ($rows) {
+            $db->table('ACCPYF')->insert($rows);
+        }
+
+        $db->table('ACCPYF')->where('DEL3COD', $delegation)->where('PER3COD', $profile)
+            ->whereIn('FUN3COD', $existing)->where('PYFNACC', '<=', 0)->update(['PYFNACC' => self::GRUPO]);
     }
 
     /**
      * Opciones de privilegio especial por funcionalidad: ESP_<fun>0<i>, de 0
      * hasta la primera que falte (ConstruirListaEspeciales).
      */
-    private static function specialTexts(): array
+    private static function specialTexts(int $language = VeolabLanguage::SPANISH): array
     {
-        $texts = DB::connection('dynamic')->table('IDICAD')
-            ->where('IDI3COD', 1)->where('CAD1COD', 'like', 'ESP\_%')
-            ->pluck('CADCDES', 'CAD1COD')->all();
+        $texts = VeolabLanguage::textsLike('ESP_', $language);
 
         $out = [];
         foreach ($texts as $key => $text) {

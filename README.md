@@ -512,8 +512,8 @@ Usuarios de Veolab y sus perfiles, la configuración del laboratorio (lectura) y
 | `/usuarios` | G P U D | `ACCUSU` | Usuarios de Veolab (con su contraseña de Veolab, solo de escritura). Con Veolab 3, `abrir_tareas_al_iniciar` (`T`/`F`). |
 | `/usuarios/firma` | G P D | `—` | Firma digitalizada de un usuario (imagen BMP, JPG o GIF). `?delegacion=&codigo=[&inline=T]`: descarga la imagen. Multipart con `fichero`: sustituye la firma. Quita la firma. |
 | `/perfiles` | G P U D | `ACCPER` | Perfiles de usuario. |
-| `/perfiles/permisos` | G U | `—` | Permisos de un perfil sobre cada funcionalidad. `?perfil_delegacion=&perfil_codigo=`: todas las funcionalidades con su acceso. Cuerpo `{permisos: [{funcionalidad, acceso: E|L|null, especial}]}`. |
-| `/funcionalidades` | G | `ACCFUN` | Funcionalidades de Veolab (solo lectura). |
+| `/perfiles/permisos` | G U | `—` | Permisos de un perfil sobre cada funcionalidad. `?perfil_delegacion=&perfil_codigo=`: todas las funcionalidades con su acceso. Cuerpo `{permisos: [{funcionalidad, acceso: E|L|null, especial}]}`. El portal web (`WEB*`) no aparece: todo perfil lo tiene siempre. |
+| `/funcionalidades` | G | `ACCFUN` | Funcionalidades de Veolab (solo lectura). Descripción en el idioma de `?idioma=` o `Accept-Language`. |
 | `/modulos` | G | `ACCMOD` | Módulos de Veolab, activos y licenciados (solo lectura). |
 | `/delegaciones` | G P U D | `ACCDEL` | Delegaciones del laboratorio. |
 | `/configuracion/general` | G | `ACCPAR` | Configuración general (solo lectura, sin contraseñas). |
@@ -663,6 +663,13 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 ## Historial de versiones
 
 ### 2.1.0 — octubre de 2026
+- Veolab 3: el portal web (`WEB`, `WEB_RES`, `WEB_DOC`) ya no aparece en `/perfiles/permisos` y no se
+  puede cambiar (`422`): todo perfil lo tiene siempre con acceso 3, y `POST` y `PUT /perfiles` y
+  `PUT /perfiles/permisos` lo añaden si falta. Nueva funcionalidad `LAB_MUE` (Muestreo, grupo
+  Laboratorio, ámbito web).
+- `/funcionalidades`, `/modulos` y `/perfiles/permisos` devuelven las descripciones en el idioma
+  pedido con `?idioma=` (1-4 o `es`, `en`, `ca`, `gl`) o la cabecera `Accept-Language`; por
+  defecto, y para los textos que falten, en español.
 - Sin Verifactu, `/facturas` crea facturas definitivas cuando no hay borradores y modifica o elimina
   las emitidas. `/facturas/emitir` emite un borrador, como Veolab y sin huella ni envío.
 - Veolab 3: los movimientos de inventario anotados a mano (`/inventario/movimientos`) cambian las

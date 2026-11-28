@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\VeolabLanguage;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -31,9 +32,7 @@ class FuncionalidadController extends BaseController
     protected function appendRelatedData(array $rows): array
     {
         $db = DB::connection('dynamic');
-        $texts = $db->table('IDICAD')->where('IDI3COD', 1)
-            ->whereIn('CAD1COD', array_filter(array_column($rows, 'cadena_idioma')))
-            ->pluck('CADCDES', 'CAD1COD');
+        $texts = VeolabLanguage::texts(array_column($rows, 'cadena_idioma'), VeolabLanguage::fromRequest());
         $modules = $db->table('ACCMYF')->whereIn('FUN3COD', array_column($rows, 'codigo'))
             ->pluck('MOD3COD', 'FUN3COD');
 
