@@ -41,6 +41,7 @@ class ConfiguracionLaboratorioController extends BaseController
         'notificar_evaluaciones_proveedores'  => VeolabVersion::V3,
         'notificar_ensayos_aptitud'           => VeolabVersion::V3,
         'motivo_rechazo_firmas'               => VeolabVersion::V3,
+        'url_qr'                              => VeolabVersion::V3,
     ];
 
     protected array $mapping = [
@@ -195,6 +196,9 @@ class ConfiguracionLaboratorioController extends BaseController
         'notificar_evaluaciones_proveedores'  => 'CONBNEV',
         // Veolab 3: aviso (J) a quien registró un ensayo de aptitud de su fecha límite de envío próxima
         'notificar_ensayos_aptitud'           => 'CONBNAP',
+        // Veolab 3: dirección web que va delante del código en los QR de las etiquetas
+        // (termina en /q/); vacía = el QR lleva solo el código
+        'url_qr'                              => 'CONCURQ',
 
         // Aplicación
         'actualizaciones_automaticas'         => 'CONBACT',

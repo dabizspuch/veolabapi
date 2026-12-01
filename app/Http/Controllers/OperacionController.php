@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\Concerns\ChecksVeolabReferences;
 use App\Support\VeolabCodes;
+use App\Support\VeolabCollections;
 use App\Support\VeolabCustomFields;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabLicense;
@@ -88,6 +89,11 @@ class OperacionController extends BaseController
         'pedido'                => VeolabVersion::V3,
         'transporte'            => VeolabVersion::V3,
         'conservacion'          => VeolabVersion::V3,
+        // Recogida (muestras no programadas y trazabilidad) e identificador de la toma en Veolab Web
+        'recogida_delegacion'   => VeolabVersion::V3,
+        'recogida_serie'        => VeolabVersion::V3,
+        'recogida_codigo'       => VeolabVersion::V3,
+        'uuid'                  => VeolabVersion::V3,
     ];
 
     protected bool $generatesCode = true;
@@ -240,9 +246,19 @@ class OperacionController extends BaseController
         'operacion_control_delegacion'   => 'OPE2DEL',
         'operacion_control_serie'        => 'OPE2SER',
         'operacion_control_codigo'       => 'OPE2COD',
+        'recogida_delegacion'            => 'RCG2DEL',
+        'recogida_serie'                 => 'RCG2SER',
+        'recogida_codigo'                => 'RCG2COD',
+        'uuid'                           => 'OPECUUI',
     ];
 
     /**
+     * Veolab 3: 'recogida_*' solo al crear una muestra no programada (la de
+     * una fecha planificada la toma de su fecha); después se cambia con
+     * /recogidas/muestras. 'uuid' (OPECUUI): identificador de la toma en el
+     * dispositivo; crear otra vez con el mismo uuid devuelve la operación ya
+     * creada (200) en vez de repetirla.
+     *
      * Sin regla (solo lectura, los mantiene Veolab): tanda, tecnicas,
      * es_facturable (se deriva del tipo y del cliente), es_prefacturada,
      * es_facturada, factura_*, precios_modificados y los campos de IGEO.
@@ -353,9 +369,14 @@ class OperacionController extends BaseController
             'operacion_control_delegacion'   => 'nullable|string|max:10',
             'operacion_control_serie'        => 'nullable|string|max:10',
             'operacion_control_codigo'       => 'nullable|integer',
+            'recogida_delegacion'            => 'nullable|string|max:10',
+            'recogida_serie'                 => 'nullable|string|max:10',
+            'recogida_codigo'                => 'nullable|integer|min:0',
+            'uuid'                           => 'nullable|string|max:36',
             'servicios'                      => 'nullable|array|min:1',
             'servicios.*.delegacion'         => 'nullable|string|max:10',
             'servicios.*.codigo'             => 'required|string|max:20',
+            'servicios.*.linea_presupuesto'  => 'nullable|integer|min:1',
             'autodefinibles'                 => 'nullable|array',
         ];
     }
@@ -400,7 +421,7 @@ class OperacionController extends BaseController
             // Tarifa por defecto: la del cliente (CargarTarifaCliente).
             $data = $this->applyClientTariff($data);
 
-            $this->validateServices($data['servicios'] ?? []);
+            $this->validateServices($data['servicios'] ?? [], $data);
 
             // Serie por cliente (ACCCFC.CFCBCLI): sin serie, la del cliente.
             if (($data['serie'] ?? null) === null && VeolabCodes::seriesPerClient($this->table)) {
@@ -428,6 +449,7 @@ class OperacionController extends BaseController
             }
         }
 
+        $data = $this->checkCollection($data, $current);
         $data = $this->applyBillable($data, $current);
         $data = $this->applyStateRules($data, $current);
         [$data, $customFields] = $this->applyFieldDefaults($data, $current, $delegation, $customFields, $keys);
@@ -438,6 +460,78 @@ class OperacionController extends BaseController
         $data['_autodefinibles'] = $customFields;
 
         return $data;
+    }
+
+    /**
+     * Veolab 3: recogida y uuid. La recogida solo se indica al crear una
+     * muestra no programada (FichaRecogida, «Muestra no programada»): la
+     * recogida existe y la operación no sale de una fecha planificada. En una
+     * modificación, recogida y uuid iguales a los que tiene se ignoran.
+     */
+    private function checkCollection(array $data, ?object $current): array
+    {
+        if ($current) {
+            $same = [
+                'recogida_delegacion' => (string) ($current->RCG2DEL ?? ''), 'recogida_serie' => (string) ($current->RCG2SER ?? ''),
+                'recogida_codigo' => (int) ($current->RCG2COD ?? 0), 'uuid' => (string) ($current->OPECUUI ?? ''),
+            ];
+            foreach ($same as $param => $value) {
+                if (! array_key_exists($param, $data)) {
+                    continue;
+                }
+                $given = is_int($value) ? (int) ($data[$param] ?? 0) : (string) ($data[$param] ?? '');
+                if ($given !== $value) {
+                    throw new BusinessRuleException($param === 'uuid'
+                        ? 'El uuid de una operación no se cambia'
+                        : 'La recogida de una operación se cambia con /recogidas/muestras');
+                }
+                unset($data[$param]);
+            }
+
+            return $data;
+        }
+
+        if ((int) ($data['recogida_codigo'] ?? 0) > 0) {
+            if ($this->planningSource || ((int) ($data['planificacion_codigo'] ?? 0) > 0 && (int) ($data['planificacion_fecha_codigo'] ?? 0) > 0)) {
+                throw new BusinessRuleException('Una operación de una fecha planificada va en la recogida de su fecha');
+            }
+            $data['recogida_delegacion'] = (string) ($data['recogida_delegacion'] ?? '');
+            $data['recogida_serie'] = (string) ($data['recogida_serie'] ?? '');
+            VeolabCollections::require($data['recogida_delegacion'], $data['recogida_serie'], (int) $data['recogida_codigo'], false);
+        } else {
+            unset($data['recogida_delegacion'], $data['recogida_serie'], $data['recogida_codigo']);
+        }
+        if (isset($data['uuid']) && trim((string) $data['uuid']) === '') {
+            unset($data['uuid']);
+        }
+
+        return $data;
+    }
+
+    /**
+     * Veolab Web: crear otra vez una toma con el mismo uuid (un reenvío)
+     * devuelve la operación que ya se creó, sin repetirla.
+     */
+    protected function create(array $data)
+    {
+        if (! empty($data['uuid']) && is_string($data['uuid'])) {
+            if ($unavailable = $this->prepareForDatabase()) {
+                return $unavailable;
+            }
+            if ($this->supports('uuid')) {
+                $existing = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $data['uuid'])
+                    ->first(['DEL3COD', 'OPE1SER', 'OPE1COD']);
+                if ($existing) {
+                    return response()->json([
+                        'message' => 'La operación ya estaba creada con ese uuid',
+                        'data'    => ['delegacion' => (string) $existing->DEL3COD, 'serie' => (string) $existing->OPE1SER,
+                            'codigo' => (int) $existing->OPE1COD],
+                    ], 200);
+                }
+            }
+        }
+
+        return parent::create($data);
     }
 
     /**
@@ -552,17 +646,60 @@ class OperacionController extends BaseController
         return $data;
     }
 
-    /** Servicios de una operación nueva: existen y respetan CONBSER. */
-    private function validateServices(array $services): void
+    /**
+     * Servicios de una operación nueva: existen y respetan CONBSER.
+     * 'linea_presupuesto' (código de la línea en GET /presupuestos) elige de
+     * qué línea del presupuesto de la operación salen el precio y las técnicas
+     * de un servicio que está varias veces en él.
+     */
+    private function validateServices(array $services, array $data = []): void
     {
-        if (count($services) > 1
-            && DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->value('CONBSER') === 'T') {
+        $db = DB::connection('dynamic');
+        $config = $db->table('LABCON')->where('CON1COD', 1)->first(['CONBSER', 'CONBSDP']);
+
+        if (count($services) > 1 && $config?->CONBSER === 'T') {
             throw new BusinessRuleException(
                 'Este laboratorio está configurado con una operación por servicio: cree una operación por cada servicio'
             );
         }
 
         $this->checkServicesExist($services);
+
+        $lines = [];
+        foreach ($services as $service) {
+            $del = (string) ($service['delegacion'] ?? '');
+            $cod = (string) $service['codigo'];
+            $line = empty($service['linea_presupuesto']) ? null : (int) $service['linea_presupuesto'];
+            $key = $del."\x1B".$cod;
+
+            if (array_key_exists($key, $lines) && $lines[$key] !== $line) {
+                throw new BusinessRuleException(
+                    "El servicio {$cod} solo puede estar una vez en la operación: cree una operación por cada línea del presupuesto"
+                );
+            }
+            $lines[$key] = $line;
+            if ($line === null) {
+                continue;
+            }
+
+            if ((int) ($data['presupuesto_codigo'] ?? 0) <= 0) {
+                throw new BusinessRuleException("'linea_presupuesto' necesita el presupuesto de la operación (presupuesto_serie, presupuesto_codigo)");
+            }
+            if ($config?->CONBSDP !== 'T') {
+                throw new BusinessRuleException(
+                    "'linea_presupuesto' necesita activada la selección de servicios desde el presupuesto (seleccion_desde_presupuesto en /configuracion/laboratorio)"
+                );
+            }
+            $exists = $db->table('FACLIP')
+                ->where('PRE3DEL', (string) ($data['presupuesto_delegacion'] ?? ''))
+                ->where('PRE3SER', (string) ($data['presupuesto_serie'] ?? ''))
+                ->where('PRE3COD', (int) $data['presupuesto_codigo'])
+                ->where('LIP1COD', $line)->where('SER2DEL', $del)->where('SER2COD', $cod)
+                ->exists();
+            if (! $exists) {
+                throw new BusinessRuleException("La línea {$line} del presupuesto no es una línea del servicio {$cod}");
+            }
+        }
     }
 
     /**
@@ -626,7 +763,8 @@ class OperacionController extends BaseController
                 'Este laboratorio crea una operación por servicio y la planificación tiene varios: genérela desde Veolab'
             );
         }
-        foreach (['delegacion', 'servicios', 'planificacion_delegacion', 'planificacion_codigo', 'planificacion_fecha_codigo'] as $param) {
+        foreach (['delegacion', 'servicios', 'planificacion_delegacion', 'planificacion_codigo', 'planificacion_fecha_codigo',
+            'recogida_delegacion', 'recogida_serie', 'recogida_codigo'] as $param) {
             if (array_key_exists($param, $overrides)) {
                 throw new BusinessRuleException("El campo '{$param}' no se puede indicar al generar desde una planificación");
             }
@@ -663,6 +801,16 @@ class OperacionController extends BaseController
         $payload['planificacion_codigo'] = (int) $plan->PLO1COD;
         if ($date !== null) {
             $payload['planificacion_fecha_codigo'] = (int) $date;
+            // Veolab 3 (LAB_TecnicoFecha): el recolector propio de la fecha (un sustituto, el de su recogida)
+            if (VeolabVersion::isV3()) {
+                $own = DB::connection('dynamic')->table('LABFEP')
+                    ->where('PLO3DEL', $plan->DEL3COD)->where('PLO3COD', $plan->PLO1COD)->where('FEP1COD', (int) $date)
+                    ->first(['EMP2DEL', 'EMP2COD']);
+                if ($own && (int) $own->EMP2COD !== 0) {
+                    $payload['empleado_recolector_delegacion'] = (string) $own->EMP2DEL;
+                    $payload['empleado_recolector_codigo'] = (int) $own->EMP2COD;
+                }
+            }
         }
 
         return array_merge($payload, $overrides);
@@ -709,10 +857,12 @@ class OperacionController extends BaseController
         VeolabOperationServices::addFromPlanning($del, $ser, $cod, $source['delegacion'], $source['codigo'], $commitmentFrom);
 
         if ($source['fecha'] !== null) {
+            // Veolab 3: al generarse la operación, la fecha deja de estar anulada y la operación entra en su recogida
             DB::connection('dynamic')->table('LABFEP')
                 ->where('PLO3DEL', $source['delegacion'])->where('PLO3COD', $source['codigo'])
                 ->where('FEP1COD', $source['fecha'])
-                ->update(['FEPBCOM' => 'T']);
+                ->update(['FEPBCOM' => 'T'] + (VeolabVersion::isV3() ? ['FEPCEST' => null, 'FEPCMOT' => null] : []));
+            VeolabCollections::linkNewOperation($del, $ser, $cod, null, $source['delegacion'], $source['codigo'], $source['fecha']);
         }
     }
 

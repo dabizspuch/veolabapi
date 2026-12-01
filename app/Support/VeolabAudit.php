@@ -139,6 +139,36 @@ class VeolabAudit
     /** Cabecera con la que el cliente anota quién hace el cambio (SESCOBS). */
     public const SESSION_HEADER = 'X-Veolab-Sesion';
 
+    /** Quién actúa, puesto por código (rutas web): sustituye a la cabecera X-Veolab-Sesion. */
+    private static ?string $actor = null;
+
+    /**
+     * Anota quién hace los cambios siguientes (p. ej. el usuario de Veolab de
+     * Veolab Web), como la cabecera X-Veolab-Sesion; null vuelve a la cabecera.
+     * Lo usan las clases de apoyo que reciben el usuario como parámetro.
+     */
+    public static function actingAs(?string $actor): void
+    {
+        self::$actor = ($actor === null || trim($actor) === '') ? null : $actor;
+    }
+
+    /** record() anotando quién actúa ($actor null = el de siempre: la cabecera o actingAs). */
+    public static function recordAs(?string $actor, string $type, string $table, string $row, string $field = '', ?string $new = '', ?string $old = ''): void
+    {
+        if ($actor === null || trim($actor) === '') {
+            self::record($type, $table, $row, $field, $new, $old);
+
+            return;
+        }
+        $previous = self::$actor;
+        self::$actor = $actor;
+        try {
+            self::record($type, $table, $row, $field, $new, $old);
+        } finally {
+            self::$actor = $previous;
+        }
+    }
+
     /**
      * Sesión de Veolab del token actual; se crea en ACCSES la primera vez.
      * Con la cabecera X-Veolab-Sesion el texto se añade a las observaciones
@@ -150,7 +180,7 @@ class VeolabAudit
         $token = request()->user()?->currentAccessToken()?->id;
         $observations = 'API REST v2 (token '.($token ?? '-').')';
 
-        $label = trim(preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) request()->header(self::SESSION_HEADER, '')));
+        $label = trim(preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) (self::$actor ?? request()->header(self::SESSION_HEADER, ''))));
         if ($label !== '') {
             $observations = mb_substr($observations.' - '.$label, 0, 100); // SESCOBS varchar(100)
         }

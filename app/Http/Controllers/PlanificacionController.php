@@ -6,12 +6,12 @@ use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\Concerns\ChecksVeolabReferences;
 use App\Support\ServerError;
 use App\Support\VeolabAgenda;
-use App\Support\VeolabAudit;
-use App\Support\VeolabCodes;
+use App\Support\VeolabCollections;
 use App\Support\VeolabCustomFields;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabOperationServices;
 use App\Support\VeolabPeriodicity;
+use App\Support\VeolabPlanningDates;
 use App\Support\VeolabStock;
 use App\Support\VeolabVersion;
 use Illuminate\Http\Request;
@@ -329,6 +329,10 @@ class PlanificacionController extends BaseController
 
         $data = $this->checkWarning($data, $keys);
         $data = $this->inheritCommercial($data, $current);
+        // Veolab 3: recolector de la planificación cambiado, vale para todas sus fechas sin generar
+        $data['_recolector_cambiado'] = $current && array_key_exists('empleado_recolector_codigo', $data)
+            && ((int) ($data['empleado_recolector_codigo'] ?? 0) !== (int) $current->EMP2COD
+                || (string) ($data['empleado_recolector_delegacion'] ?? '') !== (string) $current->EMP2DEL);
         [$data, $customFields] = $this->applyFieldDefaults($data, $current, $delegation, $customFields, $keys);
         $data['_autodefinibles'] = $customFields;
         $data['_nueva'] = $isNew;
@@ -494,8 +498,12 @@ class PlanificacionController extends BaseController
             VeolabOperationServices::addToPlanning($del, $cod, $data['servicios'], $data);
         }
 
+        if (! empty($data['_recolector_cambiado'])) {
+            VeolabPlanningDates::resetCollectors($del, $cod);
+        }
+
         if (isset($data['_fechas'])) {
-            $this->regenerateDates($del, $cod, $data['_fechas'], $data['_nueva']);
+            VeolabPlanningDates::regenerate($del, $cod, $data['_fechas'], $data['_nueva']);
         }
 
         VeolabCustomFields::save('LABPLO', [$del, $cod], $data['_autodefinibles'] ?? [], $this->auditRow($keys), $data['_nueva']);
@@ -515,38 +523,6 @@ class PlanificacionController extends BaseController
         VeolabStock::syncOperationMetrology(DB::connection('dynamic')->table('LABPLO')
             ->where('DEL3COD', $del)->where('PLO1COD', $cod)
             ->first(['TIO2DEL', 'TIO2COD', 'PRD2DEL', 'PRD2COD', 'SEL2COD']));
-    }
-
-    /**
-     * Fechas planificadas (FichaPlanificacion.Grabar, "Periodicidad"): se
-     * desactivan las no completadas (FEPTINI = NULL, se conservan por el
-     * vínculo de códigos de barras) y se crean las nuevas, salvo las que ya
-     * están completadas en esa misma fecha.
-     */
-    private function regenerateDates(string $del, int $cod, array $dates, bool $isNew): void
-    {
-        $db = DB::connection('dynamic');
-        $plan = ['PLO3DEL' => $del, 'PLO3COD' => $cod];
-
-        if (! $isNew) {
-            $db->table('LABFEP')->where($plan)
-                ->where(fn ($q) => $q->whereNull('FEPBCOM')->orWhere('FEPBCOM', 'F'))
-                ->update(['FEPTINI' => null]);
-        }
-
-        $completed = $db->table('LABFEP')->where($plan)->where('FEPBCOM', 'T')->whereNotNull('FEPTINI')
-            ->pluck('FEPTINI')->map(fn ($d) => substr((string) $d, 0, 19))->flip()->all();
-
-        foreach ($dates as $date) {
-            if (isset($completed[$date])) {
-                continue;
-            }
-            do {
-                $code = VeolabCodes::next('LABFEP', '', $del);
-            } while ($db->table('LABFEP')->where($plan)->where('FEP1COD', $code)->exists());
-
-            $db->table('LABFEP')->insert($plan + ['FEP1COD' => $code, 'FEPTINI' => $date]);
-        }
     }
 
     /** ¿Los servicios dados son los de la planificación (misma delegación, código y orden)? */
@@ -581,13 +557,9 @@ class PlanificacionController extends BaseController
                 })
                 ->whereNotNull('FEPTINI')
                 ->orderBy('FEPTINI')->orderBy('FEP1COD')
-                ->get(['PLO3DEL', 'PLO3COD', 'FEP1COD', 'FEPTINI', 'FEPBCOM']);
+                ->get(VeolabPlanningDates::columns());
             foreach ($found as $d) {
-                $dates[$d->PLO3DEL."\x1B".$d->PLO3COD][] = [
-                    'codigo'     => (int) $d->FEP1COD,
-                    'fecha'      => $d->FEPTINI,
-                    'completada' => $d->FEPBCOM === 'T' ? 'T' : 'F',
-                ];
+                $dates[$d->PLO3DEL."\x1B".$d->PLO3COD][] = VeolabPlanningDates::toArray($d);
             }
         }
 
@@ -628,9 +600,15 @@ class PlanificacionController extends BaseController
     }
 
     /**
-     * PUT /planificaciones/fechas?delegacion=&codigo=&fecha= con
-     * {"completada": "T"|"F"}: marca una fecha como generada o pendiente
-     * (Planificaciones.MarcarGenerada), con su suceso de auditoría.
+     * PUT /planificaciones/fechas?delegacion=&codigo=&fecha= (ver
+     * VeolabPlanningDates). Cuerpo, todo opcional:
+     *  - "completada": "T"|"F": generada o pendiente (Planificaciones.MarcarGenerada);
+     *    en Veolab 3 deja de estar anulada.
+     *  - Veolab 3: "anular": "motivo" (MarcarNoRealizada; con "fecha_real", la hora
+     *    de la visita), "empleado_recolector_delegacion" + "empleado_recolector_codigo"
+     *    (recolector del día; null o 0 = el de la planificación; en una recogida
+     *    cambia el de toda la recogida), "observaciones", "orden" y "fecha_real".
+     * Devuelve la fecha como queda.
      */
     public function markDate(Request $request)
     {
@@ -644,34 +622,102 @@ class PlanificacionController extends BaseController
         $date = (int) $request->query('fecha');
 
         $body = json_decode($request->getContent(), true) ?? [];
-        $validator = Validator::make($body, ['completada' => 'required|string|in:T,F']);
+        $validator = Validator::make($body, [
+            'completada'                     => 'nullable|string|in:T,F',
+            'anular'                         => 'nullable|string|max:100',
+            'empleado_recolector_delegacion' => 'nullable|string|max:10',
+            'empleado_recolector_codigo'     => 'nullable|integer|min:0',
+            'observaciones'                  => 'nullable|string|max:255',
+            'orden'                          => 'nullable|integer|min:0',
+            'fecha_real'                     => 'nullable|date',
+        ]);
         if ($validator->fails()) {
             return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
+        }
+        if (isset($body['completada']) && isset($body['anular'])) {
+            return response()->json(['message' => "No se puede indicar 'completada' y 'anular' a la vez"], 422);
+        }
+        if (! array_intersect(array_keys($body), ['completada', 'anular', 'empleado_recolector_codigo', 'observaciones', 'orden', 'fecha_real'])) {
+            return response()->json(['message' => 'No se indica ningún cambio'], 422);
         }
 
         $db = DB::connection('dynamic');
         try {
             $db->beginTransaction();
 
-            $where = ['PLO3DEL' => $del, 'PLO3COD' => $cod, 'FEP1COD' => $date];
-            if (! $db->table('LABFEP')->where($where)->whereNotNull('FEPTINI')->lockForUpdate()->exists()) {
+            if (! $db->table('LABFEP')->where(['PLO3DEL' => $del, 'PLO3COD' => $cod, 'FEP1COD' => $date])
+                ->whereNotNull('FEPTINI')->lockForUpdate()->exists()) {
                 $db->rollBack();
 
                 return response()->json(['message' => 'Fecha de planificación no encontrada'], 404);
             }
 
-            $db->table('LABFEP')->where($where)->update(['FEPBCOM' => $body['completada']]);
-            VeolabAudit::record(VeolabAudit::MODIFICACION, $this->table,
-                $this->auditRow(['delegacion' => $del, 'codigo' => $cod]),
-                'LABFEPFEPBCOM', $body['completada'] === 'T' ? 'Sí' : 'No');
-            $this->syncMetrology($del, $cod);
+            if (isset($body['completada'])) {
+                VeolabPlanningDates::markGenerated($del, $cod, $date, $body['completada'] === 'T');
+                $this->syncMetrology($del, $cod);
+            }
+            if (isset($body['anular'])) {
+                VeolabPlanningDates::annul($del, $cod, $date, (string) $body['anular'], $body['fecha_real'] ?? null);
+                unset($body['fecha_real']);
+            }
+            if (array_key_exists('empleado_recolector_codigo', $body)) {
+                VeolabPlanningDates::assignCollector($del, $cod, $date,
+                    (string) ($body['empleado_recolector_delegacion'] ?? ''), (int) ($body['empleado_recolector_codigo'] ?? 0));
+            }
+            $details = array_intersect_key($body, array_flip(['observaciones', 'orden', 'fecha_real']));
+            if ($details) {
+                VeolabPlanningDates::updateDetails($del, $cod, $date, $details);
+            }
 
             $db->commit();
 
-            return response()->json(['message' => 'Fecha actualizada correctamente']);
+            return response()->json([
+                'message' => 'Fecha actualizada correctamente',
+                'data'    => VeolabPlanningDates::toArray(VeolabPlanningDates::find($del, $cod, $date, false)),
+            ]);
+        } catch (BusinessRuleException $e) {
+            $db->rollBack();
+
+            return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
             $db->rollBack();
             return ServerError::response('v2 planificaciones/fechas', $e, 'Error al actualizar la fecha');
+        }
+    }
+
+    /**
+     * GET /planificaciones/fechas?desde=&hasta=&recolector_delegacion=&recolector_codigo=&estado=&recogida=:
+     * fechas activas de todas las planificaciones en un periodo (máximo 92
+     * días), con el recolector efectivo (el de la fecha o el de la
+     * planificación), para la agenda o la ruta de un recolector. estado:
+     * pendiente | generada | anulada; recogida: T (en una recogida) o F (sueltas).
+     */
+    public function listDates(Request $request)
+    {
+        $validator = Validator::make($request->query(), [
+            'desde'                 => 'required|date',
+            'hasta'                 => 'required|date|after_or_equal:desde',
+            'recolector_delegacion' => 'nullable|string|max:10',
+            'recolector_codigo'     => 'nullable|integer|min:1',
+            'estado'                => 'nullable|string|in:pendiente,generada,anulada',
+            'recogida'              => 'nullable|string|in:T,F',
+            'limit'                 => 'nullable|integer|min:1|max:2000',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['message' => 'Parámetros de consulta no válidos', 'errors' => $validator->errors()], 422);
+        }
+        $from = new \DateTimeImmutable((string) $request->query('desde'));
+        $to = new \DateTimeImmutable((string) $request->query('hasta'));
+        if ($from->diff($to)->days > 92) {
+            return response()->json(['message' => 'El periodo no puede pasar de 92 días'], 422);
+        }
+
+        try {
+            $rows = VeolabPlanningDates::listBetween($request->query(), (int) $request->query('limit', '500'));
+
+            return response()->json(['data' => $rows, 'meta' => ['total' => count($rows), 'version_bd' => VeolabVersion::current()]]);
+        } catch (\Throwable $e) {
+            return ServerError::response('v2 planificaciones/fechas (listado)', $e, 'Error al leer las fechas');
         }
     }
 
@@ -690,8 +736,18 @@ class PlanificacionController extends BaseController
         $db->table('DOCFAT')->where('DEL3COD', $del)->where('PLO2COD', $cod)
             ->update(VeolabDocuments::trashUpdate($del));
 
+        // Veolab 3: recogidas de sus fechas, que se eliminan si se quedan sin muestras
+        $collections = VeolabVersion::isV3()
+            ? $db->table('LABFEP')->where('PLO3DEL', $del)->where('PLO3COD', $cod)->where('RCG2COD', '>', 0)
+                ->distinct()->get(['RCG2DEL', 'RCG2SER', 'RCG2COD'])
+            : collect();
+
         foreach (['LABPYA', 'LABFEP', 'LABPYS', 'LABPYT', 'LABPYG'] as $table) {
             $db->table($table)->where('PLO3DEL', $del)->where('PLO3COD', $cod)->delete();
+        }
+
+        foreach ($collections as $c) {
+            VeolabCollections::deleteIfEmpty((string) $c->RCG2DEL, (string) ($c->RCG2SER ?? ''), (int) $c->RCG2COD);
         }
 
         // Eventos de agenda (AGE_BorrarEventoCalendarioPlanificaciones).

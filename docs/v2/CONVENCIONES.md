@@ -318,7 +318,7 @@ v2 no cambia: lo de Veolab 3 es aditivo y la API se adapta a cada base de datos
   enviarlos en `POST`/`PUT` da `422` («El campo 'x' requiere la base de datos de Veolab 3
   (esta base de datos está en la versión 2.4)»).
 - **Recursos nuevos** (tablas que no existen antes: `/envases`, `/lugares`,
-  `/temperaturas`; `$sinceVersion`): `422` con el mismo texto para cualquier método.
+  `/temperaturas`, `/motivos-anulacion`, `/recogidas`, `/etiquetas`; `$sinceVersion`): `422` con el mismo texto para cualquier método.
 - **Comportamientos**: mensajería (módulo `COM` sin tipo ni lectura antes de 3.0, `MEN`
   después), contraseñas (cifrado anterior antes de 3.0, hash PBKDF2 después), reglas de
   subclientes y predeterminados o fórmulas de autodefinibles solo en 3.0.
@@ -362,7 +362,7 @@ contrato, presupuesto, factura, `producto_codigo` (+`producto_serie_lote_codigo`
 para una serie o lote), `carta_control_codigo`, `prestamo_codigo`, pedido (`pedido_serie`+`pedido_codigo`),
 `entrega_codigo`, incidencia, solicitud, `ensayo_serie`+`ensayo_codigo` (ensayo de
 aptitud), `auditoria_calidad_serie`+`auditoria_calidad_codigo` y
-`revision_direccion_serie`+`revision_direccion_codigo`; estas siete solo con base
+`revision_direccion_serie`+`revision_direccion_codigo` y `recogida_serie`+`recogida_codigo`; estas ocho solo con base
 de datos 3.0 (antes no existen en `DOCFAT`). La carpeta
 debe ser de la tabla de la entidad (o `ZZZDIR` si no hay entidad); sin carpeta
 va a la raíz de esa tabla. En un PUT los parámetros de entidad sustituyen el

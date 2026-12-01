@@ -109,6 +109,8 @@ class DocumentoController extends BaseController
         'auditoria_calidad_codigo'   => 'AUI2COD',
         'revision_direccion_serie'   => 'RDI2SER',
         'revision_direccion_codigo'  => 'RDI2COD',
+        'recogida_serie'             => 'RCG2SER',
+        'recogida_codigo'            => 'RCG2COD',
         // Control de documentos (ISO 17025 8.3), desde Veolab 3
         'controlado'                 => 'FATCCTL', // null = según la carpeta, T sí, F no
         'codigo_documento'           => 'FATCCOD',
@@ -171,6 +173,8 @@ class DocumentoController extends BaseController
         'auditoria_calidad_codigo'  => VeolabVersion::V3,
         'revision_direccion_serie'  => VeolabVersion::V3,
         'revision_direccion_codigo' => VeolabVersion::V3,
+        'recogida_serie'            => VeolabVersion::V3,
+        'recogida_codigo'           => VeolabVersion::V3,
         'acceso_directo_delegacion' => VeolabVersion::V3,
         'acceso_directo_codigo'     => VeolabVersion::V3,
     ];
@@ -203,6 +207,7 @@ class DocumentoController extends BaseController
         'ensayo'              => 'int',
         'auditoria_calidad'   => 'int',
         'revision_direccion'  => 'int',
+        'recogida'            => 'int',
         'elabora'             => 'int',
         'revisor'             => 'int',
         'acceso_directo'      => 'int',
@@ -222,6 +227,7 @@ class DocumentoController extends BaseController
         'incidencia_serie' => 10, 'incidencia_codigo' => 'int', 'solicitud_serie' => 10, 'solicitud_codigo' => 'int',
         'ensayo_serie' => 10, 'ensayo_codigo' => 'int', 'auditoria_calidad_serie' => 10, 'auditoria_calidad_codigo' => 'int',
         'revision_direccion_serie' => 10, 'revision_direccion_codigo' => 'int',
+        'recogida_serie' => 10, 'recogida_codigo' => 'int',
     ];
 
     /** Reglas de las propiedades editables (PUT). */

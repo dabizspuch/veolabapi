@@ -92,6 +92,8 @@ Route::prefix('v2')->middleware(['auth:sanctum', \App\Http\Middleware\SetClientD
     $resource('/envases', 'EnvaseController');
     $resource('/lugares', 'LugarController');
     $resource('/temperaturas', 'TemperaturaController');
+    // Motivos de anulación de fechas de planificación (LABMOT): solo en bases de datos de Veolab 3
+    $resource('/motivos-anulacion', 'MotivoAnulacionController');
     $resource('/tipos-residuo', 'TipoResiduoController');
     $resource('/festivos', 'FestivoController');
     $resource('/autodefinibles', 'AutodefinibleController');
@@ -203,6 +205,22 @@ Route::prefix('v2')->middleware(['auth:sanctum', \App\Http\Middleware\SetClientD
     $resource('/planificaciones', 'PlanificacionController');
     Route::post('/planificaciones/generar', [$ns.'OperacionController', 'generateFromPlanning']);
     Route::put('/planificaciones/fechas', [$ns.'PlanificacionController', 'markDate']);
+    // Veolab 3: fechas de todas las planificaciones en un periodo (agenda o ruta de un recolector)
+    Route::get('/planificaciones/fechas', [$ns.'PlanificacionController', 'listDates']);
+
+    // --- Recogidas (LABRCG, desde Veolab 3): salidas a un cliente con sus muestras ---
+    $resource('/recogidas', 'RecogidaController');
+    Route::post('/recogidas/muestras', [$ns.'RecogidaController', 'addMembers']);
+    Route::delete('/recogidas/muestras', [$ns.'RecogidaController', 'removeMembers']);
+    Route::get('/recogidas/ruta', [$ns.'RecogidaController', 'route']);
+    Route::put('/recogidas/orden', [$ns.'RecogidaController', 'order']);
+
+    // --- Etiquetas genéricas preimpresas y de envase (LABETI, desde Veolab 3): lotes, estado, ligar y anular ---
+    Route::get('/etiquetas', [$ns.'EtiquetaController', 'index']);
+    Route::post('/etiquetas/emitir', [$ns.'EtiquetaController', 'issue']);
+    Route::get('/etiquetas/estado', [$ns.'EtiquetaController', 'status']);
+    Route::put('/etiquetas/ligar', [$ns.'EtiquetaController', 'link']);
+    Route::put('/etiquetas/anular', [$ns.'EtiquetaController', 'cancel']);
 
     // --- Relaciones N:N (clave = las dos entidades: {grupo}_delegacion + {grupo}_codigo) ---
     $resource('/servicios/tecnicas', 'ServicioTecnicaController');

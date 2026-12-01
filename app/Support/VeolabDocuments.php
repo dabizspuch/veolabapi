@@ -70,6 +70,8 @@ class VeolabDocuments
         'CALEAP' => ['El ensayo de aptitud no existe', 'DEL3COD', ['EAP1SER' => 'ensayo_serie', 'EAP1COD' => 'ensayo_codigo']],
         'CALAUI' => ['La auditoría no existe', 'DEL3COD', ['AUI1SER' => 'auditoria_calidad_serie', 'AUI1COD' => 'auditoria_calidad_codigo']],
         'CALRDI' => ['La revisión por la dirección no existe', 'DEL3COD', ['RDI1SER' => 'revision_direccion_serie', 'RDI1COD' => 'revision_direccion_codigo']],
+        // Recogidas (carpeta especial 29); en Veolab el acceso a sus documentos es el de Planificaciones (LAB_PLA)
+        'LABRCG' => ['La recogida no existe', 'DEL3COD', ['RCG1SER' => 'recogida_serie', 'RCG1COD' => 'recogida_codigo']],
     ];
 
     /** Entidades que solo existen desde una versión de la base de datos (columnas de DOCFAT de Veolab 3). */
@@ -81,6 +83,7 @@ class VeolabDocuments
         'CALEAP' => VeolabVersion::V3,
         'CALAUI' => VeolabVersion::V3,
         'CALRDI' => VeolabVersion::V3,
+        'LABRCG' => VeolabVersion::V3,
     ];
 
     /** Entidades vinculables en la base de datos actual. */

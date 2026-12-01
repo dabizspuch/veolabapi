@@ -125,13 +125,19 @@ class VeolabOperationServices
         ];
     }
 
-    /** Servicios sin repetir, en el orden recibido. */
+    /**
+     * Servicios sin repetir, en el orden recibido. 'line': línea del
+     * presupuesto (LIP1COD) de la que se toman precio y técnicas cuando el
+     * servicio está varias veces en él ('linea_presupuesto'; no existe en el
+     * escritorio, que junta las técnicas de todas sus líneas).
+     */
     private static function serviceList(array $services): array
     {
         $serviceList = [];
         foreach ($services as $s) {
             $key = ($s['delegacion'] ?? '')."\x1B".$s['codigo'];
-            $serviceList[$key] ??= ['del' => (string) ($s['delegacion'] ?? ''), 'cod' => (string) $s['codigo']];
+            $serviceList[$key] ??= ['del' => (string) ($s['delegacion'] ?? ''), 'cod' => (string) $s['codigo'],
+                'line' => empty($s['linea_presupuesto']) ? null : (int) $s['linea_presupuesto']];
         }
 
         return $serviceList;
@@ -180,11 +186,16 @@ class VeolabOperationServices
             // solo por técnica y puede tomar líneas de otro presupuesto.)
             $lines = $db->table('FACLIP')
                 ->where('PRE3DEL', $preDel)->where('PRE3SER', $preSer)->where('PRE3COD', $preCod)
-                ->orderBy('LIP1COD')->get(['SER2DEL', 'SER2COD', 'TEC2DEL', 'TEC2COD', 'LIPNPRE', 'LIPCDTO']);
+                ->orderBy('LIP1COD')->get(['LIP1COD', 'SER2DEL', 'SER2COD', 'TEC2DEL', 'TEC2COD', 'LIPNPRE', 'LIPCDTO']);
             $current = null;
             foreach ($lines as $line) {
                 if ((string) $line->SER2COD !== '') {
                     $current = $line->SER2DEL."\x1B".$line->SER2COD;
+                    // Servicio pedido por su línea: solo cuentan las técnicas bajo esa línea.
+                    $wanted = $serviceList[$current]['line'] ?? null;
+                    if ($wanted !== null && $wanted !== (int) $line->LIP1COD) {
+                        $current = null;
+                    }
                 }
                 if ($current !== null && isset($serviceList[$current]) && (string) $line->TEC2COD !== '') {
                     $rows[] = ['service' => $current, 'del' => (string) $line->TEC2DEL, 'cod' => (string) $line->TEC2COD,
@@ -356,7 +367,7 @@ class VeolabOperationServices
     {
         $grid = [];
         foreach ($serviceList as $key => $s) {
-            [$price, $discount] = self::servicePrice($s['del'], $s['cod'], $ctx);
+            [$price, $discount] = self::servicePrice($s['del'], $s['cod'], $ctx, $s['line'] ?? null);
             $grid[] = ['type' => 'S', 'key' => $key, 'del' => $s['del'], 'cod' => $s['cod'],
                 'price' => $price, 'discount' => $discount, 'children' => []];
             $parent = count($grid) - 1;
@@ -390,8 +401,12 @@ class VeolabOperationServices
         return $grid;
     }
 
-    /** FAC_ObtenerPrecioServicio / FAC_ObtenerPrecioServicioDePresupuesto. */
-    public static function servicePrice(string $del, string $cod, object $ctx): array
+    /**
+     * FAC_ObtenerPrecioServicio / FAC_ObtenerPrecioServicioDePresupuesto.
+     * $budgetLine: línea concreta del presupuesto (LIP1COD); sin ella, la
+     * primera del servicio.
+     */
+    public static function servicePrice(string $del, string $cod, object $ctx, ?int $budgetLine = null): array
     {
         $db = DB::connection('dynamic');
 
@@ -400,6 +415,8 @@ class VeolabOperationServices
             $line = $db->table('FACLIP')
                 ->where('SER2DEL', $del)->where('SER2COD', $cod)
                 ->where('PRE3DEL', $preDel)->where('PRE3SER', $preSer)->where('PRE3COD', $preCod)
+                ->when($budgetLine !== null, fn ($q) => $q->where('LIP1COD', $budgetLine))
+                ->orderBy('LIP1COD')
                 ->first(['LIPNPRE', 'LIPCDTO']);
 
             return [self::decimal($line?->LIPNPRE), (string) ($line?->LIPCDTO ?? '')];
@@ -710,7 +727,9 @@ class VeolabOperationServices
                 'RESTINI' => null, 'RESTFIN' => null,
                 'RESNPRE' => $row['price'], 'RESCDTO' => mb_substr($row['discount'], 0, 15),
                 'RESCREF' => $row['ref'],
-            ] + (VeolabVersion::isV3() ? ['NOR2DEL' => $normDel, 'NOR2COD' => $normCod] : []));
+            ] + (VeolabVersion::isV3() ? ['NOR2DEL' => $normDel, 'NOR2COD' => $normCod,
+                // Medidas in situ: el resultado guarda si su técnica se mide en campo (como el escritorio, solo 'T')
+                'RESBCAM' => ($tec->TECBCAM ?? '') === 'T' ? 'T' : null] : []));
 
             // Columnas de resultado de la técnica (LABCOT).
             $columns = $db->table('LABCOT')->where('TEC3DEL', $tec->DEL3COD)->where('TEC3COD', $tec->TEC1COD)->get();

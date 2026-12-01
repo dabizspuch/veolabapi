@@ -62,6 +62,11 @@ class ResultadoController extends BaseController
     ];
     protected array $searchFields = ['RESCNOM', 'RESCNOI'];
 
+    /** Medida in situ (copia de LABTEC.TECBCAM al crear la técnica), desde Veolab 3. */
+    protected array $since = [
+        'en_campo' => VeolabVersion::V3,
+    ];
+
     protected array $foreignKeys = [
         'seccion'  => 'int',
         'analista' => 'int',
@@ -106,6 +111,8 @@ class ResultadoController extends BaseController
         'analista_codigo'         => 'EMP2COD',
         'servicio_delegacion'     => 'SER2DEL',
         'servicio_codigo'         => 'SER2COD',
+        // Veolab 3: la técnica se mide en campo (solo lectura: lo pone la operación al crearla)
+        'en_campo'                => 'RESBCAM',
     ];
 
     /** Campos de la técnica que se pueden grabar. */
@@ -424,14 +431,21 @@ class ResultadoController extends BaseController
         if ($marksChanged) {
             VeolabResults::marksChanged($op, $verdict);
         }
+        // Veolab 3: técnicas que se miden en campo; no marcan las fechas de la operación (FilaInSitu).
+        $inSitu = $this->inSituTechniques($techniques);
         if ($valueRows) {
-            $this->markDates($op, $cells, $valueRows, $techniques, $resChanges, $explicitDates, $config, $now, $verdict);
+            $this->markDates($op, $cells, $valueRows, $techniques, $resChanges, $explicitDates, $config, $now, $verdict, $inSitu);
         }
 
-        // Fecha de inicio de técnica indicada: la de la operación es la menor de las técnicas.
-        if (array_filter($explicitDates, fn ($dates) => isset($dates['RESTINI']))) {
+        // Fecha de inicio de técnica indicada: la de la operación es la menor de las técnicas
+        // (ObtenerFechaInicioPorTecnicaMenor). La de una técnica in situ es la de la toma, no
+        // el inicio del análisis: ni la mueve ni cuenta para la menor.
+        if (array_filter(array_diff_key($explicitDates, $inSitu), fn ($dates) => isset($dates['RESTINI']))) {
             $starts = [];
             foreach ($techniques as $tec => $technique) {
+                if (isset($inSitu[$tec])) {
+                    continue;
+                }
                 $start = array_key_exists('RESTINI', $resChanges[$tec] ?? []) ? $resChanges[$tec]['RESTINI'] : $technique->RESTINI;
                 if ($start !== null) {
                     $starts[] = (string) $start;
@@ -736,9 +750,16 @@ class ResultadoController extends BaseController
      * valor y se finaliza con todas las celdas editables cubiertas (CONCFIN
      * 'P': solo la primera columna); cada técnica modificada, igual con sus
      * celdas. Las casillas no cuentan (siempre tienen valor).
+     *
+     * Veolab 3 (medidas in situ, $inSitu): las técnicas que se miden en campo
+     * no cuentan para las fechas de la operación, que son las del análisis en
+     * el laboratorio. Lleno y vacío se miran solo en las de laboratorio y, si
+     * todas las técnicas modificadas son in situ, las fechas de la operación no
+     * se tocan. Una operación con solo técnicas in situ sigue como siempre. Las
+     * fechas de cada técnica se marcan igual, sea in situ o no.
      */
     private function markDates(array &$op, array $cells, array $valueRows, array $techniques, array &$resChanges,
-        array $explicitDates, ?object $config, string $now, callable $verdict): void
+        array $explicitDates, ?object $config, string $now, callable $verdict, array $inSitu = []): void
     {
         $markStart = ($config->CONBMAI ?? '') === 'T';
         $markEnd = ($config->CONBMAF ?? '') === 'T';
@@ -751,6 +772,9 @@ class ResultadoController extends BaseController
         $full = true;
         $rowEmpty = [];
         $rowFull = [];
+        $labCells = 0;          // celdas que cuentan de técnicas de laboratorio (no in situ)
+        $labEmpty = true;
+        $labFull = true;
         foreach ($cells as $tec => $columns) {
             $rowEmpty[$tec] = true;
             $rowFull[$tec] = true;
@@ -764,8 +788,20 @@ class ResultadoController extends BaseController
                 if (! $firstOnly || $cell['column'] === 1) {
                     $empty = $empty && ! $filled;
                     $full = $full && $filled;
+                    if (! isset($inSitu[$tec])) {
+                        $labCells++;
+                        $labEmpty = $labEmpty && ! $filled;
+                        $labFull = $labFull && $filled;
+                    }
                 }
             }
+        }
+
+        // Solo técnicas in situ modificadas (y hay de laboratorio): las fechas de la operación no cambian.
+        $keepOperationDates = $labCells > 0 && ! array_diff_key($valueRows, $inSitu);
+        if ($labCells > 0) {
+            $empty = $labEmpty;
+            $full = $labFull;
         }
 
         $techniqueDate = function (string $tec, string $column) use ($techniques, &$resChanges) {
@@ -773,10 +809,10 @@ class ResultadoController extends BaseController
         };
 
         if ($markStart) {
-            if ($empty && $op['start'] !== null) {
+            if (! $keepOperationDates && $empty && $op['start'] !== null) {
                 VeolabResults::setStart($op, null);
             }
-            if (! $empty && $op['start'] === null) {
+            if (! $keepOperationDates && ! $empty && $op['start'] === null) {
                 VeolabResults::setStart($op, $now);
             }
             foreach (array_keys($valueRows) as $tec) {
@@ -794,10 +830,10 @@ class ResultadoController extends BaseController
         }
 
         if ($markEnd) {
-            if ($full && $op['end'] === null) {
+            if (! $keepOperationDates && $full && $op['end'] === null) {
                 VeolabResults::setEnd($op, $now, $verdict);
             }
-            if (! $full && $op['end'] !== null) {
+            if (! $keepOperationDates && ! $full && $op['end'] !== null) {
                 VeolabResults::setEnd($op, null, $verdict);
             }
             foreach (array_keys($valueRows) as $tec) {
@@ -813,6 +849,29 @@ class ResultadoController extends BaseController
                 }
             }
         }
+    }
+
+    /**
+     * Veolab 3 (FilaInSitu): técnicas de la operación que se miden en campo
+     * (LABTEC.TECBCAM = 'T', como la ficha de resultados), "del\x1Bcod" => true.
+     * Vacío en bases anteriores o si no hay ninguna.
+     */
+    private function inSituTechniques(array $techniques): array
+    {
+        if (! $techniques || ! VeolabVersion::isV3()) {
+            return [];
+        }
+
+        $inSitu = [];
+        $rows = DB::connection('dynamic')->table('LABTEC')->where('TECBCAM', 'T')->get(['DEL3COD', 'TEC1COD']);
+        foreach ($rows as $row) {
+            $tec = VeolabResults::key($row->DEL3COD, $row->TEC1COD);
+            if (isset($techniques[$tec])) {
+                $inSitu[$tec] = true;
+            }
+        }
+
+        return $inSitu;
     }
 
     /**

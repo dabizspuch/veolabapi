@@ -23,12 +23,13 @@ class ParametroController extends BaseController
         'seccion' => 'int',
     ];
 
-    /** Validación de métodos (ISO 17025 7.2), desde Veolab 3. */
+    /** Validación de métodos (ISO 17025 7.2) y medida in situ, desde Veolab 3. */
     protected array $since = [
         'estado_metodo'               => VeolabVersion::V3,
         'fecha_validacion_metodo'     => VeolabVersion::V3,
         'fecha_revision_metodo'       => VeolabVersion::V3,
         'fecha_proxima_revision'      => VeolabVersion::V3,
+        'en_campo'                    => VeolabVersion::V3,
     ];
 
     protected array $mapping = [
@@ -79,6 +80,9 @@ class ParametroController extends BaseController
         'fecha_validacion_metodo'     => 'TECDVME',
         'fecha_revision_metodo'       => 'TECDRME',
         'fecha_proxima_revision'      => 'TECDPRM',
+        // Veolab 3: se mide en campo (casilla «In situ»); sus resultados lo heredan
+        // (LABRES.RESBCAM) y no marcan las fechas de inicio y fin de la operación
+        'en_campo'                    => 'TECBCAM',
     ];
 
     protected function rules(): array
@@ -130,6 +134,7 @@ class ParametroController extends BaseController
             'fecha_validacion_metodo'     => 'nullable|date',
             'fecha_revision_metodo'       => 'nullable|date',
             'fecha_proxima_revision'      => 'nullable|date',
+            'en_campo'                    => 'nullable|string|in:T,F|max:1',
         ];
     }
 

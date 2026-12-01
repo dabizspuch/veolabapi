@@ -286,6 +286,7 @@ Servicios, parámetros (técnicas) y todo lo que define cómo se analiza, se val
 | `/recolectores` | G P U D | `LABREC` | Recolectores de muestras. |
 | `/envases` | G P U D | `LABENV` | Envases predefinidos de las operaciones (desde Veolab 3). |
 | `/lugares` | G P U D | `LABLUG` | Lugares de recogida predefinidos (desde Veolab 3). |
+| `/motivos-anulacion` | G P U D | `LABMOT` | Motivos predefinidos al anular una fecha de planificación (desde Veolab 3). |
 | `/temperaturas` | G P U D | `LABTEM` | Temperaturas predefinidas (desde Veolab 3). |
 | `/autodefinibles` | G P U D | `LABAUT` | Definición de los campos autodefinibles de operaciones y lotes. |
 
@@ -309,17 +310,26 @@ El trabajo diario del laboratorio: operaciones (muestras), sus resultados, lotes
 | `/ordenes` | G P U D | `LABORD` | Órdenes de trabajo con sus operaciones y su personal. |
 | `/planificaciones` | G P U D | `LABPLO` | Planificaciones: operaciones previstas, con fechas únicas o periódicas. |
 | `/planificaciones/generar` | P | `LABOPE` | Genera una operación a partir de una planificación. Cuerpo `{delegacion, codigo, fecha, operacion: {...}}`: copia la planificación en una operación nueva. |
-| `/planificaciones/fechas` | U | `LABPLO` | Marca una fecha planificada como generada o pendiente. `?delegacion=&codigo=&fecha=`; cuerpo `{completada: T|F}`. |
+| `/planificaciones/fechas` | G U | `LABFEP` | PUT: cambia una fecha planificada (`?delegacion=&codigo=&fecha=`): `{completada: T|F}` y, desde Veolab 3, `anular` (motivo), recolector del día, `observaciones`, `orden` y `fecha_real`. GET (Veolab 3): fechas de todas las planificaciones entre `desde` y `hasta` (máximo 92 días), por recolector, estado o recogida. |
+| `/recogidas` | G P U D | `LABRCG` | Recogidas (desde Veolab 3): salidas a un cliente con sus muestras (fechas de planificación y operaciones no programadas), estado y totales. |
+| `/recogidas/muestras` | P D | `LABRCG` | Añade o quita muestras de una recogida: `{fechas: [...], operaciones: [...]}`. Sin muestras, la recogida se elimina. |
+| `/recogidas/ruta` | G | `LABRCG` | Ruta del día de un recolector: sus recogidas en orden y las fechas sueltas asignadas. |
+| `/recogidas/orden` | U | `LABRCG` | Orden de las recogidas en la ruta: `{recogidas: [{delegacion, serie, codigo}, ...]}`. |
+| `/etiquetas` | G | `LABETI` | Etiquetas genéricas preimpresas (desde Veolab 3); acciones `/etiquetas/emitir` (P), `/etiquetas/estado` (G), `/etiquetas/ligar` y `/etiquetas/anular` (U). |
 | `/cartas-control` | G P U D | `LABCDC` | Cartas de control de calidad (módulo CDC): técnicas, resultados, límites e incidencias. |
 
 - Estados de una operación: 0 registrada, 1 recibida, 2 preparada, 3 iniciada, 4 finalizada, 5 validada, 6 enviada, 7 archivada. Al avanzar se rellenan las fechas vacías hasta el nuevo estado; al retroceder se borran las posteriores, como la barra de estados de Veolab.
 - Al crear una operación, `servicios` genera sus técnicas, columnas de resultado, gastos, analistas y consumos de almacén con los precios del cliente, la tarifa o el presupuesto. Después, los servicios se cambian en Veolab.
+- Si un servicio está varias veces en el presupuesto de la operación (con técnicas o precios distintos), `servicios: [{ "codigo": "160", "linea_presupuesto": 25 }]` elige la línea: su `codigo` en las `lineas` de `GET /presupuestos`. Se toman el precio de esa línea y solo las técnicas que tiene debajo. Sin `linea_presupuesto` se comporta como Veolab: precio de la primera línea del servicio y técnicas de todas ellas. Un servicio solo puede estar una vez en la operación: se crea una operación por línea.
 - Los campos autodefinibles van como `"autodefinibles": {"Nombre": valor}`, por nombre.
 - Desde Veolab 3: campos de recolección (`fecha_elaboracion`, `fecha_caducidad`, `cloro_libre`, `ph`, `conductividad`, `condiciones_recepcion`, `informacion_cliente`, `pedido`, `transporte`, `conservacion`) en operaciones y planificaciones, comercial de la planificación (heredado del presupuesto) y valores predeterminados y fórmulas de autodefinibles y campos, como en las fichas de Veolab.
 - Una operación en un informe validado o firmado no se modifica.
 - Resultados: `PUT /resultados` con los valores por letra de columna. La API aplica el formato de la columna, calcula las fórmulas, asigna las marcas por rangos y actualiza fechas, estado y dictamen como la ficha de resultados de Veolab.
 - Los números de los resultados se aceptan como número JSON o como texto con coma o punto, y se guardan con el separador decimal del laboratorio.
 - Planificaciones: sin fecha, fecha única o periódica (`repeticion`). Con aviso, la API crea el evento de agenda para los usuarios con acceso a planificaciones.
+- Fechas de planificación (Veolab 3): cada una está pendiente, generada o anulada (`estado`, `motivo`). Anular solo vale sin operación y se deshace marcándola pendiente; generar la operación también la quita. El recolector del día (`empleado_recolector_*` de la fecha; null = el de la planificación) pasa a toda su recogida si la tiene; cambiar el de la planificación lo cambia en todas sus fechas sin generar. Al cambiar la periodicidad, las fechas pendientes que siguen en el calendario conservan su código, y las generadas y anuladas no se tocan.
+- Recogidas (Veolab 3): solo entran fechas sin operación, sin otra recogida y del mismo cliente; toman el recolector de la recogida. Una operación existente entra solo si es suelta (no sale de una fecha planificada). La operación generada desde una fecha entra en la recogida de su fecha con el recolector de la fecha. Estado: `prevista`, `en_curso`, `realizada`, `con_incidencias` o `anulada`. Borrar una recogida deja sus muestras sueltas y manda sus documentos a la papelera.
+- Operaciones (Veolab 3): `recogida_*` al crear una muestra no programada y `uuid`, el identificador de la toma en el dispositivo: crear otra vez con el mismo `uuid` devuelve la operación ya creada (`200`) en vez de repetirla.
 
 ### Informes y firmas
 
@@ -950,6 +960,38 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
   - el texto de una evaluación de proveedor es obligatorio (`422`); modificar una evaluación o una
     autorización se audita como modificación (`M`), y la situación de una autorización avisa
     «Caduca en menos de 30 días».
+
+- Veolab 3: fechas de planificación con estado (pendiente, generada, anulada con motivo y hora),
+  recolector del día, observaciones y orden en la ruta, en `GET /planificaciones` y en
+  `PUT /planificaciones/fechas` (`anular`, `empleado_recolector_*`, `observaciones`, `orden`,
+  `fecha_real`); marcar generada o pendiente quita la anulación. `GET /planificaciones/fechas`
+  lista las fechas de un periodo por recolector (el de la fecha o el de la planificación), estado o
+  recogida. Al cambiar la periodicidad, las fechas pendientes que siguen en el calendario conservan
+  su código (etiquetas y rutas descargadas siguen valiendo) y las anuladas se conservan como las
+  generadas; cambiar el recolector de la planificación lo cambia en sus fechas sin generar.
+- Veolab 3: recogidas (`/recogidas`, `LABRCG`) con sus muestras, estado deducido y totales; altas
+  con fechas y operaciones, `/recogidas/muestras` para añadir o quitar (sin muestras se elimina),
+  `/recogidas/ruta` (ruta del día de un recolector) y `/recogidas/orden`. Borrar planificaciones
+  elimina las recogidas que se quedan vacías.
+- Veolab 3: operaciones con `recogida_*` (muestras no programadas) y `uuid` (envío repetido = la
+  misma operación). Generar desde una fecha copia el recolector de la fecha y liga la operación a su
+  recogida.
+- Veolab 3: etiquetas genéricas preimpresas y de envase (`LABETI`). `POST /etiquetas/emitir`
+  (`delegacion`, `serie`, `cantidad` hasta 500) reserva los números del contador de la delegación y la
+  serie y devuelve cada etiqueta con su código de barras (`*27+DEL+SER+NÚMERO*`) y el texto del QR
+  (la dirección web de la configuración delante, si la hay). `GET /etiquetas/estado` (`?lectura=` con
+  lo leído, con o sin la dirección, o la clave) da el estado: 0 no emitida, 1 libre, 2 ligada (con su
+  operación) o 3 anulada. `PUT /etiquetas/ligar` liga una etiqueta libre a una operación (sin cambios
+  si ya lo estaba a esa) y `PUT /etiquetas/anular` anula una libre. `GET /etiquetas` lista las ligadas
+  y anuladas, que son las únicas con fila.
+- Veolab 3: medidas in situ. `en_campo` en `/parametros` (`TECBCAM`) y, de solo lectura, en
+  `/resultados` (`RESBCAM`, que la técnica copia al crearse en la operación). Al grabar resultados,
+  las técnicas in situ no marcan las fechas de inicio y fin de la operación: si hay técnicas de
+  laboratorio, solo ellas deciden si está empezada o completa. Una operación con solo técnicas in
+  situ funciona como siempre.
+- Veolab 3: `url_qr` en `/configuracion/laboratorio` (dirección web delante del código en los QR).
+- Veolab 3: `/documentos` se vincula también a recogidas (`recogida_serie` + `recogida_codigo`).
+- Veolab 3: `/motivos-anulacion` (`LABMOT`), los motivos que se eligen al anular una fecha.
 
 ### 2.0.0 — octubre de 2026
 - Reescritura completa con rutas `/api/v2`, claves con nombre, respuesta `{data, meta}`, filtros,
