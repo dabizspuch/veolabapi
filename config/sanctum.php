@@ -33,7 +33,9 @@ return [
     |
     */
 
-    'guard' => ['web'],
+    // Veolab: ninguno. /api/v2 solo acepta el token del laboratorio; las sesiones
+    // de Veolab Web usan su propio guard (web_usuario) y solo en /api/web.
+    'guard' => [],
 
     /*
     |--------------------------------------------------------------------------

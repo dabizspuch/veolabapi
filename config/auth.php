@@ -40,6 +40,13 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        // Veolab Web: cada persona con su cuenta (web_usuarios) y sesión por cookie.
+        // Solo vale en las rutas /api/web (middleware WebSesion), nunca en /api/v2.
+        'web_usuario' => [
+            'driver' => 'session',
+            'provider' => 'web_usuarios',
+        ],
     ],
 
     /*
@@ -63,6 +70,11 @@ return [
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', App\Models\User::class),
+        ],
+
+        'web_usuarios' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\WebUsuario::class,
         ],
 
         // 'users' => [

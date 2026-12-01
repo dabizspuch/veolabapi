@@ -42,6 +42,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Veolab Web
+    |--------------------------------------------------------------------------
+    |
+    | Dirección pública de la aplicación (para los enlaces de los correos) y
+    | caducidad de los enlaces de acceso por email. Los dominios desde los que
+    | se abre sesión van en SANCTUM_STATEFUL_DOMAINS.
+    |
+    */
+
+    'web' => [
+        'url'            => env('VEOLAB_WEB_URL', 'https://veolab.es'),
+        'enlace_minutos' => 15,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Separador decimal
     |--------------------------------------------------------------------------
     |

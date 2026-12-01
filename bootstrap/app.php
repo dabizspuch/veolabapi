@@ -24,6 +24,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // No hay pantalla de login web: sin token no se redirige a ninguna
         // parte (route('login') no existe y daría un 500).
         $middleware->redirectGuestsTo(fn () => null);
+
+        // Veolab Web: sesión por cookie y CSRF solo para las peticiones que llegan
+        // de los dominios de SANCTUM_STATEFUL_DOMAINS (las integraciones con token
+        // no la usan). La sesión solo autentica en /api/web (sanctum.guard vacío).
+        $middleware->statefulApi();
     })
     ->withExceptions(function (Exceptions $exceptions) {
         // La API responde siempre en JSON, aunque el cliente no envíe

@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\WebAuthController;
+use App\Http\Middleware\WebSesion;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -12,6 +14,26 @@ use Illuminate\Support\Facades\Route;
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth:sanctum');
 Route::post('/refresh', [AuthController::class, 'refresh'])->middleware('auth:sanctum');
+
+/*
+|--------------------------------------------------------------------------
+| Veolab Web
+|--------------------------------------------------------------------------
+| Cada persona entra con su cuenta (email) y una sesión por cookie, solo
+| desde los dominios de SANCTUM_STATEFUL_DOMAINS. Estas rutas aplican el
+| perfil y el cliente del usuario; una sesión web no puede usar /api/v2.
+*/
+Route::prefix('web')->group(function () {
+    Route::post('/login', [WebAuthController::class, 'login'])->middleware('throttle:web-login');
+    Route::post('/enlace', [WebAuthController::class, 'enlace'])->middleware('throttle:web-enlace');
+    Route::post('/enlace/verificar', [WebAuthController::class, 'verificarEnlace'])->middleware('throttle:web-enlace-verificar');
+
+    Route::middleware(WebSesion::class)->group(function () {
+        Route::post('/logout', [WebAuthController::class, 'logout']);
+        Route::get('/me', [WebAuthController::class, 'me']);
+        Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
+    });
+});
 
 /*
 |--------------------------------------------------------------------------

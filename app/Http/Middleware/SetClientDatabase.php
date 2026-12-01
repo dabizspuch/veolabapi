@@ -2,9 +2,10 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use App\Support\ServerError;
+use App\Support\VeolabTenant;
 use Closure;
-use Illuminate\Support\Facades\DB;
 
 class SetClientDatabase
 {
@@ -12,31 +13,19 @@ class SetClientDatabase
     {
         $user = $request->user();
 
+        // Las rutas v2 son solo para el token del laboratorio, que da acceso
+        // total. Las sesiones de Veolab Web nunca llegan aquí (sanctum.guard
+        // vacío), pero si algún día lo hicieran, se rechazan.
+        if ($user && ! $user instanceof User) {
+            return response()->json(['message' => 'No autenticado'], 401);
+        }
+
         if ($user) {
-            // Usar el nombre del usuario como nombre de la base de datos
-            $databaseName = $user->name;
-
-            // Configurar conexión dinámica a partir de la conexión 'mysql' base,
-            // sobrescribiendo solo el nombre de la BD. Se usa config() (no env())
-            // para que funcione también con la configuración cacheada en producción
-            // (php artisan config:cache); con env() los valores volverían a los por
-            // defecto y la conexión apuntaría a credenciales incorrectas.
-            config([
-                'database.connections.dynamic' => array_merge(
-                    config('database.connections.mysql'),
-                    ['database' => $databaseName]
-                ),
-            ]);
-
-            // Reconectar con la nueva configuración
-            DB::purge('dynamic');
-            DB::reconnect('dynamic');
-
-            // Verificar conexión
+            // El nombre del laboratorio es el nombre de su base de datos
             try {
-                DB::connection('dynamic')->getPdo();
+                VeolabTenant::conectar($user->name);
             } catch (\Exception $e) {
-                return ServerError::response('v2 conexión BD '.$databaseName, $e, 'No se ha podido conectar con la base de datos del laboratorio');
+                return ServerError::response('v2 conexión BD '.$user->name, $e, 'No se ha podido conectar con la base de datos del laboratorio');
             }
         }
 

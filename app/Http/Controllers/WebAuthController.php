@@ -1,0 +1,169 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Mail\WebEnlaceMail;
+use App\Models\WebEnlace;
+use App\Models\WebUsuario;
+use App\Support\ServerError;
+use App\Support\VeolabWebUser;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password;
+
+/**
+ * Acceso a Veolab Web: sesión por cookie (Sanctum, mismo origen) para cada
+ * persona, nunca el token del laboratorio en el navegador.
+ *
+ * Para no revelar qué emails tienen cuenta, el login falla siempre con el
+ * mismo 401 y la petición de enlace responde siempre 202.
+ */
+class WebAuthController extends Controller
+{
+    private const CREDENCIALES = 'Credenciales no válidas';
+
+    /** Hash bcrypt de una cadena aleatoria desechada: solo para gastar el mismo tiempo. */
+    private const HASH_RELLENO = '$2y$12$SA8wmKeUbK0Cl.n8MdS5SegOvnOS9MdkklboeNnX5yLMGYGdLOjwq';
+
+    public function login(Request $request)
+    {
+        if ($error = $this->sinSesion($request)) {
+            return $error;
+        }
+        $validator = Validator::make($request->all(), [
+            'email'    => 'required|string|max:255',
+            'password' => 'required|string|max:255',
+            'remember' => 'sometimes|boolean',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
+        }
+
+        $cuenta = WebUsuario::where('email', mb_strtolower(trim($request->input('email'))))->first();
+        $password = (string) $request->input('password');
+        // Sin cuenta o sin contraseña se comprueba igualmente un hash, para que el
+        // tiempo de respuesta no delate qué emails existen.
+        $valida = Hash::check($password, $cuenta?->password ?? self::HASH_RELLENO);
+        if (! $cuenta || $cuenta->password === null || ! $valida) {
+            return response()->json(['message' => self::CREDENCIALES], 401);
+        }
+
+        return $this->abrirSesion($request, $cuenta, $request->boolean('remember'), self::CREDENCIALES);
+    }
+
+    public function logout(Request $request)
+    {
+        Auth::guard('web_usuario')->logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return response()->noContent();
+    }
+
+    public function me(Request $request)
+    {
+        return response()->json(VeolabWebUser::datos($request->attributes->get('web_cuenta'), $request->attributes->get('web_usuario')));
+    }
+
+    /** POST /web/enlace: envía un enlace de acceso. Responde 202 exista o no la cuenta. */
+    public function enlace(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'email'    => 'required|email|max:255',
+            'remember' => 'sometimes|boolean',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
+        }
+
+        $cuenta = WebUsuario::where('email', mb_strtolower(trim($request->input('email'))))->first();
+        try {
+            if ($cuenta && VeolabWebUser::comprobar($cuenta)) {
+                $token = WebEnlace::crear($cuenta, $request->boolean('remember'), (int) config('veolab.web.enlace_minutos'));
+                Mail::to($cuenta->email)->send(new WebEnlaceMail($token));
+            }
+        } catch (\Throwable $e) {
+            // El error se registra, pero la respuesta no cambia: no debe delatar la cuenta
+            ServerError::log('web enlace', $e);
+        }
+
+        return response()->json(['message' => 'Si el email tiene acceso, recibirá un enlace para entrar'], 202);
+    }
+
+    /** POST /web/enlace/verificar: abre la sesión con un enlace válido (un solo uso). */
+    public function verificarEnlace(Request $request)
+    {
+        if ($error = $this->sinSesion($request)) {
+            return $error;
+        }
+        $token = $request->input('token');
+        $enlace = is_string($token) && $token !== '' && strlen($token) <= 255 ? WebEnlace::gastar($token) : null;
+        if (! $enlace) {
+            return response()->json(['message' => 'El enlace no es válido o ha caducado'], 401);
+        }
+
+        return $this->abrirSesion($request, $enlace->usuario, $enlace->recordar, 'El enlace no es válido o ha caducado');
+    }
+
+    /**
+     * PUT /web/contrasena: fija o cambia la contraseña de la web. Si la cuenta
+     * ya tiene una, hay que indicar la actual (al entrar con un enlace por
+     * primera vez todavía no hay ninguna).
+     */
+    public function contrasena(Request $request)
+    {
+        /** @var WebUsuario $cuenta */
+        $cuenta = $request->attributes->get('web_cuenta');
+        $validator = Validator::make($request->all(), [
+            'actual' => $cuenta->password === null ? 'nullable|string' : 'required|string',
+            'nueva'  => ['required', 'string', 'max:255', Password::min(10)->letters()->numbers()],
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
+        }
+        if ($cuenta->password !== null && ! Hash::check((string) $request->input('actual'), $cuenta->password)) {
+            return response()->json(['message' => 'Datos no válidos', 'errors' => ['actual' => ['La contraseña actual no es correcta']]], 422);
+        }
+
+        $cuenta->password = $request->input('nueva');
+        // Invalida las sesiones recordadas («Mantener la sesión iniciada») de otros dispositivos
+        $cuenta->setRememberToken(Str::random(60));
+        $cuenta->save();
+        $request->session()->regenerate();
+
+        return response()->noContent();
+    }
+
+    private function abrirSesion(Request $request, WebUsuario $cuenta, bool $recordar, string $mensaje)
+    {
+        try {
+            $usuario = VeolabWebUser::comprobar($cuenta);
+        } catch (\Exception $e) {
+            return ServerError::response('web conexión BD '.$cuenta->laboratorio?->name, $e, 'No se ha podido conectar con la base de datos del laboratorio');
+        }
+        if (! $usuario) {
+            return response()->json(['message' => $mensaje], 401);
+        }
+
+        Auth::guard('web_usuario')->login($cuenta, $recordar);
+        $request->session()->regenerate();
+        $cuenta->forceFill(['ultimo_acceso' => now()])->save();
+
+        return response()->json(VeolabWebUser::datos($cuenta, $usuario));
+    }
+
+    /**
+     * La sesión solo existe en las peticiones de Veolab Web (dominios de
+     * SANCTUM_STATEFUL_DOMAINS); desde otro origen no se puede abrir.
+     */
+    private function sinSesion(Request $request)
+    {
+        return $request->hasSession()
+            ? null
+            : response()->json(['message' => 'El acceso por sesión solo está disponible desde Veolab Web'], 400);
+    }
+}

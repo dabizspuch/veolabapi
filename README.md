@@ -84,6 +84,30 @@ Las rutas de autenticación no llevan versión:
   usuarios de Veolab: eso corresponde a la aplicación que la usa, que puede leerlos de
   `/perfiles/permisos`. Guarde el token en el servidor, nunca en el navegador de usuarios no autorizados.
 
+### Veolab Web (sesión por usuario)
+
+Veolab Web no usa el token del laboratorio: cada persona entra con **su cuenta** (email y contraseña
+propios, en la tabla `web_usuarios` de la base central), ligada a un usuario de Veolab (`ACCUSU`). La
+sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios de
+`SANCTUM_STATEFUL_DOMAINS` (antes del login, `GET /sanctum/csrf-cookie` y la cabecera `X-XSRF-TOKEN`).
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `POST` | `/api/web/login` | `{"email", "password", "remember"}` → datos del usuario. Cualquier fallo: `401` con el mismo mensaje. 5 intentos por minuto por email e IP. |
+| `POST` | `/api/web/enlace` | `{"email", "remember"}`: envía por correo un enlace de acceso (15 min, un solo uso). Siempre `202`. |
+| `POST` | `/api/web/enlace/verificar` | `{"token"}` → abre la sesión y devuelve los datos del usuario; enlace usado o caducado: `401`. |
+| `GET` | `/api/web/me` | Usuario de la sesión: `email`, `nombre`, `laboratorio`, `delegacion {codigo, nombre}`, `tipo` (`empleado`, `cliente`, `otro`) y `permisos` del perfil (`{"LAB_INF": "L", "LAB_SOL": "E"}`). |
+| `PUT` | `/api/web/contrasena` | `{"actual", "nueva"}`: la primera vez (cuenta sin contraseña) no hace falta `actual`. Mínimo 10 caracteres con letras y números. |
+| `POST` | `/api/web/logout` | Cierra la sesión. |
+
+- Solo entra si están activos la cuenta, el servicio del laboratorio (`users.web_activa`) y el módulo
+  `WEB` de Veolab, y si el usuario de Veolab existe y no está de baja. Se comprueba en cada petición.
+- **Una sesión web no puede usar `/api/v2`**: las rutas de Veolab Web aplican el perfil y el cliente
+  del usuario.
+- Altas: `php artisan veolab:web-laboratorio <bd>` y
+  `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
+  primer acceso de 24 h para que la persona entre y ponga su contraseña).
+
 ## Convenciones
 
 ### Claves y direccionamiento
