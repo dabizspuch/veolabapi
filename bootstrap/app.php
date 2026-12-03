@@ -29,6 +29,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // de los dominios de SANCTUM_STATEFUL_DOMAINS (las integraciones con token
         // no la usan). La sesión solo autentica en /api/web (sanctum.guard vacío).
         $middleware->statefulApi();
+
+        // veolab.es reenvía /api y /sanctum a esta API desde el propio servidor: sin esto,
+        // todas las peticiones de Veolab Web llegarían con la IP del servidor y los límites
+        // de intentos por IP serían comunes a todos. Solo se confía en las IP del propio
+        // servidor (VEOLAB_PROXIES, separadas por comas); la IP real se toma de
+        // X-Forwarded-For por la derecha, así que un cliente no la puede falsear.
+        $middleware->trustProxies(at: array_values(array_filter(array_map('trim',
+            explode(',', (string) env('VEOLAB_PROXIES', '127.0.0.1,::1'))))));
     })
     ->withExceptions(function (Exceptions $exceptions) {
         // La API responde siempre en JSON, aunque el cliente no envíe
