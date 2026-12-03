@@ -5,18 +5,18 @@
     "keywords": ["veolab", "api", "lims", "rest", "laboratory"],
     "license": "MIT",
     "require": {
-        "php": "^8.2",
-        "laravel/framework": "^11.9",
-        "laravel/sanctum": "^4.0",
-        "laravel/tinker": "^2.9"
+        "php": "^8.3",
+        "laravel/framework": "^13.45",
+        "laravel/sanctum": "^4.5",
+        "laravel/tinker": "^3.2"
     },
     "require-dev": {
-        "fakerphp/faker": "^1.23",
-        "laravel/pint": "^1.13",
-        "laravel/sail": "^1.26",
+        "fakerphp/faker": "^1.24",
+        "laravel/pint": "^1.32",
+        "laravel/sail": "^1.71",
         "mockery/mockery": "^1.6",
-        "nunomaduro/collision": "^8.0",
-        "phpunit/phpunit": "^11.0.1"
+        "nunomaduro/collision": "^8.9",
+        "phpunit/phpunit": "^12.5"
     },
     "autoload": {
         "psr-4": {

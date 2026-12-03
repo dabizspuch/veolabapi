@@ -648,8 +648,9 @@ curl -X POST https://api.veolab.es/api/v2/documentos \
 
 Spuch ofrece la API como servicio en `https://api.veolab.es`. Para alojarla en un servidor propio:
 
-**Requisitos:** licencia de Veolab Edición Empresarial; PHP 8.2 o superior con las extensiones `pdo_mysql`, `mbstring`, `zip` y `fileinfo`;
-Composer; MySQL o MariaDB con las bases de datos de Veolab; Apache o Nginx con HTTPS.
+**Requisitos:** licencia de Veolab Edición Empresarial; PHP 8.3, 8.4 u 8.5 con las extensiones `pdo_mysql`, `mbstring`, `zip` y `fileinfo`;
+Composer 2; MySQL o MariaDB con las bases de datos de Veolab; Apache o Nginx con HTTPS. La API usa
+Laravel 13 (parches de seguridad hasta marzo de 2028).
 
 ```bash
 git clone https://github.com/dabizspuch/veolabapi.git api
