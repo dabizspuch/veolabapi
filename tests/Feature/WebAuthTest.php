@@ -6,9 +6,11 @@ use App\Mail\WebEnlaceMail;
 use App\Models\User;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
+use App\Support\VeolabConnections;
 use App\Support\VeolabTenant;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
@@ -36,6 +38,8 @@ class WebAuthTest extends TestCase
             'database.connections.dynamic' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
         ]);
         VeolabTenant::$conector = fn (string $bd) => null;
+        VeolabConnections::reiniciar();
+        VeolabConnections::$licencias = fn (string $bd) => 2;
         $this->crearBaseLaboratorio();
 
         $this->laboratorio = User::forceCreate([
@@ -45,11 +49,18 @@ class WebAuthTest extends TestCase
             'email' => 'Cliente@Ejemplo.com', 'password' => 'clave-correcta-1', 'laboratorio_id' => $this->laboratorio->id,
             'usuario_delegacion' => '', 'usuario_codigo' => 'cliente1',
         ]);
+        WebUsuario::create([
+            'email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1', 'laboratorio_id' => $this->laboratorio->id,
+            'usuario_delegacion' => '', 'usuario_codigo' => 'tecnico1',
+        ]);
     }
 
     protected function tearDown(): void
     {
         VeolabTenant::$conector = null;
+        VeolabConnections::$licencias = null;
+        VeolabConnections::reiniciar();
+        Carbon::setTestNow();
         parent::tearDown();
     }
 
@@ -72,6 +83,24 @@ class WebAuthTest extends TestCase
                 $t->integer($c)->nullable();
             }
         });
+        $esquema->create('ACCPAR', function (Blueprint $t) {
+            $t->integer('PAR1COD');
+        });
+        $esquema->create('ACCCLT', function (Blueprint $t) {
+            $t->string('DEL3COD');
+            $t->string('CLTCTAB');
+            $t->string('CLTCSER');
+            $t->integer('CLTNVAL');
+        });
+        $esquema->create('ACCCNX', function (Blueprint $t) {
+            $t->integer('CNX1COD');
+            foreach (['USU2DEL', 'USU2COD', 'CNXCORI', 'CNXCEQU', 'CNXCTOK'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->dateTime('CNXTINI')->nullable();
+            $t->dateTime('CNXTACT')->nullable();
+            $t->integer('SES2COD')->nullable();
+        });
         $esquema->create('ACCPYF', function (Blueprint $t) {
             $t->string('DEL3COD');
             $t->integer('PER3COD');
@@ -81,11 +110,18 @@ class WebAuthTest extends TestCase
 
         $db = DB::connection('dynamic');
         $db->table('ACCMOD')->insert(['MOD1COD' => 'WEB', 'MODBACT' => 'T']);
+        $db->table('ACCPAR')->insert(['PAR1COD' => 1]);
         $db->table('ACCDEL')->insert(['DEL1COD' => '', 'DELCNOM' => 'Central']);
         $db->table('ACCUSU')->insert([
             'DEL3COD' => '', 'USU1COD' => 'cliente1', 'USUCNOM' => 'Cliente Uno', 'USUNTIP' => 1, 'USUBBAJ' => 'F',
             'PER2DEL' => '', 'PER2COD' => 5, 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
         ]);
+        foreach (['tecnico1', 'otro1', 'otro2'] as $codigo) {
+            $db->table('ACCUSU')->insert([
+                'DEL3COD' => '', 'USU1COD' => $codigo, 'USUCNOM' => ucfirst($codigo), 'USUNTIP' => 0, 'USUBBAJ' => 'F',
+                'PER2DEL' => '', 'PER2COD' => 5,
+            ]);
+        }
         $db->table('ACCPYF')->insert([
             ['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_INF', 'PYFNACC' => 1 | 4],
             ['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_SOL', 'PYFNACC' => 3 | 4],
@@ -230,5 +266,113 @@ class WebAuthTest extends TestCase
             $this->entrar('mal')->assertUnauthorized();
         }
         $this->entrar()->assertStatus(429);
+    }
+
+    // --- Licencias (ACCCNX, como Licencias.bas de Veolab 3) ---
+
+    private function entrarTecnico()
+    {
+        return $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1']);
+    }
+
+    private function conexion(string $usuario, int $minutosSinLatido = 0, string $origen = 'E'): void
+    {
+        $momento = now()->subMinutes($minutosSinLatido)->format('Y-m-d H:i:s');
+        DB::connection('dynamic')->table('ACCCNX')->insert([
+            'CNX1COD' => 900 + DB::connection('dynamic')->table('ACCCNX')->count(), 'USU2DEL' => '', 'USU2COD' => $usuario,
+            'CNXCORI' => $origen, 'CNXTINI' => $momento, 'CNXTACT' => $momento,
+        ]);
+    }
+
+    private function conexionesWeb(string $usuario)
+    {
+        return DB::connection('dynamic')->table('ACCCNX')->where('USU2COD', $usuario)->where('CNXCORI', 'W')->get();
+    }
+
+    public function test_entrar_registra_la_conexion_web_y_salir_la_borra(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $conexion = $this->conexionesWeb('tecnico1')->sole();
+        $this->assertSame('web:2', $conexion->CNXCTOK);
+        $this->assertStringStartsWith('Veolab Web', $conexion->CNXCEQU);
+
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->assertCount(0, $this->conexionesWeb('tecnico1'));
+    }
+
+    public function test_sin_licencias_libres_no_entra(): void
+    {
+        $this->conexion('otro1');
+        $this->conexion('otro2', 0, 'W');
+        $this->entrarTecnico()->assertForbidden()->assertJsonPath('codigo', 'sin_licencias');
+        $this->assertCount(0, $this->conexionesWeb('tecnico1'));
+        $this->web()->getJson('/api/web/me')->assertUnauthorized();
+    }
+
+    public function test_las_conexiones_sin_latido_no_cuentan(): void
+    {
+        $this->conexion('otro1');
+        $this->conexion('otro2', VeolabConnections::MINUTOS_CADUCIDAD + 1);
+        $this->entrarTecnico()->assertOk();
+    }
+
+    public function test_quien_ya_esta_conectado_no_consume_otra_licencia(): void
+    {
+        $this->conexion('otro1');
+        $this->conexion('tecnico1');
+        $this->entrarTecnico()->assertOk();
+    }
+
+    public function test_los_clientes_no_consumen_ni_quedan_fuera(): void
+    {
+        $this->conexion('otro1');
+        $this->conexion('otro2');
+        $this->entrar()->assertOk();
+        $this->assertCount(1, $this->conexionesWeb('cliente1'));
+        $this->assertSame(2, VeolabConnections::enUso(VeolabConnections::ahora()));
+    }
+
+    public function test_el_latido_se_anota_como_mucho_una_vez_por_minuto(): void
+    {
+        Carbon::setTestNow('2026-12-02 10:00:00');
+        $this->entrarTecnico()->assertOk();
+
+        Carbon::setTestNow('2026-12-02 10:00:30');
+        $this->web()->getJson('/api/web/me')->assertOk();
+        $this->assertSame('2026-12-02 10:00:00', $this->conexionesWeb('tecnico1')->sole()->CNXTACT);
+
+        Carbon::setTestNow('2026-12-02 10:01:05');
+        $this->web()->getJson('/api/web/me')->assertOk();
+        $this->assertSame('2026-12-02 10:01:05', $this->conexionesWeb('tecnico1')->sole()->CNXTACT);
+    }
+
+    public function test_una_conexion_liberada_por_un_administrador_cierra_la_sesion(): void
+    {
+        Carbon::setTestNow('2026-12-02 10:00:00');
+        $this->entrarTecnico()->assertOk();
+        DB::connection('dynamic')->table('ACCCNX')->delete();
+
+        Carbon::setTestNow('2026-12-02 10:02:00');
+        $this->web()->getJson('/api/web/me')->assertUnauthorized();
+    }
+
+    public function test_tras_mucho_tiempo_sin_latido_se_registra_de_nuevo(): void
+    {
+        Carbon::setTestNow('2026-12-02 10:00:00');
+        $this->entrarTecnico()->assertOk();
+        // La conexión caducó y otro proceso la limpió mientras el navegador estaba dormido
+        DB::connection('dynamic')->table('ACCCNX')->delete();
+
+        Carbon::setTestNow('2026-12-02 10:30:00');
+        $this->web()->getJson('/api/web/me')->assertOk();
+        $this->assertCount(1, $this->conexionesWeb('tecnico1'));
+    }
+
+    public function test_sin_tabla_de_conexiones_entra_igual(): void
+    {
+        Schema::connection('dynamic')->drop('ACCCNX');
+        VeolabConnections::reiniciar();
+        $this->entrarTecnico()->assertOk();
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
     }
 }

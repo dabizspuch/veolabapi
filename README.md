@@ -104,6 +104,11 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   `WEB` de Veolab, y si el usuario de Veolab existe y no está de baja. Se comprueba en cada petición.
 - **Una sesión web no puede usar `/api/v2`**: las rutas de Veolab Web aplican el perfil y el cliente
   del usuario.
+- **Licencias (bases 3.0):** cada sesión web se registra en `ACCCNX` con origen `W`, como hace Veolab 3.
+  Un usuario que no es cliente consume una licencia si no tiene ya otra conexión activa (escritorio, web
+  o campo); sin licencias libres, el login responde `403` con `"codigo": "sin_licencias"`. El latido se
+  anota como mucho una vez por minuto y la conexión deja de contar a los 10 minutos sin él. Si un
+  administrador la libera en Gestión de licencias, la sesión se cierra (`401`).
 - Altas: `php artisan veolab:web-laboratorio <bd>` y
   `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
   primer acceso de 24 h para que la persona entre y ponga su contraseña).

@@ -93,11 +93,33 @@ class VeolabLicense
     /** Tipo de licencia (1-5) o null si no se puede determinar. */
     public static function type(string $connection, string $database): ?int
     {
+        return self::read($connection, $database)['type'];
+    }
+
+    /**
+     * Número de usuarios (licencias) contratados, LIC_intNumeroLicencias:
+     * null si no se puede determinar; la Corporativa no tiene límite (MAXIMO_USUARIOS).
+     */
+    public static function users(string $connection, string $database): ?int
+    {
+        return self::read($connection, $database)['users'];
+    }
+
+    /** Usuarios de la licencia Corporativa: sin límite (LIC_MAXIMO_LICENCIAS). */
+    public const MAXIMO_USUARIOS = 9999;
+
+    /**
+     * Descifra ACCPAR.PARCLBD como LIC_ValidarLicencia: cifras 1-6 a cero; 7-11
+     * a cero o una versión posterior a la 2.4.5 (licencias de actualización
+     * generadas por SPUCH); 12-13 el tipo y de la 14 en adelante los usuarios.
+     */
+    private static function read(string $connection, string $database): array
+    {
         if (array_key_exists($database, self::$types)) {
             return self::$types[$database];
         }
 
-        $type = null;
+        $out = ['type' => null, 'users' => null];
         $patterns = self::patterns();
 
         if ($patterns !== null) {
@@ -108,17 +130,25 @@ class VeolabLicense
                     $plain = self::decrypt($license, $patterns['busqueda_numeros'], $patterns['encriptan']);
                     $plain = self::subtractNumbers($plain, $dbNumber);
 
-                    if (substr($plain, 0, 11) === str_repeat('0', 11)) {
-                        $type = (int) substr($plain, 11, 2);
+                    $version = substr($plain, 6, 5);
+                    if (substr($plain, 0, 6) === str_repeat('0', 6)
+                        && ($version === str_repeat('0', 5) || (ctype_digit($version) && (int) $version > self::VERSION_PUENTE))) {
+                        $out['type'] = (int) substr($plain, 11, 2);
+                        $out['users'] = $out['type'] === self::CORPORATIVA
+                            ? self::MAXIMO_USUARIOS
+                            : (int) substr($plain, 13);
                     }
                 }
             } catch (\Throwable $e) {
-                $type = null;
+                $out = ['type' => null, 'users' => null];
             }
         }
 
-        return self::$types[$database] = $type;
+        return self::$types[$database] = $out;
     }
+
+    /** 2.4.5: última versión que se puede usar sin comprobar el soporte (LIC_VERSION_PUENTE). */
+    private const VERSION_PUENTE = 20405;
 
     private static function patterns(): ?array
     {

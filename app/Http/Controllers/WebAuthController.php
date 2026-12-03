@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\WebSesion;
 use App\Mail\WebEnlaceMail;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
@@ -57,6 +58,7 @@ class WebAuthController extends Controller
 
     public function logout(Request $request)
     {
+        WebSesion::cerrarConexion($request, $request->attributes->get('web_cuenta')->laboratorio->name);
         Auth::guard('web_usuario')->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
@@ -149,8 +151,21 @@ class WebAuthController extends Controller
             return response()->json(['message' => $mensaje], 401);
         }
 
+        // Licencias: la conexión se registra antes de abrir la sesión, para no dejar
+        // una sesión abierta sin licencia. Si había otra conexión en esta sesión, se cierra.
+        WebSesion::cerrarConexion($request, $cuenta->laboratorio->name);
+        try {
+            $conexion = WebSesion::abrirConexion($request, $cuenta, $usuario);
+        } catch (\Exception $e) {
+            return ServerError::response('web conexión ACCCNX '.$cuenta->laboratorio?->name, $e, 'No se ha podido registrar la conexión');
+        }
+        if ($conexion === null) {
+            return response()->json(['message' => WebSesion::SIN_LICENCIAS, 'codigo' => 'sin_licencias'], 403);
+        }
+
         Auth::guard('web_usuario')->login($cuenta, $recordar);
         $request->session()->regenerate();
+        WebSesion::guardarConexion($request, $cuenta, $conexion);
         $cuenta->forceFill(['ultimo_acceso' => now()])->save();
 
         return response()->json(VeolabWebUser::datos($cuenta, $usuario));
