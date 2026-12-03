@@ -667,9 +667,14 @@ class VeolabBillingLines
         return self::markedName((string) ($tec->TECCNOI ?: $tec->TECCNOM), (string) ($tec->TECDACR ?? ''), $ctx);
     }
 
-    /** Nombre con la marca de acreditación según $ctx->markMode ('' = sin marca). */
+    /**
+     * Nombre con la marca de acreditación según $ctx->markMode ('' = sin marca).
+     * Sin las etiquetas <i> de cursiva parcial (Legionella spp.), que solo
+     * valen en el informe: como EXP_QuitarCursiva de Veolab.
+     */
     public static function markedName(string $name, string $accreditationDate, object $ctx): string
     {
+        $name = str_ireplace(['<i>', '</i>'], '', $name);
         $accredited = $accreditationDate !== '';
 
         $marked = match ($ctx->markMode) {
