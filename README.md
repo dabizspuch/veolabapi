@@ -136,13 +136,17 @@ Informes de Veolab 3:
   empleado; 4 y 5, solo las de los departamentos de sus cargos. Las anuladas no salen nunca.
 - **Qué campos:** solo los de operación (`PERCCAO`) y resultados (`PERCCAR`) que estén en el perfil.
   El estado también es uno de ellos. No se puede buscar ni filtrar por un campo que no se ve.
+  `validado` del informe solo sale con `LABINF.INFCVAL`. El nombre de servicios y parámetros es el
+  del informe (`SERCNOI`, `RESCNOI`; si está vacío, el interno, como en el PDF) si el perfil lo
+  tiene, o si no el interno (`SERCNOM`, `RESCNOM`); sin ninguno de los dos nombres de parámetro no
+  hay `resultados` ni filtro `parametro`, que solo busca en los nombres que se ven.
 - **Qué informes:** los vigentes (ni históricos ni sustituidos) y, para clientes, los visibles
   (`INFBVIS`). Los resultados no exigen informe validado ni enviado: lo decide el perfil. Cuando un cliente
   abre la ficha o el PDF, el informe queda como visto (`INFBVIC`), igual que en Veolab.
 
 | Método | Ruta | Uso |
 |---|---|---|
-| `GET` | `/api/web/informes` | Operaciones, 25 por página: `id`, `codigo`, los campos permitidos, `servicios`, `informes [{id, codigo, fecha, fecha_envio, validado, nuevo, pdf}]` y `nuevo`; `meta {pagina, hay_mas}`. Filtros (cada uno solo si el usuario ve su campo; si no, se ignora): `q` (código, referencia o descripción), `estado` (`4,6`), `informe` (código), `referencia`, `servicio`, `parametro` (nombre), `matriz`, `punto`, `lugar`, `<fecha>_desde`/`<fecha>_hasta` (`AAAA-MM-DD`, fechas `recogida`, `recepcion`, `validacion`, `envio`; `desde`/`hasta` son las de recepción), `acreditados`, `nuevos` (algún informe sin abrir por el cliente), `con_pdf`. Orden: `orden` (una columna de `ordenes`) y `sentido` (`asc`/`desc`); por defecto, los más recientes. `pagina`. |
+| `GET` | `/api/web/informes` | Operaciones, 25 por página: `id`, `codigo`, los campos permitidos, `servicios`, `informes [{id, codigo, fecha, fecha_envio, validado?, nuevo, pdf}]` y `nuevo`; `meta {pagina, hay_mas}`. Filtros (cada uno solo si el usuario ve su campo; si no, se ignora): `q` (código, referencia o descripción), `estado` (`4,6`), `informe` (código), `referencia`, `servicio`, `parametro` (nombre), `matriz`, `punto`, `lugar`, `<fecha>_desde`/`<fecha>_hasta` (`AAAA-MM-DD`, fechas `recogida`, `recepcion`, `validacion`, `envio`; `desde`/`hasta` son las de recepción), `acreditados`, `nuevos` (algún informe sin abrir por el cliente), `con_pdf`. Orden: `orden` (una columna de `ordenes`) y `sentido` (`asc`/`desc`); por defecto, los más recientes. `pagina`. |
 | `GET` | `/api/web/informes/filtros` | Opciones de los filtros (`servicios`, `puntos`, `matrices`, `estados`), `disponibles` (filtros que puede usar), `ordenes` (columnas por las que puede ordenar) y `campos {operacion, resultado}` que ve el usuario. |
 | `GET`, `PUT`, `DELETE` | `/api/web/informes/vista` | Vista del usuario: `{columnas, filtros, panel_abierto, orden {campo, sentido}}`, cada parte `null` si no la ha personalizado. `PUT` la guarda (descarta lo que el perfil no deja ver) y `DELETE` vuelve a la de por defecto. Se guarda en `ACCUYV`, como las vistas de Veolab, con las ventanas `WEB_Informes` (columnas; panel abierto en `UYVCBUS`) y `WEB_Informes_FILTROS` (filtros; orden en `UYVCBUS`). |
 | `GET` | `/api/web/informes/operaciones/{id}` | Ficha con más campos y `resultados` por técnica: campos permitidos y `valores [{titulo, valor, marca {nombre, color, fondo, estilo}}]` de las columnas que salen en el informe. |

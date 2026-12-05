@@ -207,7 +207,7 @@ class VeolabWebInformes
             $filas = collect($claves)->map(fn ($c) => $porClave[self::clave($c)] ?? null)->filter()->values();
         }
 
-        $servicios = self::verServicios($ctx) ? self::servicios($claves) : [];
+        $servicios = self::verServicios($ctx) ? self::servicios($ctx, $claves) : [];
         $informes = self::informes($ctx, $claves);
 
         $datos = $filas->map(fn ($f) => self::operacion($ctx, $f, $campos, $servicios, $informes))->all();
@@ -231,7 +231,7 @@ class VeolabWebInformes
             return null;
         }
 
-        $servicios = self::verServicios($ctx) ? self::servicios([$clave]) : [];
+        $servicios = self::verServicios($ctx) ? self::servicios($ctx, [$clave]) : [];
         $informes = self::informes($ctx, [$clave]);
         $datos = self::operacion($ctx, $fila, $campos, $servicios, $informes);
         $datos['resultados'] = self::resultados($ctx, $del, $ser, $cod);
@@ -281,7 +281,8 @@ class VeolabWebInformes
     public static function filtroPermitido(array $ctx, string $filtro): bool
     {
         return match ($filtro) {
-            'servicio' => self::verServicios($ctx),
+            'servicio'  => self::verServicios($ctx),
+            'parametro' => self::verParametros($ctx),
             'punto'    => $ctx['cliente'] !== null && self::permitido($ctx, 'LABPUM.PUMCDES'),
             'nuevos'   => self::conVisto(),
             default    => array_key_exists($filtro, self::FILTROS)
@@ -330,7 +331,6 @@ class VeolabWebInformes
         }
 
         if (self::verServicios($ctx)) {
-            $nombre = self::permitido($ctx, 'LABSER.SERCNOI') ? 'SERCNOI' : 'SERCNOM';
             // Como las matrices: a un cliente, los de sus operaciones; al laboratorio, el catálogo
             // (con los dados de baja, que siguen en operaciones antiguas)
             $usados = $ctx['cliente'] === null ? null : self::operaciones($ctx)
@@ -349,7 +349,7 @@ class VeolabWebInformes
                 ->get(['SER.DEL3COD', 'SER.SER1COD', 'SER.SERCNOM', 'SER.SERCNOI'])
                 ->map(fn ($s) => [
                     'id'     => self::id([(string) $s->DEL3COD, (string) $s->SER1COD]),
-                    'nombre' => (string) (($nombre === 'SERCNOI' ? $s->SERCNOI : null) ?: $s->SERCNOM ?: $s->SER1COD),
+                    'nombre' => self::nombreSegunPerfil($ctx, 'LABSER.SERCNOI', $s->SERCNOI, 'LABSER.SERCNOM', $s->SERCNOM) ?? (string) $s->SER1COD,
                 ])
                 ->sortBy('nombre', SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
         }
@@ -558,12 +558,24 @@ class VeolabWebInformes
         if (! empty($f['punto']) && $puede('punto')) {
             $q->where('OPE.PUM2COD', (string) $f['punto']);
         }
-        if (trim((string) ($f['parametro'] ?? '')) !== '') {
+        if (trim((string) ($f['parametro'] ?? '')) !== '' && $puede('parametro')) {
+            // Solo por los nombres que ve: el del informe (o el interno si no tiene, como en el PDF) o el interno
             $like = self::like(trim((string) $f['parametro']));
-            $q->whereExists(function ($w) use ($like) {
+            $informe = self::permitido($ctx, 'RESCNOI');
+            $interno = self::permitido($ctx, 'RESCNOM');
+            $q->whereExists(function ($w) use ($like, $informe, $interno) {
                 $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
                     ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')
-                    ->where(fn ($o) => $o->where('LABRES.RESCNOM', 'like', $like)->orWhere('LABRES.RESCNOI', 'like', $like));
+                    ->where(function ($o) use ($like, $informe, $interno) {
+                        if ($interno) {
+                            $o->orWhere('LABRES.RESCNOM', 'like', $like);
+                        }
+                        if ($informe) {
+                            $o->orWhere('LABRES.RESCNOI', 'like', $like)->orWhere(fn ($v) => $v
+                                ->where(fn ($n) => $n->whereNull('LABRES.RESCNOI')->orWhere('LABRES.RESCNOI', ''))
+                                ->where('LABRES.RESCNOM', 'like', $like));
+                        }
+                    });
             });
         }
         if (! empty($f['acreditados']) && $puede('acreditados')) {
@@ -745,8 +757,31 @@ class VeolabWebInformes
         return self::permitido($ctx, 'LABSER.SERCNOI') || self::permitido($ctx, 'LABSER.SERCNOM');
     }
 
+    /** ¿Ve el nombre de los parámetros? («Parámetros (informe)» RESCNOI o «Parámetros» RESCNOM) */
+    private static function verParametros(array $ctx): bool
+    {
+        return self::permitido($ctx, 'RESCNOI') || self::permitido($ctx, 'RESCNOM');
+    }
+
+    /**
+     * Nombre de un servicio o parámetro según el perfil: el del informe si lo deja ver (o, si está
+     * vacío, el interno, como sale en el PDF); si no, el interno. null si no ve ninguno o están vacíos.
+     */
+    private static function nombreSegunPerfil(array $ctx, string $campoInforme, $informe, string $campoInterno, $interno): ?string
+    {
+        $informe = trim((string) $informe);
+        $interno = trim((string) $interno);
+        $nombre = match (true) {
+            self::permitido($ctx, $campoInforme) => $informe !== '' ? $informe : $interno,
+            self::permitido($ctx, $campoInterno) => $interno,
+            default                              => '',
+        };
+
+        return $nombre === '' ? null : $nombre;
+    }
+
     /** Nombres de los servicios de cada operación. */
-    private static function servicios(array $claves): array
+    private static function servicios(array $ctx, array $claves): array
     {
         if ($claves === []) {
             return [];
@@ -760,7 +795,7 @@ class VeolabWebInformes
 
         $out = [];
         foreach ($filas as $s) {
-            $nombre = (string) ($s->SERCNOI ?: $s->SERCNOM ?: $s->SER3COD);
+            $nombre = self::nombreSegunPerfil($ctx, 'LABSER.SERCNOI', $s->SERCNOI, 'LABSER.SERCNOM', $s->SERCNOM) ?? (string) $s->SER3COD;
             $k = self::clave([(string) $s->OPE3DEL, (string) $s->OPE3SER, (int) $s->OPE3COD]);
             if (! in_array($nombre, $out[$k] ?? [], true)) {
                 $out[$k][] = $nombre;
@@ -797,7 +832,7 @@ class VeolabWebInformes
                 'codigo'      => VeolabCodes::format('LABINF', (string) $i->INF1COD, $informe[0], $informe[1]),
                 'fecha'       => $i->INFDCRE === null ? null : self::fecha((string) $i->INFDCRE),
                 'fecha_envio' => $i->INFDENV === null ? null : self::fecha((string) $i->INFDENV),
-                'validado'    => $i->INFCVAL === 'V',
+                ...(self::permitido($ctx, 'LABINF.INFCVAL') ? ['validado' => $i->INFCVAL === 'V'] : []),
                 'nuevo'       => $conVisto && ($i->INFBVIC ?? null) !== 'T',
                 'pdf'         => isset($pdfs[self::clave($informe)]),
             ];
@@ -839,6 +874,10 @@ class VeolabWebInformes
     /** Técnicas de la operación con los campos permitidos y las columnas que salen en el informe. */
     private static function resultados(array $ctx, string $del, string $ser, int $cod): array
     {
+        // Sin ninguno de los dos nombres del parámetro en el perfil, los resultados no se pueden leer
+        if (! self::verParametros($ctx)) {
+            return [];
+        }
         $db = DB::connection('dynamic');
         $tecnicas = $db->table('LABRES')
             ->where('OPE3DEL', $del)->where('OPE3SER', $ser)->where('OPE3COD', $cod)
@@ -857,7 +896,7 @@ class VeolabWebInformes
 
         $out = [];
         foreach ($tecnicas as $t) {
-            $tecnica = ['nombre' => (string) ($t->RESCNOI ?: $t->RESCNOM ?: $t->TEC3COD)];
+            $tecnica = ['nombre' => self::nombreSegunPerfil($ctx, 'RESCNOI', $t->RESCNOI, 'RESCNOM', $t->RESCNOM) ?? (string) $t->TEC3COD];
             foreach (self::CAMPOS_RESULTADOS as $nombre => $campo) {
                 if (! self::permitido($ctx, $campo)) {
                     continue;

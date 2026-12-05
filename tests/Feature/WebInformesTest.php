@@ -99,7 +99,7 @@ class WebInformesTest extends TestCase
         $db->table('ACCPER')->insert([
             'DEL3COD' => '', 'PER1COD' => 5, 'PERNESD' => 4, 'PERNESH' => 7,
             'PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABOPE.OPETREP;LABOPE.OPEDENV;',
-            'PERCCAR' => 'RESCPAR;RESCUNI',
+            'PERCCAR' => 'RESCNOM;RESCUNI',
         ]);
 
         $operacion = fn (int $cod, int $estado, array $mas = []) => $mas + [
@@ -146,9 +146,9 @@ class WebInformesTest extends TestCase
 
         $db->table('LABRES')->insert([
             ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'RESNORD' => 2,
-                'RESCNOM' => 'pH', 'RESCPAR' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5', 'RESDACR' => null],
+                'RESCNOM' => 'pH', 'RESCNOI' => null, 'RESCPAR' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5', 'RESDACR' => null],
             ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T1', 'RESNORD' => 1,
-                'RESCNOM' => 'E. coli', 'RESCPAR' => 'Escherichia coli', 'RESCUNI' => 'UFC/100 ml', 'RESCLIM' => '0',
+                'RESCNOM' => 'E. coli', 'RESCNOI' => 'Escherichia coli', 'RESCPAR' => 'Escherichia coli', 'RESCUNI' => 'UFC/100 ml', 'RESCLIM' => '0',
                 'RESDACR' => '2020-01-01 00:00:00'],
         ]);
         $db->table('LABMAR')->insert([
@@ -186,8 +186,9 @@ class WebInformesTest extends TestCase
 
         // Solo el informe vigente y visible, sin el sustituido; nuevo hasta que lo abra
         $this->assertCount(1, $op['informes']);
-        $this->assertSame(['codigo' => '11', 'validado' => true, 'nuevo' => true, 'pdf' => true],
-            array_intersect_key($op['informes'][0], array_flip(['codigo', 'validado', 'nuevo', 'pdf'])));
+        $this->assertSame(['codigo' => '11', 'nuevo' => true, 'pdf' => true],
+            array_intersect_key($op['informes'][0], array_flip(['codigo', 'nuevo', 'pdf'])));
+        $this->assertArrayNotHasKey('validado', $op['informes'][0]);   // LABINF.INFCVAL no está en el perfil
         $this->assertTrue($op['nuevo']);
 
         // La operación 2 no tiene informes visibles para el cliente, pero se ve igual
@@ -230,13 +231,39 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-1'], $codigos(['envio_desde' => '2026-11-10', 'envio_hasta' => '2026-11-10']));
         // Sin la acreditación en el perfil, el filtro no se aplica
         $this->assertSame(['A-2', 'A-1'], $codigos(['acreditados' => 1]));
-        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCUNI;RESDACR']);
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCNOM;RESCUNI;RESDACR']);
         $this->assertSame(['A-1'], $codigos(['acreditados' => 1]));
 
         // Abierto el informe, ya no es nuevo
         $this->web()->get('/api/web/informes/'.VeolabWebInformes::id(['', '', 11]).'/pdf')->assertOk();
         $this->assertSame([], $codigos(['nuevos' => 1]));
         $this->informes(['estado' => '4,x'])->assertStatus(422);
+    }
+
+    public function test_nombres_de_parametros_y_validacion_segun_el_perfil(): void
+    {
+        $db = DB::connection('dynamic');
+        $id = VeolabWebInformes::id(['', 'A', 1]);
+        $ficha = fn () => $this->web()->getJson("/api/web/informes/operaciones/$id")->assertOk()->json('data');
+        $codigos = fn (array $consulta) => array_column($this->informes($consulta)->json('data'), 'codigo');
+
+        // Solo «Parámetros» (RESCNOM): el nombre interno, y no se busca por el del informe
+        $this->assertSame(['E. coli', 'pH'], array_column($ficha()['resultados'], 'nombre'));
+        $this->assertSame([], $codigos(['parametro' => 'Escherichia']));
+
+        // «Parámetros (informe)» (RESCNOI): el del informe o, si no tiene, el interno, como en el PDF
+        $db->table('ACCPER')->update(['PERCCAR' => 'RESCNOI;RESCUNI', 'PERCCAO' => 'LABOPE.OPECDES;LABINF.INFCVAL']);
+        $this->assertSame(['Escherichia coli', 'pH'], array_column($ficha()['resultados'], 'nombre'));
+        $this->assertSame(['A-1'], $codigos(['parametro' => 'Escherichia']));
+        $this->assertSame(['A-1'], $codigos(['parametro' => 'pH']));
+        $this->assertSame([], $codigos(['parametro' => 'E. coli']));
+        $this->assertTrue($ficha()['informes'][0]['validado']);
+
+        // Sin ningún nombre: ni resultados ni filtro por parámetro
+        $db->table('ACCPER')->update(['PERCCAR' => 'RESCUNI']);
+        $this->assertSame([], $ficha()['resultados']);
+        $this->assertNotContains('parametro', $this->web()->getJson('/api/web/informes/filtros')->json('disponibles'));
+        $this->assertSame(['A-2', 'A-1'], $codigos(['parametro' => 'pH']));   // el filtro no se aplica
     }
 
     public function test_ordena_solo_por_columnas_visibles(): void
