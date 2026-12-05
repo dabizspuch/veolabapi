@@ -7,12 +7,15 @@ use App\Models\User;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\VeolabConnections;
+use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
 use App\Support\VeolabWebUser;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -30,6 +33,9 @@ class WebAuthTest extends TestCase
 
     private User $laboratorio;
 
+    /** Servicio Veolab Web contratado (lo que respondería spuch.com). */
+    private bool $contratado = true;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -42,10 +48,11 @@ class WebAuthTest extends TestCase
         VeolabConnections::reiniciar();
         VeolabWebUser::reiniciar();
         VeolabConnections::$licencias = fn (string $bd) => 2;
+        VeolabServicioWeb::$comprobador = fn (string $bd) => $this->contratado;
         $this->crearBaseLaboratorio();
 
         $this->laboratorio = User::forceCreate([
-            'name' => 'pruebas', 'email' => 'pruebas@spuch.com', 'password' => 'secreta-del-token', 'web_activa' => true,
+            'name' => 'pruebas', 'email' => 'pruebas@spuch.com', 'password' => 'secreta-del-token',
         ]);
         WebUsuario::create([
             'email' => 'Cliente@Ejemplo.com', 'password' => 'clave-correcta-1', 'laboratorio_id' => $this->laboratorio->id,
@@ -61,6 +68,7 @@ class WebAuthTest extends TestCase
     {
         VeolabTenant::$conector = null;
         VeolabConnections::$licencias = null;
+        VeolabServicioWeb::$comprobador = null;
         VeolabConnections::reiniciar();
         Carbon::setTestNow();
         parent::tearDown();
@@ -172,9 +180,9 @@ class WebAuthTest extends TestCase
 
     public function test_no_entra_sin_servicio_sin_modulo_de_baja_o_bloqueada(): void
     {
-        $this->laboratorio->forceFill(['web_activa' => false])->save();
+        $this->contratado = false;
         $this->entrar()->assertUnauthorized();
-        $this->laboratorio->forceFill(['web_activa' => true])->save();
+        $this->contratado = true;
 
         DB::connection('dynamic')->table('ACCMOD')->update(['MODBACT' => 'F']);
         $this->entrar()->assertUnauthorized();
@@ -438,7 +446,7 @@ class WebAuthTest extends TestCase
         $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
 
         $this->emailVeolab('otro1', 'nuevo@ejemplo.com');
-        $this->laboratorio->forceFill(['web_activa' => false])->save();
+        $this->contratado = false;
         $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
 
         $this->assertSame(0, WebUsuario::where('email', 'nuevo@ejemplo.com')->count());
@@ -476,5 +484,63 @@ class WebAuthTest extends TestCase
         $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
         Mail::assertNothingSent();
         $this->entrar()->assertOk();
+    }
+
+    public function test_servicio_contratado_segun_la_respuesta_de_spuch(): void
+    {
+        config(['veolab.web.servicio_url' => 'https://spuch.test/getversion.php']);
+        Http::fake([
+            'spuch.test/*' => Http::sequence()
+                ->push('web=1')->push('web=0')->push('web=-1')->push('0'."
+")->push('', 500),
+        ]);
+
+        $this->assertTrue(VeolabServicioWeb::consultar('123'));
+        $this->assertFalse(VeolabServicioWeb::consultar('123'));
+        $this->assertFalse(VeolabServicioWeb::consultar('123'));
+        $this->assertNull(VeolabServicioWeb::consultar('123'));
+        $this->assertNull(VeolabServicioWeb::consultar('123'));
+
+        Http::assertSent(fn ($r) => $r['servicio'] === 'web' && $r['cliente'] === '123');
+    }
+
+    public function test_servicio_sin_patrones_de_licencia_no_hay_servicio_ni_consulta(): void
+    {
+        VeolabServicioWeb::$comprobador = null;
+        config(['veolab.license.busqueda' => null]);
+        Http::fake();
+
+        $this->assertFalse(VeolabServicioWeb::contratado('pruebas'));
+        Http::assertNothingSent();
+    }
+
+    public function test_servicio_sin_respuesta_usa_el_ultimo_valor_conocido(): void
+    {
+        config(['veolab.web.servicio_url' => 'https://spuch.test/getversion.php']);
+        Http::fake([
+            'spuch.test/*' => Http::sequence()->push('', 500)->push('web=1')->push('', 500)->push('web=0')->push('', 500),
+        ]);
+
+        // Nunca ha respondido: no hay servicio
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        // Responde que sí y luego falla: sigue valiendo el sí
+        $this->assertTrue(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        $this->assertTrue(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        // Se da de baja y luego falla: sigue valiendo el no
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        // Sin número de cliente no se consulta
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', null));
+        Http::assertSentCount(5);
+    }
+
+    public function test_servicio_se_guarda_unos_minutos_por_laboratorio(): void
+    {
+        VeolabServicioWeb::$comprobador = null;
+        Cache::put('veolab.web.servicio.pruebas', true, now()->addMinutes(10));
+        Http::fake();
+
+        $this->assertTrue(VeolabServicioWeb::contratado('pruebas'));
+        Http::assertNothingSent();
     }
 }

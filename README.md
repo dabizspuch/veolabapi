@@ -100,8 +100,14 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
 | `PUT` | `/api/web/contrasena` | `{"actual", "nueva"}`: la primera vez (cuenta sin contraseña) no hace falta `actual`. Mínimo 10 caracteres con letras y números. |
 | `POST` | `/api/web/logout` | Cierra la sesión. |
 
-- Solo entra si están activos la cuenta, el servicio del laboratorio (`users.web_activa`) y el módulo
-  `WEB` de Veolab, y si el usuario de Veolab existe y no está de baja. Se comprueba en cada petición.
+- Solo entra si están activos la cuenta, el módulo `WEB` de Veolab (lo controla el laboratorio) y el
+  servicio contratado (lo controla SPUCH: «Veolab Online» en la aplicación de licencias), y si el
+  usuario de Veolab existe y no está de baja. Se comprueba en cada petición.
+- **Servicio contratado:** la API calcula el número de cliente de la BD (el «Nº cliente» de la
+  aplicación de licencias, el mismo que envía Veolab al buscar actualizaciones) y pregunta a
+  `getversion.php?servicio=web&cliente=…` de spuch.com (`VEOLAB_SERVICIO_URL`). La respuesta se
+  guarda 10 minutos por laboratorio; si spuch.com no responde vale la última conocida. Sin los
+  patrones de la licencia no hay servicio. `php artisan veolab:licencia <bd>` lo muestra.
 - **Una sesión web no puede usar `/api/v2`**: las rutas de Veolab Web aplican el perfil y el cliente
   del usuario.
 - **Licencias (bases 3.0):** cada sesión web se registra en `ACCCNX` con origen `W`, como hace Veolab 3.
@@ -110,12 +116,12 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   anota como mucho una vez por minuto y la conexión deja de contar a los 10 minutos sin él. Si un
   administrador la libera en Gestión de licencias, la sesión se cierra (`401`).
 - **Alta automática (bases 3.0):** si se pide un enlace con un email que no tiene cuenta, la API lo
-  busca en `ACCUSU.USUCEMA` de los laboratorios con Veolab Web activo. Si es de un único usuario sin
+  busca en `ACCUSU.USUCEMA` de los laboratorios con el módulo `WEB` y Veolab Web contratado. Si es de un único usuario sin
   baja, crea su cuenta (sin contraseña) y le envía el enlace; si ese usuario tenía cuenta con otro
   email, se lo cambia. Manda el email de Veolab: una cuenta cuyo usuario tiene ahora otro email deja
   de entrar. Un email repetido en varios usuarios no crea nada. `/api/web/me` indica
   `tiene_contrasena`.
-- Altas a mano: `php artisan veolab:web-laboratorio <bd>` y
+- Alta a mano (bases anteriores a 3.0, sin email en el usuario):
   `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
   primer acceso de 24 h para que la persona entre y ponga su contraseña).
 

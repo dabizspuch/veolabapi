@@ -147,6 +147,24 @@ class VeolabLicense
         return self::$types[$database] = $out;
     }
 
+    /**
+     * Número de cliente de la BD (el «Nº cliente» de la aplicación de licencias,
+     * LIC_ObtenNumeroUnicoBD); null sin patrones o si no se puede calcular.
+     */
+    public static function clientNumber(string $connection, string $database): ?string
+    {
+        $patterns = self::patterns();
+        if ($patterns === null) {
+            return null;
+        }
+
+        try {
+            return self::databaseNumber($connection, $database, $patterns);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
     /** 2.4.5: última versión que se puede usar sin comprobar el soporte (LIC_VERSION_PUENTE). */
     private const VERSION_PUENTE = 20405;
 

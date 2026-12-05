@@ -4,6 +4,7 @@ use App\Models\User;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\VeolabLicense;
+use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -25,18 +26,8 @@ Artisan::command('veolab:licencia {bd : Nombre de la BD del laboratorio}', funct
     $this->line('Patrones configurados: '.(VeolabLicense::configured() ? 'sí' : 'NO'));
     $this->line('Tipo de licencia: '.($type === null ? 'no determinado' : ($names[$type] ?? "desconocido ({$type})")));
     $this->line('Restricciones Verifactu: '.(VeolabLicense::isVerifactu('dynamic', $bd) ? 'SÍ' : 'no'));
+    $this->line('Veolab Web contratado: '.(VeolabServicioWeb::contratado($bd) ? 'sí' : 'no'));
 })->purpose('Muestra el tipo de licencia Veolab de un laboratorio');
-
-Artisan::command('veolab:web-laboratorio {bd : Nombre de la BD del laboratorio} {--desactivar : Retira el servicio}', function (string $bd) {
-    $laboratorio = User::where('name', $bd)->first();
-    if (! $laboratorio) {
-        $this->error("No existe el laboratorio {$bd}");
-
-        return 1;
-    }
-    $laboratorio->forceFill(['web_activa' => ! $this->option('desactivar')])->save();
-    $this->info("Veolab Web en {$bd}: ".($laboratorio->web_activa ? 'activo' : 'desactivado'));
-})->purpose('Activa o desactiva Veolab Web en un laboratorio');
 
 Artisan::command('veolab:web-usuario {email} {bd : Nombre de la BD del laboratorio} {usuario : Usuario de Veolab, «delegacion.codigo» o «codigo»} {--enlace : Muestra un enlace de primer acceso (24 h)} {--desactivar : Bloquea la cuenta}', function (string $email, string $bd, string $usuario) {
     $laboratorio = User::where('name', $bd)->first();
@@ -82,8 +73,8 @@ Artisan::command('veolab:web-usuario {email} {bd : Nombre de la BD del laborator
     if ($fila->USUBBAJ === 'T') {
         $this->warn('El usuario de Veolab está de baja: no podrá entrar');
     }
-    if (! $laboratorio->web_activa) {
-        $this->warn("Veolab Web no está activo en {$bd}: php artisan veolab:web-laboratorio {$bd}");
+    if (! VeolabServicioWeb::contratado($bd)) {
+        $this->warn("{$bd} no tiene Veolab Web contratado (Veolab Online en la aplicación de licencias): no podrá entrar");
     }
     if ($this->option('enlace') && $cuenta->activo) {
         $token = WebEnlace::crear($cuenta, false, 24 * 60);

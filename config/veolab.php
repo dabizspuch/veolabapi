@@ -49,11 +49,16 @@ return [
     | caducidad de los enlaces de acceso por email. Los dominios desde los que
     | se abre sesión van en SANCTUM_STATEFUL_DOMAINS.
     |
+    | El servicio contratado (Veolab Online en la aplicación de licencias de
+    | SPUCH) se consulta en getversion.php y se guarda unos minutos.
+    |
     */
 
     'web' => [
-        'url'            => env('VEOLAB_WEB_URL', 'https://veolab.es'),
-        'enlace_minutos' => 15,
+        'url'              => env('VEOLAB_WEB_URL', 'https://veolab.es'),
+        'enlace_minutos'   => 15,
+        'servicio_url'     => env('VEOLAB_SERVICIO_URL', 'https://www.spuch.com/private/getversion.php'),
+        'servicio_minutos' => 10,
     ],
 
     /*

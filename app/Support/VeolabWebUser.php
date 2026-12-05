@@ -10,8 +10,9 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Comprobaciones y datos de una cuenta de Veolab Web en su laboratorio.
  *
- * Una cuenta solo puede entrar si están activos la cuenta, el servicio del
- * laboratorio (users.web_activa) y el módulo WEB de Veolab (ACCMOD), y si su
+ * Una cuenta solo puede entrar si están activos la cuenta, el servicio
+ * contratado por el laboratorio (VeolabServicioWeb, en la aplicación de
+ * licencias de SPUCH) y el módulo WEB de Veolab (ACCMOD), y si su
  * usuario de Veolab existe y no está de baja. Se comprueba al entrar y en
  * cada petición, para que una baja en Veolab corte el acceso en el momento.
  *
@@ -32,12 +33,12 @@ class VeolabWebUser
     public static function comprobar(WebUsuario $cuenta): ?object
     {
         $laboratorio = $cuenta->laboratorio;
-        if (! $cuenta->activo || ! $laboratorio || ! $laboratorio->web_activa) {
+        if (! $cuenta->activo || ! $laboratorio) {
             return null;
         }
 
         VeolabTenant::conectar($laboratorio->name);
-        if (! self::moduloWeb()) {
+        if (! self::moduloWeb() || ! VeolabServicioWeb::contratado($laboratorio->name)) {
             return null;
         }
 
@@ -65,7 +66,7 @@ class VeolabWebUser
 
     /**
      * Alta automática: busca el email en ACCUSU.USUCEMA de los laboratorios
-     * con Veolab Web activo. Si corresponde a un único usuario de Veolab sin
+     * con el módulo WEB y Veolab Web contratado. Si corresponde a un único usuario de Veolab sin
      * baja, crea su cuenta web (sin contraseña: entrará con el enlace) o, si
      * ese usuario ya tenía una con otro email, se lo cambia. Null si no hay
      * ninguno o hay varios (email repetido: lo resuelve el laboratorio).
@@ -78,7 +79,7 @@ class VeolabWebUser
         }
 
         $encontrados = [];
-        foreach (User::where('web_activa', true)->orderBy('id')->get() as $laboratorio) {
+        foreach (User::orderBy('id')->get() as $laboratorio) {
             try {
                 VeolabTenant::conectar($laboratorio->name);
                 if (! self::conEmail($laboratorio->name) || ! self::moduloWeb()) {
@@ -88,6 +89,10 @@ class VeolabWebUser
                     ->whereRaw('LOWER(TRIM(USUCEMA)) = ?', [$email])
                     ->where(fn ($q) => $q->whereNull('USUBBAJ')->orWhere('USUBBAJ', '<>', 'T'))
                     ->get(['DEL3COD', 'USU1COD']);
+                // El servicio se consulta solo donde está el email: es una petición a spuch.com
+                if ($filas->isNotEmpty() && ! VeolabServicioWeb::contratado($laboratorio->name)) {
+                    continue;
+                }
             } catch (\Throwable $e) {
                 ServerError::log('web alta por email '.$laboratorio->name, $e);
 
