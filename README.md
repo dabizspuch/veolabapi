@@ -125,6 +125,28 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
   primer acceso de 24 h para que la persona entre y ponga su contraseña).
 
+#### Informes de Veolab Web
+
+Requieren `LAB_INF` con acceso en el perfil (si no, `403`). Aplican las reglas de la ventana de
+Informes de Veolab 3:
+
+- **Qué operaciones:** las de su cliente si el usuario es cliente; las de su delegación y las comunes si tiene
+  delegación. Se aplica el rango de estados del perfil (`PERNESD`/`PERNESH`, cada límite solo si es
+  mayor que 0) y los especiales de `LAB_INF`: 6, solo desde Enviada; 7, solo las vinculadas a su
+  empleado; 4 y 5, solo las de los departamentos de sus cargos. Las anuladas no salen nunca.
+- **Qué campos:** solo los de operación (`PERCCAO`) y resultados (`PERCCAR`) que estén en el perfil.
+  El estado también es uno de ellos. No se puede buscar ni filtrar por un campo que no se ve.
+- **Qué informes:** los vigentes (ni históricos ni sustituidos) y, para clientes, los visibles
+  (`INFBVIS`). Los resultados no exigen informe validado ni enviado: lo decide el perfil. Cuando un cliente
+  abre la ficha o el PDF, el informe queda como visto (`INFBVIC`), igual que en Veolab.
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/informes` | Operaciones, 25 por página: `id`, `codigo`, los campos permitidos, `servicios`, `informes [{id, codigo, fecha, fecha_envio, validado, nuevo, pdf}]` y `nuevo`; `meta {pagina, hay_mas}`. Filtros: `q` (código, referencia o descripción), `desde`/`hasta` (recepción, `AAAA-MM-DD`), `estado`, `servicio`, `punto`, `pagina`. |
+| `GET` | `/api/web/informes/filtros` | Opciones de los filtros (`servicios`, `puntos`, `estados`) y `campos {operacion, resultado}` que ve el usuario. |
+| `GET` | `/api/web/informes/operaciones/{id}` | Ficha con más campos y `resultados` por técnica: campos permitidos y `valores [{titulo, valor, marca {nombre, color, fondo, estilo}}]` de las columnas que salen en el informe. |
+| `GET` | `/api/web/informes/{id}/pdf` | PDF vigente del informe (carpeta 10 de la gestión documental), para verlo en el navegador; con `?descargar=1`, como descarga. Sin PDF: `404`. |
+
 ## Convenciones
 
 ### Claves y direccionamiento
