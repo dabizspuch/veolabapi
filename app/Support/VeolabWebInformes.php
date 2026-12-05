@@ -180,17 +180,31 @@ class VeolabWebInformes
     {
         $q = self::operaciones($ctx);
         self::filtrar($q, $ctx, $filtros);
-
-        // Todos los campos permitidos: cada usuario elige en su vista qué columnas ve
         $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
-        $columnas = self::columnas($ctx, $campos, $q);
-        self::ordenar($q, $ctx, (string) ($filtros['orden'] ?? ''), (string) ($filtros['sentido'] ?? ''));
-        $filas = $q->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get($columnas);
 
-        $hayMas = $filas->count() > self::POR_PAGINA;
-        $filas = $filas->take(self::POR_PAGINA)->values();
+        // Paso 1: solo las claves de la página. Ordenar filas con todas las columnas obliga a
+        // MySQL a mover cientos de miles de filas anchas (lento, y puede quedarse sin memoria).
+        $orden = (string) ($filtros['orden'] ?? '');
+        if (isset($campos[$orden]) && in_array($orden, self::ordenesPermitidos($ctx), true)) {
+            self::columnas($ctx, [$campos[$orden]], $q);   // el join que pida la columna del orden
+        }
+        self::ordenar($q, $ctx, $orden, (string) ($filtros['sentido'] ?? ''));
+        $claves = $q->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'])
+            ->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+        $hayMas = count($claves) > self::POR_PAGINA;
+        $claves = array_slice($claves, 0, self::POR_PAGINA);
 
-        $claves = $filas->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+        // Paso 2: todos los campos permitidos de esas filas (cada usuario elige qué columnas ve)
+        $filas = collect();
+        if ($claves !== []) {
+            $q = DB::connection('dynamic')->table('LABOPE as OPE')
+                ->where(fn ($w) => self::whereClaves($w, $claves, 'OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'));
+            $columnas = self::columnas($ctx, $campos, $q);
+            $porClave = $q->get($columnas)->keyBy(fn ($f) => self::clave([(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD]));
+            $filas = collect($claves)->map(fn ($c) => $porClave[self::clave($c)] ?? null)->filter()->values();
+        }
+
         $servicios = self::verServicios($ctx) ? self::servicios($claves) : [];
         $informes = self::informes($ctx, $claves);
 
@@ -293,11 +307,18 @@ class VeolabWebInformes
         $out = ['servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => []];
 
         if (self::permitido($ctx, 'LABMAT.MATCDES')) {
-            $ops = self::operaciones($ctx)->select('OPE.MAT2DEL', 'OPE.MAT2COD');
-            $out['matrices'] = $db->table('LABMAT as MAT')
-                ->whereExists(function ($w) use ($ops) {
-                    $w->fromSub($ops, 'V')->whereColumn('V.MAT2DEL', 'MAT.DEL3COD')->whereColumn('V.MAT2COD', 'MAT.MAT1COD');
-                })
+            // Un cliente ve las de sus operaciones (con su índice, rápido); el personal del
+            // laboratorio, el catálogo: buscarlas en todas las operaciones tarda segundos
+            $usadas = $ctx['cliente'] === null ? null : self::operaciones($ctx)->whereNotNull('OPE.MAT2COD')->distinct()
+                ->get(['OPE.MAT2DEL', 'OPE.MAT2COD'])->groupBy('MAT2DEL');
+            $out['matrices'] = $usadas?->isEmpty() ? collect() : $db->table('LABMAT as MAT')
+                ->when($usadas === null, fn ($q) => self::deSuDelegacion($q, $ctx, 'MAT.DEL3COD'))
+                ->when($usadas !== null, fn ($q) => $q->where(function ($w) use ($usadas) {
+                    foreach ($usadas as $del => $filas) {
+                        $w->orWhere(fn ($o) => $o->where('MAT.DEL3COD', (string) $del)
+                            ->whereIn('MAT.MAT1COD', $filas->pluck('MAT2COD')->map(fn ($c) => (string) $c)->all()));
+                    }
+                }))
                 ->get(['MAT.DEL3COD', 'MAT.MAT1COD', 'MAT.MATCDES'])
                 ->map(fn ($m) => [
                     'id'     => self::id([(string) $m->DEL3COD, (string) $m->MAT1COD]),
@@ -308,16 +329,22 @@ class VeolabWebInformes
 
         if (self::verServicios($ctx)) {
             $nombre = self::permitido($ctx, 'LABSER.SERCNOI') ? 'SERCNOI' : 'SERCNOM';
-            $ops = self::operaciones($ctx)->select('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD');
-            $out['servicios'] = $db->table('LABOYS as OYS')
-                ->join('LABSER as SER', function ($j) {
-                    $j->on('SER.DEL3COD', '=', 'OYS.SER3DEL')->on('SER.SER1COD', '=', 'OYS.SER3COD');
+            // Como las matrices: a un cliente, los de sus operaciones; al laboratorio, el catálogo
+            // (con los dados de baja, que siguen en operaciones antiguas)
+            $usados = $ctx['cliente'] === null ? null : self::operaciones($ctx)
+                ->join('LABOYS as OYS', function ($j) {
+                    $j->on('OYS.OPE3DEL', '=', 'OPE.DEL3COD')->on('OYS.OPE3SER', '=', 'OPE.OPE1SER')->on('OYS.OPE3COD', '=', 'OPE.OPE1COD');
                 })
-                ->whereExists(function ($w) use ($ops) {
-                    $w->fromSub($ops, 'V')->whereColumn('V.DEL3COD', 'OYS.OPE3DEL')
-                        ->whereColumn('V.OPE1SER', 'OYS.OPE3SER')->whereColumn('V.OPE1COD', 'OYS.OPE3COD');
-                })
-                ->distinct()->get(['SER.DEL3COD', 'SER.SER1COD', 'SER.SERCNOM', 'SER.SERCNOI'])
+                ->distinct()->get(['OYS.SER3DEL', 'OYS.SER3COD'])->groupBy('SER3DEL');
+            $out['servicios'] = $usados?->isEmpty() ? collect() : $db->table('LABSER as SER')
+                ->when($usados === null, fn ($q) => self::deSuDelegacion($q, $ctx, 'SER.DEL3COD'))
+                ->when($usados !== null, fn ($q) => $q->where(function ($w) use ($usados) {
+                    foreach ($usados as $del => $filas) {
+                        $w->orWhere(fn ($o) => $o->where('SER.DEL3COD', (string) $del)
+                            ->whereIn('SER.SER1COD', $filas->pluck('SER3COD')->map(fn ($c) => (string) $c)->all()));
+                    }
+                }))
+                ->get(['SER.DEL3COD', 'SER.SER1COD', 'SER.SERCNOM', 'SER.SERCNOI'])
                 ->map(fn ($s) => [
                     'id'     => self::id([(string) $s->DEL3COD, (string) $s->SER1COD]),
                     'nombre' => (string) (($nombre === 'SERCNOI' ? $s->SERCNOI : null) ?: $s->SERCNOM ?: $s->SER1COD),
@@ -375,6 +402,12 @@ class VeolabWebInformes
         }
         if ($ctx['cliente'] !== null) {
             $q->where('OPE.CLI2DEL', $ctx['cliente'][0])->where('OPE.CLI2COD', $ctx['cliente'][1]);
+            // Con el orden por código y LIMIT, MySQL prefiere recorrer toda la tabla por la clave
+            // primaria hacia atrás; con filtros que casan poco eso lee cientos de miles de filas.
+            // El índice del cliente ya lleva la clave primaria: lee solo las suyas y en orden.
+            if (self::hayIndiceCliente()) {
+                $q->forceIndex('CLI2COD');
+            }
         }
 
         [$desde, $hasta] = self::rangoEstados($ctx);
@@ -409,6 +442,24 @@ class VeolabWebInformes
         }
 
         return $q;
+    }
+
+    /** Solo lo de la delegación del usuario y lo común (delegación ''), como sus operaciones. */
+    private static function deSuDelegacion(Builder $q, array $ctx, string $columna): Builder
+    {
+        return $ctx['delegacion'] === '' ? $q : $q->whereIn($columna, [$ctx['delegacion'], '']);
+    }
+
+    /** ¿Tiene LABOPE el índice CLI2COD (CLI2DEL, CLI2COD)? Solo en MySQL, donde se fuerza. */
+    private static function hayIndiceCliente(): bool
+    {
+        static $cache = [];
+        $conexion = DB::connection('dynamic');
+        if ($conexion->getDriverName() !== 'mysql') {
+            return false;
+        }
+
+        return $cache[(string) $conexion->getDatabaseName()] ??= Schema::connection('dynamic')->hasIndex('LABOPE', 'CLI2COD');
     }
 
     /** Estados que el usuario puede ver [desde, hasta], de 0 a 7. */
@@ -523,7 +574,14 @@ class VeolabWebInformes
         // Filtros sobre los informes de la operación (solo los vigentes que el usuario ve)
         $informe = trim((string) ($f['informe'] ?? ''));
         if ($informe !== '') {
-            self::conInforme($q, $ctx, fn ($w) => ctype_digit($informe) ? $w->where('INF.INF1COD', (int) $informe) : $w->whereRaw('1 = 0'));
+            // Primero las operaciones de los informes con ese número (pocas: uno por serie y
+            // delegación); comprobarlo operación a operación obligaría a recorrer todas las del cliente
+            $ops = ctype_digit($informe) ? self::operacionesDeInforme($ctx, (int) $informe) : [];
+            if ($ops === []) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->where(fn ($w) => self::whereClaves($w, $ops, 'OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'));
+            }
         }
         if (! empty($f['nuevos']) && $puede('nuevos')) {
             self::conInforme($q, $ctx, fn ($w) => $w->where(fn ($o) => $o->whereNull('INF.INFBVIC')->orWhere('INF.INFBVIC', '<>', 'T')));
@@ -535,6 +593,30 @@ class VeolabWebInformes
                     ->whereColumn('DOCFAT.INF2COD', 'INF.INF1COD');
             }));
         }
+    }
+
+    /** Claves de las operaciones de los informes vigentes con ese número, de cualquier serie. */
+    private static function operacionesDeInforme(array $ctx, int $codigo): array
+    {
+        // En dos pasos. Primero solo las claves, que MySQL saca de la clave primaria sin leer la
+        // tabla (skip scan por serie); con más columnas, o en una sola consulta, la recorre entera.
+        $db = DB::connection('dynamic');
+        $informes = $db->table('LABINF')->where('INF1COD', $codigo)->limit(100)
+            ->get(['DEL3COD', 'INF1SER', 'INF1COD'])
+            ->map(fn ($i) => [(string) $i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD])->all();
+        if ($informes === []) {
+            return [];
+        }
+
+        $q = $db->table('LABINF as INF')
+            ->join('LABIYO as IYO', function ($j) {
+                $j->on('IYO.INF3DEL', '=', 'INF.DEL3COD')->on('IYO.INF3SER', '=', 'INF.INF1SER')->on('IYO.INF3COD', '=', 'INF.INF1COD');
+            })
+            ->where(fn ($w) => self::whereClaves($w, $informes, 'INF.DEL3COD', 'INF.INF1SER', 'INF.INF1COD'));
+        self::informeVigente($q, $ctx);
+
+        return $q->distinct()->limit(500)->get(['IYO.OPE3DEL', 'IYO.OPE3SER', 'IYO.OPE3COD'])
+            ->map(fn ($o) => [(string) $o->OPE3DEL, (string) $o->OPE3SER, (int) $o->OPE3COD])->all();
     }
 
     /** La operación tiene algún informe vigente (y visible, para clientes) que cumple la condición. */
@@ -557,7 +639,10 @@ class VeolabWebInformes
         $sentido = $sentido === 'asc' ? 'asc' : 'desc';
         if ($orden !== 'codigo') {
             if (in_array($orden, self::ordenesPermitidos($ctx), true)) {
-                $q->orderBy(self::ORDEN[$orden], $sentido);
+                // La descripción es TEXT: ordenarla entera agota la memoria de ordenación de MySQL
+                $orden === 'descripcion'
+                    ? $q->orderByRaw('SUBSTR(OPE.OPECDES, 1, 100) '.$sentido)
+                    : $q->orderBy(self::ORDEN[$orden], $sentido);
             }
             $sentido = 'desc';   // a igualdad, o con una columna que no puede usar, los más recientes
         }
