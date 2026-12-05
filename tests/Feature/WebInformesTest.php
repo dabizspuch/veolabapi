@@ -208,16 +208,16 @@ class WebInformesTest extends TestCase
 
         $this->web()->getJson('/api/web/informes/filtros')->assertOk()->assertExactJson([
             'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [],
-            'disponibles' => ['informe', 'tecnica', 'recepcion', 'envio', 'nuevos', 'con_pdf'],
+            'disponibles' => ['informe', 'parametro', 'recepcion', 'envio', 'nuevos', 'con_pdf'],
             'ordenes'     => ['codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio'],
             'campos'      => [
                 'operacion' => ['descripcion', 'fecha_recepcion', 'fecha_envio'],
-                'resultado' => ['parametro', 'unidades'],
+                'resultado' => ['unidades'],
             ],
         ]);
     }
 
-    public function test_filtros_de_informes_y_tecnicas(): void
+    public function test_filtros_de_informes_y_parametros(): void
     {
         $codigos = fn (array $consulta) => array_column($this->informes($consulta)->json('data'), 'codigo');
 
@@ -226,11 +226,11 @@ class WebInformesTest extends TestCase
         $this->assertSame([], $codigos(['informe' => '12']));       // no visible para el cliente
         $this->assertSame(['A-1'], $codigos(['nuevos' => 1]));
         $this->assertSame(['A-1'], $codigos(['con_pdf' => 1]));
-        $this->assertSame(['A-1'], $codigos(['tecnica' => 'coli']));
+        $this->assertSame(['A-1'], $codigos(['parametro' => 'coli']));
         $this->assertSame(['A-1'], $codigos(['envio_desde' => '2026-11-10', 'envio_hasta' => '2026-11-10']));
         // Sin la acreditación en el perfil, el filtro no se aplica
         $this->assertSame(['A-2', 'A-1'], $codigos(['acreditados' => 1]));
-        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCPAR;RESDACR']);
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCUNI;RESDACR']);
         $this->assertSame(['A-1'], $codigos(['acreditados' => 1]));
 
         // Abierto el informe, ya no es nuevo
@@ -312,14 +312,14 @@ class WebInformesTest extends TestCase
         $this->assertArrayNotHasKey('observaciones', $ficha);
         $this->assertSame([
             [
-                'nombre'   => 'E. coli', 'parametro' => 'Escherichia coli', 'unidades' => 'UFC/100 ml',
+                'nombre'   => 'E. coli', 'unidades' => 'UFC/100 ml',
                 'valores'  => [[
                     'titulo' => 'Resultado', 'valor' => '12',
                     'marca'  => ['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita'],
                 ]],
             ],
             [
-                'nombre'  => 'pH', 'parametro' => 'pH', 'unidades' => 'ud. pH',
+                'nombre'  => 'pH', 'unidades' => 'ud. pH',
                 'valores' => [['titulo' => 'Resultado', 'valor' => '7,4', 'marca' => null]],
             ],
         ], $ficha['resultados']);

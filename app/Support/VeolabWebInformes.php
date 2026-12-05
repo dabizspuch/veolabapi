@@ -60,9 +60,11 @@ class VeolabWebInformes
         'tipo_muestra'     => 'LABTIO.TIOCNOM',
     ];
 
-    /** Campos de las técnicas (PERCCAR). El nombre sale siempre. */
+    /**
+     * Campos de los parámetros (PERCCAR). El nombre sale siempre: el del informe (RESCNOI,
+     * «Parámetros (informe)» en Veolab) o, si no tiene, RESCNOM. RESCPAR («Técnicas») está en desuso.
+     */
     public const CAMPOS_RESULTADOS = [
-        'parametro'     => 'RESCPAR',
         'cas'           => 'RESCCAS',
         'unidades'      => 'RESCUNI',
         'metodo'        => 'RESCMEA',
@@ -88,7 +90,7 @@ class VeolabWebInformes
         'informe'    => null,
         'referencia' => 'LABOPE.OPECREF',
         'servicio'   => 'LABSER',
-        'tecnica'    => null,
+        'parametro'  => null,
         'matriz'     => 'LABMAT.MATCDES',
         'punto'      => 'LABPUM.PUMCDES',
         'lugar'      => 'LABOPE.OPECLUR',
@@ -556,8 +558,8 @@ class VeolabWebInformes
         if (! empty($f['punto']) && $puede('punto')) {
             $q->where('OPE.PUM2COD', (string) $f['punto']);
         }
-        if (trim((string) ($f['tecnica'] ?? '')) !== '') {
-            $like = self::like(trim((string) $f['tecnica']));
+        if (trim((string) ($f['parametro'] ?? '')) !== '') {
+            $like = self::like(trim((string) $f['parametro']));
             $q->whereExists(function ($w) use ($like) {
                 $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
                     ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')

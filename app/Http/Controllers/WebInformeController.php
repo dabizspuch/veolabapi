@@ -26,7 +26,7 @@ class WebInformeController extends Controller
             'informe'     => 'nullable|string|max:20',
             'referencia'  => 'nullable|string|max:100',
             'servicio'    => 'nullable|string|max:300',
-            'tecnica'     => 'nullable|string|max:100',
+            'parametro'   => 'nullable|string|max:100',
             'matriz'      => 'nullable|string|max:100',
             'punto'       => 'nullable|string|max:50',
             'lugar'       => 'nullable|string|max:100',
