@@ -22,7 +22,12 @@ class WebUsuario extends Authenticatable
         'usuario_delegacion',
         'usuario_codigo',
         'activo',
+        'avisos_email',
+        'avisos_iniciados',
     ];
+
+    /** Avisos por email: ninguno, en cuanto hay informes nuevos o un resumen cada mañana. */
+    public const AVISOS_EMAIL = ['no', 'inmediato', 'diario'];
 
     protected $hidden = [
         'password',
@@ -34,7 +39,8 @@ class WebUsuario extends Authenticatable
         return [
             'password'      => 'hashed',
             'activo'        => 'boolean',
-            'ultimo_acceso' => 'datetime',
+            'ultimo_acceso'    => 'datetime',
+            'avisos_iniciados' => 'datetime',
         ];
     }
 
@@ -52,5 +58,15 @@ class WebUsuario extends Authenticatable
     public function enlaces(): HasMany
     {
         return $this->hasMany(WebEnlace::class, 'web_usuario_id');
+    }
+
+    public function avisos(): HasMany
+    {
+        return $this->hasMany(WebAviso::class, 'web_usuario_id');
+    }
+
+    public function suscripcionesPush(): HasMany
+    {
+        return $this->hasMany(WebPush::class, 'web_usuario_id');
     }
 }

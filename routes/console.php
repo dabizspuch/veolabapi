@@ -83,6 +83,22 @@ Artisan::command('veolab:web-usuario {email} {bd : Nombre de la BD del laborator
     }
 })->purpose('Crea o actualiza una cuenta de Veolab Web ligada a un usuario de Veolab');
 
+Artisan::command('veolab:web-avisos-email {bd : Nombre de la BD del laboratorio} {estado : si o no}', function (string $bd, string $estado) {
+    $laboratorio = User::where('name', $bd)->first();
+    if (! $laboratorio || ! in_array($estado, ['si', 'no'], true)) {
+        $this->error($laboratorio ? 'El estado es «si» o «no»' : "No existe el laboratorio {$bd}");
+
+        return 1;
+    }
+    $laboratorio->forceFill(['web_avisos_email' => $estado === 'si'])->save();
+    $this->info("Avisos por email de Veolab Web en {$bd}: ".($estado === 'si' ? 'activados' : 'desactivados'));
+})->purpose('Activa o desactiva los avisos por email de Veolab Web de un laboratorio (la campana y push siguen)');
+
+// Veolab Web: informes nuevos de los clientes (campana, push y emails inmediatos) y, cada mañana,
+// el resumen diario por email
+Schedule::command('veolab:web-avisos')->everyFifteenMinutes()->withoutOverlapping(30);
+Schedule::command('veolab:web-avisos --resumen')->dailyAt('08:00')->timezone('Europe/Madrid')->withoutOverlapping(60);
+
 // Veolab Web: enlaces de acceso caducados hace más de un día
 Schedule::call(fn () => WebEnlace::where('caduca', '<', now()->subDay())->delete())->daily();
 

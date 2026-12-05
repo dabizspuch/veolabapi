@@ -155,6 +155,35 @@ Informes de Veolab 3:
 | `GET` | `/api/web/informes/{id}/pdf` | PDF vigente del informe (carpeta 10 de la gestión documental), para verlo en el navegador; con `?descargar=1`, como descarga. Sin PDF: `404`. |
 | `GET` | `/api/web/inicio` | Resumen para el inicio, un bloque por módulo (`null` sin acceso). `informes`: `nuevos` (solo clientes), `en_curso` (sin validar), `recibidos_mes`, `enviados_mes`, `por_mes [{mes, total}]` (12 meses), `por_estado [{estado, total}]` (de Registrada a Validada), `terminadas [{estado, total}]` (enviadas y archivadas, el histórico) y `ultimos` (5 operaciones con PDF, como en el listado); cada cifra es `null` si el perfil no ve su campo. Se guarda 10 minutos por laboratorio y contexto del usuario, y se borra cuando un cliente abre un informe. |
 
+#### Avisos de Veolab Web
+
+Avisos de informes nuevos para los clientes: en la campana, por email y como notificación push.
+
+- La tarea `veolab:web-avisos` (programada cada 15 minutos; requiere el cron de
+  `php artisan schedule:run`) revisa las cuentas activas de clientes que ya han entrado alguna vez.
+  Busca sus informes «nuevos» (los que marca la web) y guarda un aviso por informe en `web_avisos`.
+  La primera vez solo toma la foto: lo que ya tenía queda en la campana como leído y no se avisa.
+- Email: uno por cuenta y ronda, solo con códigos y enlaces (nunca el PDF ni resultados). La
+  persona elige `no`, `inmediato` (en la ronda) o `diario` (`veolab:web-avisos --resumen`, a las 8:00
+  de Madrid). El laboratorio puede desactivarlo para todas sus cuentas con
+  `php artisan veolab:web-avisos-email {bd} no`. No se envían avisos de más de 72 horas.
+- Push (Web Push con VAPID, `minishlink/web-push`): una notificación por ronda a cada dispositivo
+  suscrito. Las claves se crean una vez con `php artisan veolab:web-push-claves`, que las escribe en
+  el `.env` (`VEOLAB_PUSH_PUBLICA`, `VEOLAB_PUSH_PRIVADA`); sin ellas no se ofrece push. Las
+  suscripciones caducadas se borran solas. Al salir de la cuenta, la web da de baja el dispositivo.
+- Al abrir la ficha o el PDF de un informe, su aviso queda leído en todas las cuentas del
+  laboratorio. Los avisos se borran a los 90 días. Todo va en tablas de la API, nunca en las de Veolab.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| `GET` | `/api/web/avisos` | Los 30 avisos más recientes de los últimos 60 días (`id`, `tipo`, `operacion`, `fecha`, `leido`, `codigo`, `analisis`, `descripcion`, `pdf`) y `pendientes` (sin leer). |
+| `POST` | `/api/web/avisos/leidos` | Marca leídos los avisos `ids` o, sin `ids`, todos. |
+| `PUT` | `/api/web/avisos/preferencias` | `{email: no\|inmediato\|diario}`. |
+| `POST`, `DELETE` | `/api/web/avisos/push` | Suscribe este dispositivo (`{endpoint, keys {p256dh, auth}}`, la `PushSubscription` del navegador) o lo da de baja (`{endpoint}`). |
+
+`/api/web/me` incluye `avisos {email, email_laboratorio, push}` para los clientes (`push`: clave
+pública VAPID o `null`) y `null` para el resto.
+
 ## Convenciones
 
 ### Claves y direccionamiento

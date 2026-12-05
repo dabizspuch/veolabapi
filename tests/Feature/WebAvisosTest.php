@@ -1,0 +1,188 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Mail\WebAvisosMail;
+use App\Models\WebAviso;
+use App\Models\WebPush;
+use App\Models\WebUsuario;
+use App\Support\VeolabWebAvisos;
+use App\Support\VeolabWebInformes;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Tests\TestCase;
+
+/**
+ * Avisos de Veolab Web: la tarea veolab:web-avisos toma la foto inicial, avisa de los informes
+ * que aparecen después (campana, email y push) y el aviso queda leído al abrir el informe.
+ */
+class WebAvisosTest extends TestCase
+{
+    use InformesDePrueba;
+    use LaboratorioWeb;
+    use RefreshDatabase;
+
+    /** Notificaciones push «enviadas» en el test. */
+    private array $push = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->travelTo(new \DateTimeImmutable('2026-11-20 12:00:00', new \DateTimeZone('Europe/Madrid')));
+        $this->prepararLaboratorioWeb();
+        $this->crearTablasInformes();
+        $this->entrar()->assertOk();   // solo se avisa a quien ya ha entrado alguna vez
+        config(['veolab.web.push.publica' => 'publica-de-prueba', 'veolab.web.push.privada' => 'privada-de-prueba']);
+        VeolabWebAvisos::$enviarPush = function (WebPush $s, array $contenido) {
+            $this->push[] = [$s->endpoint, $contenido];
+        };
+        Mail::fake();
+    }
+
+    protected function tearDown(): void
+    {
+        VeolabWebAvisos::$enviarPush = null;
+        $this->cerrarLaboratorioWeb();
+        parent::tearDown();
+    }
+
+    private function cliente(): WebUsuario
+    {
+        return WebUsuario::where('email', 'cliente@ejemplo.com')->first();
+    }
+
+    /** Un informe nuevo visible de la operación 2 (hasta ahora sin informes visibles). */
+    private function publicarInforme(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABINF')->insert(['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 13, 'INFCVAL' => 'V', 'INFBVIS' => 'T',
+            'INFBSUS' => 'F', 'INFBVIC' => 'F', 'INFDCRE' => '2026-11-19 00:00:00', 'INFDENV' => '2026-11-20 09:00:00']);
+        $db->table('LABIYO')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 2, 'INF3DEL' => '', 'INF3SER' => '',
+            'INF3COD' => 13, 'IYOBHIS' => 'F']);
+    }
+
+    private function suscribir(string $endpoint = 'https://push.ejemplo.com/abc')
+    {
+        return $this->web()->postJson('/api/web/avisos/push', ['endpoint' => $endpoint, 'keys' => ['p256dh' => 'clave', 'auth' => 'secreto']]);
+    }
+
+    public function test_la_primera_vez_solo_toma_la_foto_y_despues_avisa_de_lo_nuevo(): void
+    {
+        $this->suscribir()->assertNoContent();
+
+        // Ya tenía el informe 11 sin abrir: queda en la campana como leído, sin email ni push
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $this->assertNotNull($this->cliente()->avisos_iniciados);
+        $campana = $this->web()->getJson('/api/web/avisos')->assertOk()->json();
+        $this->assertSame(0, $campana['pendientes']);
+        $this->assertSame(['11'], array_column($campana['data'], 'codigo'));
+        Mail::assertNothingSent();
+        $this->assertSame([], $this->push);
+
+        // Aparece el 13: aviso sin leer, un email con el enlace y una notificación push
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $campana = $this->web()->getJson('/api/web/avisos')->assertOk()->json();
+        $this->assertSame(1, $campana['pendientes']);
+        $this->assertEquals(['codigo' => '13', 'analisis' => 'A-2', 'descripcion' => 'Agua de red 2', 'leido' => false],
+            array_intersect_key($campana['data'][0], array_flip(['codigo', 'analisis', 'descripcion', 'leido'])));
+
+        Mail::assertSent(WebAvisosMail::class, function (WebAvisosMail $m) {
+            $texto = $m->render();
+
+            return $m->hasTo('cliente@ejemplo.com') && count($m->lista) === 1
+                && str_contains($texto, 'Informe 13 · Análisis A-2 · Agua de red 2')
+                && str_contains($texto, $m->lista[0]['url']) && str_starts_with($m->lista[0]['url'], 'https://veolab.es/informes/')
+                && ! str_contains($texto, '7,4');   // nunca resultados
+        });
+        $this->assertCount(1, $this->push);
+        $this->assertSame('Nuevo informe disponible', $this->push[0][1]['titulo']);
+        $this->assertSame('Informe 13 · Agua de red 2', $this->push[0][1]['texto']);
+
+        // La siguiente ronda no repite nada
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        Mail::assertSentCount(1);
+        $this->assertCount(1, $this->push);
+    }
+
+    public function test_abrir_el_informe_deja_leido_su_aviso(): void
+    {
+        $this->artisan('veolab:web-avisos');
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos');
+        $this->assertSame(1, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+
+        $operacion = WebAviso::where('clave', VeolabWebInformes::id(['', '', 13]))->value('operacion');
+        $this->web()->getJson("/api/web/informes/operaciones/{$operacion}")->assertOk();
+        $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+    }
+
+    public function test_marcar_todos_leidos(): void
+    {
+        $this->artisan('veolab:web-avisos');
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos');
+
+        $this->web()->postJson('/api/web/avisos/leidos')->assertNoContent();
+        $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+    }
+
+    public function test_preferencias_de_email(): void
+    {
+        $this->assertSame(['email' => 'inmediato', 'email_laboratorio' => true, 'push' => 'publica-de-prueba'],
+            $this->web()->getJson('/api/web/me')->json('avisos'));
+        $this->web()->putJson('/api/web/avisos/preferencias', ['email' => 'otro'])->assertUnprocessable();
+        $this->web()->putJson('/api/web/avisos/preferencias', ['email' => 'diario'])->assertNoContent();
+
+        // Con resumen diario, la ronda de 15 minutos no envía el email; el resumen de la mañana sí
+        $this->artisan('veolab:web-avisos');
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos');
+        Mail::assertNothingSent();
+        $this->artisan('veolab:web-avisos --resumen');
+        Mail::assertSent(WebAvisosMail::class, 1);
+
+        // Sin email: ni inmediato ni resumen
+        $this->web()->putJson('/api/web/avisos/preferencias', ['email' => 'no'])->assertNoContent();
+        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 13)->update(['INF1COD' => 14]);
+        DB::connection('dynamic')->table('LABIYO')->where('INF3COD', 13)->update(['INF3COD' => 14]);
+        $this->artisan('veolab:web-avisos');
+        $this->artisan('veolab:web-avisos --resumen');
+        Mail::assertSent(WebAvisosMail::class, 1);
+    }
+
+    public function test_el_laboratorio_puede_desactivar_el_email(): void
+    {
+        $this->artisan('veolab:web-avisos-email', ['bd' => 'pruebas', 'estado' => 'no'])->assertSuccessful();
+        $this->assertFalse($this->laboratorio->fresh()->web_avisos_email);
+
+        $this->artisan('veolab:web-avisos');
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos');
+        Mail::assertNothingSent();
+        $this->assertSame(1, $this->web()->getJson('/api/web/avisos')->json('pendientes'));   // la campana sigue
+        $this->assertSame([], $this->push);   // sin dispositivos suscritos
+    }
+
+    public function test_suscripcion_push_por_dispositivo(): void
+    {
+        $this->suscribir('http://inseguro.ejemplo.com/x')->assertUnprocessable();
+        $this->suscribir()->assertNoContent();
+        $this->suscribir()->assertNoContent();   // repetir no duplica
+        $this->assertSame(1, WebPush::count());
+
+        $this->web()->deleteJson('/api/web/avisos/push', ['endpoint' => 'https://push.ejemplo.com/abc'])->assertNoContent();
+        $this->assertSame(0, WebPush::count());
+    }
+
+    public function test_los_usuarios_internos_no_tienen_avisos(): void
+    {
+        $this->web()->postJson('/api/web/logout');
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+        $this->assertNull($this->web()->getJson('/api/web/me')->json('avisos'));
+
+        $this->artisan('veolab:web-avisos');
+        $this->assertSame(0, WebAviso::count() - $this->cliente()->avisos()->count());
+    }
+}

@@ -59,6 +59,14 @@ return [
         'enlace_minutos'   => 15,
         'servicio_url'     => env('VEOLAB_SERVICIO_URL', 'https://www.spuch.com/private/getversion.php'),
         'servicio_minutos' => 10,
+
+        // Notificaciones push (Web Push con VAPID). Claves SECRETAS solo en el .env; se crean con
+        // «php artisan veolab:web-push-claves». Sin ellas no se ofrece push.
+        'push' => [
+            'publica' => env('VEOLAB_PUSH_PUBLICA'),
+            'privada' => env('VEOLAB_PUSH_PRIVADA'),
+            'asunto'  => env('VEOLAB_PUSH_ASUNTO', env('VEOLAB_WEB_URL', 'https://veolab.es')),
+        ],
     ],
 
     /*

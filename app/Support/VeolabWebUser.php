@@ -156,6 +156,12 @@ class VeolabWebUser
             },
             'permisos'          => (object) $permisos,
             'tiene_contrasena'  => $cuenta->password !== null,
+            // Avisos de informes nuevos: solo para clientes (push null si el servidor no lo tiene)
+            'avisos'            => (int) $usuario->USUNTIP === 1 ? [
+                'email'             => $cuenta->avisos_email,
+                'email_laboratorio' => (bool) $cuenta->laboratorio->web_avisos_email,
+                'push'              => VeolabWebAvisos::clavePublica(),
+            ] : null,
         ];
     }
 

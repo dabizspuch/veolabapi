@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\VeolabDocuments;
+use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebInformes;
 use App\Support\VeolabWebVista;
 use Illuminate\Http\Request;
@@ -58,6 +59,9 @@ class WebInformeController extends Controller
     public function show(Request $request, string $id)
     {
         $ficha = VeolabWebInformes::ficha($this->contexto($request), $id);
+        if ($ficha !== null) {
+            $this->avisosLeidos($request, array_column($ficha['informes'], 'id'));
+        }
 
         return $ficha === null
             ? response()->json(['message' => 'No encontrado'], 404)
@@ -71,6 +75,7 @@ class WebInformeController extends Controller
         if ($documento === null) {
             return response()->json(['message' => 'No encontrado'], 404);
         }
+        $this->avisosLeidos($request, [$id]);
 
         $respuesta = VeolabDocuments::download($documento, (int) $documento->VER2COD, $documento->FATBZIP === 'T',
             ! $request->boolean('descargar'));
@@ -134,6 +139,14 @@ class WebInformeController extends Controller
     }
 
     /** Lo que puede ver el usuario de la sesión; 403 si su perfil no tiene Informes. */
+    /** Un cliente ha abierto estos informes: sus avisos quedan leídos (como el informe en Veolab). */
+    private function avisosLeidos(Request $request, array $informes): void
+    {
+        if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1) {
+            VeolabWebAvisos::informesLeidos($request->attributes->get('web_cuenta')->laboratorio_id, $informes);
+        }
+    }
+
     private function contexto(Request $request): array
     {
         $ctx = VeolabWebInformes::contexto($request->attributes->get('web_usuario'));

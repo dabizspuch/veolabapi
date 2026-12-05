@@ -353,6 +353,45 @@ class VeolabWebInformes
     }
 
     /**
+     * Informes nuevos de un cliente, para los avisos: los mismos que marca «nuevo» la web
+     * (visibles, sin abrir y de los últimos 60 días), los más recientes primero. Cada uno con la
+     * operación y su descripción si el perfil la ve. Vacío para usuarios internos.
+     */
+    public static function avisables(array $ctx, int $maximo = 500): array
+    {
+        if ($ctx['cliente'] === null || ! self::filtroPermitido($ctx, 'nuevos')) {
+            return [];
+        }
+        $q = self::operaciones($ctx);
+        self::filtrar($q, $ctx, ['nuevos' => 1]);
+        $filas = $q->orderByDesc('OPE.OPE1COD')->limit($maximo)->get(self::columnas($ctx, ['LABOPE.OPECDES'], $q));
+        $claves = $filas->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+        $informes = self::informes($ctx, $claves);
+
+        $out = [];
+        foreach ($filas as $f) {
+            $clave = [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD];
+            foreach ($informes[self::clave($clave)] ?? [] as $informe) {
+                if (! $informe['nuevo']) {
+                    continue;
+                }
+                $out[] = [
+                    'informe'     => $informe['id'],
+                    'codigo'      => $informe['codigo'],
+                    'operacion'   => self::id($clave),
+                    'analisis'    => VeolabCodes::format('LABOPE', (string) $clave[2], $clave[0], $clave[1], (string) ($f->OPECINF ?? '')),
+                    'descripcion' => self::permitido($ctx, 'LABOPE.OPECDES') && trim((string) ($f->OPECDES ?? '')) !== ''
+                        ? trim((string) $f->OPECDES) : null,
+                    'fecha'       => $informe['fecha_envio'] ?? $informe['fecha'],
+                    'pdf'         => $informe['pdf'],
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Documento PDF de un informe que el usuario puede ver (fila de DOCFAT),
      * o null. Si es cliente, el informe queda como visto.
      */
