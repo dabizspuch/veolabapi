@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -237,10 +238,102 @@ class VeolabWebInformes
         $datos['resultados'] = self::resultados($ctx, $del, $ser, $cod);
 
         if ($ctx['cliente'] !== null) {
-            self::marcarVistos(array_map(fn ($i) => self::claveDeId($i['id']), $datos['informes']));
+            self::marcarVistos($ctx, array_map(fn ($i) => self::claveDeId($i['id']), $datos['informes']));
         }
 
         return $datos;
+    }
+
+    /** Minutos que se guardan las cifras del inicio (las cuentas sobre todas las operaciones). */
+    public const MINUTOS_RESUMEN = 10;
+
+    /** Último estado «en curso» (sin validar): de Registrada a Finalizada. */
+    public const EN_CURSO_HASTA = 4;
+
+    /**
+     * Resumen para el inicio, solo con lo que el usuario puede ver: cada cifra es null si su
+     * perfil no ve el campo en el que se basa. Se guarda unos minutos, porque en un laboratorio
+     * grande las cuentas tardan; cuando el cliente abre un informe se borra, para que los nuevos
+     * no sigan contando el que acaba de ver.
+     */
+    public static function resumen(array $ctx): array
+    {
+        return Cache::remember(self::claveResumen($ctx), now()->addMinutes(self::MINUTOS_RESUMEN), function () use ($ctx) {
+            $nuevos = null;
+            if ($ctx['cliente'] !== null && self::filtroPermitido($ctx, 'nuevos')) {
+                $q = self::operaciones($ctx);
+                self::filtrar($q, $ctx, ['nuevos' => 1]);
+                $nuevos = $q->count();
+            }
+
+            return ['nuevos' => $nuevos] + self::cifras($ctx)
+                + ['ultimos' => array_slice(self::listado($ctx, ['con_pdf' => 1], 1)['data'], 0, 5)];
+        });
+    }
+
+    private static function claveResumen(array $ctx): string
+    {
+        return 'veolab.web.inicio.'.DB::connection('dynamic')->getDatabaseName().'.'.md5(serialize($ctx));
+    }
+
+    /**
+     * Cuentas del resumen: cuántas operaciones hay en cada estado (con el índice del estado,
+     * rápido) y, en una sola pasada por las del último año, cuántas se recibieron cada mes y
+     * cuántas se enviaron este. Sin índices por fecha en LABOPE, esa pasada es la que tarda.
+     */
+    private static function cifras(array $ctx): array
+    {
+        $ahora = now('Europe/Madrid');
+        $meses = [];
+        for ($m = $ahora->copy()->startOfMonth()->subMonths(11), $i = 0; $i < 12; $i++, $m->addMonth()) {
+            $meses[] = $m->copy();
+        }
+        $fecha = fn ($m) => $m->format('Y-m-d H:i:s');
+        $recepcion = self::permitido($ctx, 'LABOPE.OPETREP');
+        $envio = self::permitido($ctx, 'LABOPE.OPEDENV');
+
+        $porEstado = null;
+        if (self::permitido($ctx, 'LABOPE.OPENEST')) {
+            [$desde, $hasta] = self::rangoEstados($ctx);
+            $cuentas = self::operaciones($ctx)->groupBy('OPE.OPENEST')->select('OPE.OPENEST')->selectRaw('COUNT(*) as total')
+                ->get()->mapWithKeys(fn ($f) => [(int) $f->OPENEST => (int) $f->total]);
+            $porEstado = array_map(fn ($e) => ['estado' => $e, 'total' => $cuentas[$e] ?? 0], range($desde, $hasta));
+        }
+
+        $fila = null;
+        if ($recepcion || $envio) {
+            $q = self::operaciones($ctx)->selectRaw('COUNT(*) as total');
+            if ($recepcion) {
+                foreach ($meses as $i => $m) {
+                    $q->selectRaw("SUM(CASE WHEN OPE.OPETREP >= ? AND OPE.OPETREP < ? THEN 1 ELSE 0 END) as m$i",
+                        [$fecha($m), $fecha($m->copy()->addMonth())]);
+                }
+            }
+            if ($envio) {
+                $q->selectRaw('SUM(CASE WHEN OPE.OPEDENV >= ? THEN 1 ELSE 0 END) as enviados', [$fecha($meses[11])]);
+            }
+            $q->where(function ($w) use ($recepcion, $envio, $meses, $fecha) {
+                if ($recepcion) {
+                    $w->orWhere('OPE.OPETREP', '>=', $fecha($meses[0]));
+                }
+                if ($envio) {
+                    $w->orWhere('OPE.OPEDENV', '>=', $fecha($meses[11]));
+                }
+            });
+            $fila = $q->first();
+        }
+        $porMes = $recepcion ? array_map(fn ($i) => ['mes' => $meses[$i]->format('Y-m'), 'total' => (int) ($fila->{"m$i"} ?? 0)],
+            array_keys($meses)) : null;
+
+        return [
+            'en_curso'      => $porEstado === null ? null
+                : array_sum(array_column(array_filter($porEstado, fn ($e) => $e['estado'] <= self::EN_CURSO_HASTA), 'total')),
+            'recibidos_mes' => $porMes === null ? null : $porMes[11]['total'],
+            'enviados_mes'  => $envio ? (int) ($fila->enviados ?? 0) : null,
+            'por_mes'       => $porMes,
+            'por_estado'    => $porEstado,
+            'calculado'     => $ahora->format('Y-m-d\TH:i:s'),
+        ];
     }
 
     /**
@@ -271,7 +364,7 @@ class VeolabWebInformes
 
         $documento = self::pdfs([[$del, $ser, $cod]])[self::clave([$del, $ser, $cod])] ?? null;
         if ($documento && $ctx['cliente'] !== null) {
-            self::marcarVistos([[$del, $ser, $cod]]);
+            self::marcarVistos($ctx, [[$del, $ser, $cod]]);
         }
 
         return $documento;
@@ -921,16 +1014,19 @@ class VeolabWebInformes
         return $out;
     }
 
-    private static function marcarVistos(array $informes): void
+    private static function marcarVistos(array $ctx, array $informes): void
     {
         $informes = array_values(array_filter($informes));
         if ($informes === [] || ! self::conVisto()) {
             return;
         }
-        DB::connection('dynamic')->table('LABINF')
+        $vistos = DB::connection('dynamic')->table('LABINF')
             ->where(fn ($w) => self::whereClaves($w, $informes, 'DEL3COD', 'INF1SER', 'INF1COD'))
             ->where(fn ($w) => $w->whereNull('INFBVIC')->orWhere('INFBVIC', '<>', 'T'))
             ->update(['INFBVIC' => 'T']);
+        if ($vistos > 0) {
+            Cache::forget(self::claveResumen($ctx));   // los nuevos del inicio han cambiado
+        }
     }
 
     /** ¿Existe LABINF.INFBVIC? (bases anteriores a 2.4 no la tienen) */

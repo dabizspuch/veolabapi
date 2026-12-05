@@ -266,6 +266,42 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-2', 'A-1'], $codigos(['parametro' => 'pH']));   // el filtro no se aplica
     }
 
+    public function test_el_inicio_resume_lo_que_ve_el_usuario(): void
+    {
+        $this->travelTo(new \DateTimeImmutable('2026-11-20 12:00:00', new \DateTimeZone('Europe/Madrid')));
+        $inicio = fn () => $this->web()->getJson('/api/web/inicio')->assertOk()->json('informes');
+
+        // Sin el estado en el perfil: ni en curso ni por estado; recibidas por mes, de diciembre a noviembre
+        $r = $inicio();
+        $this->assertSame(1, $r['nuevos']);
+        $this->assertNull($r['en_curso']);
+        $this->assertNull($r['por_estado']);
+        $this->assertSame(2, $r['recibidos_mes']);
+        $this->assertSame(1, $r['enviados_mes']);
+        $this->assertCount(12, $r['por_mes']);
+        $this->assertSame(['mes' => '2025-12', 'total' => 0], $r['por_mes'][0]);
+        $this->assertSame(['mes' => '2026-11', 'total' => 2], $r['por_mes'][11]);
+        $this->assertSame(['A-1'], array_column($r['ultimos'], 'codigo'));   // los que tienen PDF
+
+        // Abierto el informe, deja de ser nuevo al momento (no se guarda con las cifras)
+        $this->web()->get('/api/web/informes/'.VeolabWebInformes::id(['', '', 11]).'/pdf')->assertOk();
+        $this->assertSame(0, $inicio()['nuevos']);
+
+        // Con el estado: su reparto, dentro del rango del perfil, y las que siguen en curso
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAO' => 'LABOPE.OPENEST;LABOPE.OPECDES']);
+        $r = $inicio();
+        $this->assertSame([['estado' => 4, 'total' => 1], ['estado' => 5, 'total' => 0], ['estado' => 6, 'total' => 1],
+            ['estado' => 7, 'total' => 0]], $r['por_estado']);
+        $this->assertSame(1, $r['en_curso']);
+        $this->assertNull($r['recibidos_mes']);
+        $this->assertNull($r['por_mes']);
+        $this->assertNull($r['enviados_mes']);
+
+        // Sin Informes en el perfil, el inicio no lo trae
+        DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_INF')->update(['PYFNACC' => 0]);
+        $this->assertNull($inicio());
+    }
+
     public function test_ordena_solo_por_columnas_visibles(): void
     {
         $codigos = fn (array $consulta) => array_column($this->informes($consulta)->json('data'), 'codigo');

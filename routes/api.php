@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
+use App\Http\Controllers\WebInicioController;
 use App\Http\Middleware\WebSesion;
 use Illuminate\Support\Facades\Route;
 
@@ -33,6 +34,7 @@ Route::prefix('web')->group(function () {
         Route::post('/logout', [WebAuthController::class, 'logout']);
         Route::get('/me', [WebAuthController::class, 'me']);
         Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
+        Route::get('/inicio', [WebInicioController::class, 'index']);
 
         // Informes (LAB_INF): operaciones del usuario, su ficha y el PDF de sus informes
         Route::get('/informes', [WebInformeController::class, 'index']);
