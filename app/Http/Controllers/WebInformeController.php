@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Support\VeolabDocuments;
 use App\Support\VeolabWebInformes;
+use App\Support\VeolabWebVista;
 use Illuminate\Http\Request;
 
 /**
@@ -17,15 +18,30 @@ class WebInformeController extends Controller
     public function index(Request $request)
     {
         $ctx = $this->contexto($request);
-        $filtros = $request->validate([
-            'q'        => 'nullable|string|max:100',
-            'desde'    => 'nullable|date_format:Y-m-d',
-            'hasta'    => 'nullable|date_format:Y-m-d',
-            'estado'   => 'nullable|integer|between:0,7',
-            'servicio' => 'nullable|string|max:300',
-            'punto'    => 'nullable|string|max:50',
-            'pagina'   => 'nullable|integer|between:1,10000',
-        ]);
+        $reglas = [
+            'q'           => 'nullable|string|max:100',
+            'desde'       => 'nullable|date_format:Y-m-d',
+            'hasta'       => 'nullable|date_format:Y-m-d',
+            'estado'      => ['nullable', 'string', 'regex:/^[0-7](,[0-7])*$/'],
+            'informe'     => 'nullable|string|max:20',
+            'referencia'  => 'nullable|string|max:100',
+            'servicio'    => 'nullable|string|max:300',
+            'tecnica'     => 'nullable|string|max:100',
+            'matriz'      => 'nullable|string|max:100',
+            'punto'       => 'nullable|string|max:50',
+            'lugar'       => 'nullable|string|max:100',
+            'acreditados' => 'nullable|boolean',
+            'nuevos'      => 'nullable|boolean',
+            'con_pdf'     => 'nullable|boolean',
+            'orden'       => 'nullable|string|max:30',
+            'sentido'     => 'nullable|in:asc,desc',
+            'pagina'      => 'nullable|integer|between:1,10000',
+        ];
+        foreach (array_keys(VeolabWebInformes::FECHAS_FILTRO) as $fecha) {
+            $reglas["{$fecha}_desde"] = 'nullable|date_format:Y-m-d';
+            $reglas["{$fecha}_hasta"] = 'nullable|date_format:Y-m-d';
+        }
+        $filtros = $request->validate($reglas);
 
         return response()->json(VeolabWebInformes::listado($ctx, $filtros, (int) ($filtros['pagina'] ?? 1)));
     }
@@ -62,6 +78,59 @@ class WebInformeController extends Controller
         $respuesta->headers->set('Cache-Control', 'private, no-store');
 
         return $respuesta;
+    }
+
+    /** GET /api/web/informes/vista: vista guardada del usuario (null en lo que no ha personalizado). */
+    public function vista(Request $request)
+    {
+        $ctx = $this->contexto($request);
+
+        return response()->json(['data' => $this->vistaValida($ctx,
+            VeolabWebVista::leer($request->attributes->get('web_usuario'), 'Informes'))]);
+    }
+
+    /** PUT /api/web/informes/vista: guarda columnas, filtros, panel y orden (lo que no ve, se descarta). */
+    public function guardarVista(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        $datos = $request->validate([
+            'columnas'       => 'present|array|max:30',
+            'columnas.*'     => 'string|max:30',
+            'filtros'        => 'present|array|max:30',
+            'filtros.*'      => 'string|max:30',
+            'panel_abierto'  => 'required|boolean',
+            'orden'          => 'nullable|array',
+            'orden.campo'    => 'required_with:orden|string|max:30',
+            'orden.sentido'  => 'required_with:orden|in:asc,desc',
+        ]);
+        $vista = $this->vistaValida($ctx, $datos);
+        VeolabWebVista::guardar($request->attributes->get('web_usuario'), 'Informes', $vista);
+
+        return response()->json(['data' => $vista]);
+    }
+
+    /** DELETE /api/web/informes/vista: vuelve a la vista por defecto. */
+    public function restablecerVista(Request $request)
+    {
+        $this->contexto($request);
+        VeolabWebVista::restablecer($request->attributes->get('web_usuario'), 'Informes');
+
+        return response()->noContent();
+    }
+
+    /** La vista con solo las columnas, filtros y orden que el perfil deja usar. */
+    private function vistaValida(array $ctx, array $vista): array
+    {
+        $columnas = VeolabWebInformes::camposVisibles($ctx)['operacion'];
+        $filtros = array_filter(array_keys(VeolabWebInformes::FILTROS), fn ($f) => VeolabWebInformes::filtroPermitido($ctx, $f));
+        $orden = $vista['orden'] ?? null;
+
+        return [
+            'columnas'      => $vista['columnas'] === null ? null : array_values(array_unique(array_intersect($vista['columnas'], $columnas))),
+            'filtros'       => $vista['filtros'] === null ? null : array_values(array_unique(array_intersect($vista['filtros'], $filtros))),
+            'panel_abierto' => $vista['panel_abierto'] === null ? null : (bool) $vista['panel_abierto'],
+            'orden'         => $orden && in_array($orden['campo'], VeolabWebInformes::ordenesPermitidos($ctx), true) ? $orden : null,
+        ];
     }
 
     /** Lo que puede ver el usuario de la sesión; 403 si su perfil no tiene Informes. */

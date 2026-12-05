@@ -79,6 +79,7 @@ class WebInformesTest extends TestCase
                 'i' => ['OPE3COD', 'COR1COD'],
             ],
             'LABMAR' => ['s' => ['DEL3COD', 'MAR1COD', 'MARCDES', 'MARCSUS', 'MARCESF'], 'i' => ['MARNCOF', 'MARNCOB']],
+            'ACCUYV' => ['s' => ['DEL3COD', 'USU3COD', 'VEN1COD', 'UYVCCAM', 'UYVCBUS'], 'i' => ['UYVNVIS', 'UYVNALV', 'UYVNANV', 'UYVNESV']],
         ];
         foreach ($tablas as $tabla => $tipos) {
             Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($tipos) {
@@ -145,9 +146,10 @@ class WebInformesTest extends TestCase
 
         $db->table('LABRES')->insert([
             ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'RESNORD' => 2,
-                'RESCNOM' => 'pH', 'RESCPAR' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5'],
+                'RESCNOM' => 'pH', 'RESCPAR' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5', 'RESDACR' => null],
             ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T1', 'RESNORD' => 1,
-                'RESCNOM' => 'E. coli', 'RESCPAR' => 'Escherichia coli', 'RESCUNI' => 'UFC/100 ml', 'RESCLIM' => '0'],
+                'RESCNOM' => 'E. coli', 'RESCPAR' => 'Escherichia coli', 'RESCUNI' => 'UFC/100 ml', 'RESCLIM' => '0',
+                'RESDACR' => '2020-01-01 00:00:00'],
         ]);
         $db->table('LABMAR')->insert([
             'DEL3COD' => '', 'MAR1COD' => 'X', 'MARCDES' => 'Fuera de límite', 'MARCSUS' => '', 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'G',
@@ -205,12 +207,78 @@ class WebInformesTest extends TestCase
         $this->informes(['desde' => '02/11/2026'])->assertStatus(422);
 
         $this->web()->getJson('/api/web/informes/filtros')->assertOk()->assertExactJson([
-            'servicios' => [], 'puntos' => [], 'estados' => [],
-            'campos'    => [
+            'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [],
+            'disponibles' => ['informe', 'tecnica', 'recepcion', 'envio', 'nuevos', 'con_pdf'],
+            'ordenes'     => ['codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio'],
+            'campos'      => [
                 'operacion' => ['descripcion', 'fecha_recepcion', 'fecha_envio'],
                 'resultado' => ['parametro', 'unidades'],
             ],
         ]);
+    }
+
+    public function test_filtros_de_informes_y_tecnicas(): void
+    {
+        $codigos = fn (array $consulta) => array_column($this->informes($consulta)->json('data'), 'codigo');
+
+        $this->assertSame(['A-1'], $codigos(['informe' => '11']));
+        $this->assertSame([], $codigos(['informe' => '10']));       // sustituido
+        $this->assertSame([], $codigos(['informe' => '12']));       // no visible para el cliente
+        $this->assertSame(['A-1'], $codigos(['nuevos' => 1]));
+        $this->assertSame(['A-1'], $codigos(['con_pdf' => 1]));
+        $this->assertSame(['A-1'], $codigos(['tecnica' => 'coli']));
+        $this->assertSame(['A-1'], $codigos(['envio_desde' => '2026-11-10', 'envio_hasta' => '2026-11-10']));
+        // Sin la acreditación en el perfil, el filtro no se aplica
+        $this->assertSame(['A-2', 'A-1'], $codigos(['acreditados' => 1]));
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCPAR;RESDACR']);
+        $this->assertSame(['A-1'], $codigos(['acreditados' => 1]));
+
+        // Abierto el informe, ya no es nuevo
+        $this->web()->get('/api/web/informes/'.VeolabWebInformes::id(['', '', 11]).'/pdf')->assertOk();
+        $this->assertSame([], $codigos(['nuevos' => 1]));
+        $this->informes(['estado' => '4,x'])->assertStatus(422);
+    }
+
+    public function test_ordena_solo_por_columnas_visibles(): void
+    {
+        $codigos = fn (array $consulta) => array_column($this->informes($consulta)->json('data'), 'codigo');
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 1)->update(['OPECDES' => 'Zona de baño']);
+
+        $this->assertSame(['A-1', 'A-2'], $codigos(['orden' => 'codigo', 'sentido' => 'asc']));
+        $this->assertSame(['A-2', 'A-1'], $codigos(['orden' => 'descripcion', 'sentido' => 'asc']));
+        $this->assertSame(['A-1', 'A-2'], $codigos(['orden' => 'descripcion', 'sentido' => 'desc']));
+        // La referencia no se ve: se ignora y queda el orden por defecto
+        $this->assertSame(['A-2', 'A-1'], $codigos(['orden' => 'referencia', 'sentido' => 'asc']));
+    }
+
+    public function test_la_vista_se_guarda_en_accuyv_solo_con_lo_que_el_perfil_deja_ver(): void
+    {
+        $this->web()->getJson('/api/web/informes/vista')->assertOk()->assertExactJson(['data' => [
+            'columnas' => null, 'filtros' => null, 'panel_abierto' => null, 'orden' => null,
+        ]]);
+
+        $this->web()->putJson('/api/web/informes/vista', [
+            'columnas'      => ['fecha_envio', 'referencia', 'descripcion'],
+            'filtros'       => ['nuevos', 'estado', 'recepcion'],
+            'panel_abierto' => true,
+            'orden'         => ['campo' => 'fecha_envio', 'sentido' => 'asc'],
+        ])->assertOk()->assertJsonPath('data.columnas', ['fecha_envio', 'descripcion']);
+
+        $this->web()->getJson('/api/web/informes/vista')->assertExactJson(['data' => [
+            'columnas'      => ['fecha_envio', 'descripcion'],
+            'filtros'       => ['nuevos', 'recepcion'],
+            'panel_abierto' => true,
+            'orden'         => ['campo' => 'fecha_envio', 'sentido' => 'asc'],
+        ]]);
+        $filas = DB::connection('dynamic')->table('ACCUYV')->orderBy('VEN1COD')->get(['USU3COD', 'VEN1COD', 'UYVCCAM', 'UYVCBUS']);
+        $this->assertEquals([
+            (object) ['USU3COD' => 'cliente1', 'VEN1COD' => 'WEB_Informes', 'UYVCCAM' => 'fecha_envio;descripcion', 'UYVCBUS' => 'T'],
+            (object) ['USU3COD' => 'cliente1', 'VEN1COD' => 'WEB_Informes_FILTROS', 'UYVCCAM' => 'nuevos;recepcion', 'UYVCBUS' => 'fecha_envio:asc'],
+        ], $filas->all());
+
+        $this->web()->deleteJson('/api/web/informes/vista')->assertNoContent();
+        $this->assertSame(0, DB::connection('dynamic')->table('ACCUYV')->count());
+        $this->web()->putJson('/api/web/informes/vista', ['columnas' => 'x', 'panel_abierto' => true])->assertStatus(422);
     }
 
     public function test_con_el_estado_en_el_perfil_se_ve_y_se_filtra(): void

@@ -74,6 +74,53 @@ class VeolabWebInformes
         'observaciones' => 'RESCOBS',
     ];
 
+    /** Fechas por las que se puede filtrar (?recepcion_desde=…&recepcion_hasta=…). */
+    public const FECHAS_FILTRO = [
+        'recogida'   => 'LABOPE.OPETREC',
+        'recepcion'  => 'LABOPE.OPETREP',
+        'validacion' => 'LABOPE.OPEDVAL',
+        'envio'      => 'LABOPE.OPEDENV',
+    ];
+
+    /** Filtros del listado y el campo que hay que poder ver para usarlos (null: siempre). */
+    public const FILTROS = [
+        'estado'     => 'LABOPE.OPENEST',
+        'informe'    => null,
+        'referencia' => 'LABOPE.OPECREF',
+        'servicio'   => 'LABSER',
+        'tecnica'    => null,
+        'matriz'     => 'LABMAT.MATCDES',
+        'punto'      => 'LABPUM.PUMCDES',
+        'lugar'      => 'LABOPE.OPECLUR',
+        'recogida'   => 'LABOPE.OPETREC',
+        'recepcion'  => 'LABOPE.OPETREP',
+        'validacion' => 'LABOPE.OPEDVAL',
+        'envio'      => 'LABOPE.OPEDENV',
+        'acreditados' => 'RESDACR',
+        'nuevos'     => null,
+        'con_pdf'    => null,
+    ];
+
+    /** Columnas por las que se puede ordenar: clave de la respuesta => columna de la consulta. */
+    private const ORDEN = [
+        'referencia'       => 'OPE.OPECREF',
+        'descripcion'      => 'OPE.OPECDES',
+        'punto'            => 'PUM.PUMCDES',
+        'estado'           => 'OPE.OPENEST',
+        'fecha_recogida'   => 'OPE.OPETREC',
+        'fecha_recepcion'  => 'OPE.OPETREP',
+        'fecha_registro'   => 'OPE.OPEDREG',
+        'fecha_fin'        => 'OPE.OPEDFIN',
+        'fecha_validacion' => 'OPE.OPEDVAL',
+        'fecha_informe'    => 'OPE.OPEDINF',
+        'fecha_envio'      => 'OPE.OPEDENV',
+        'matriz'           => 'MAT.MATCDES',
+        'tipo_muestra'     => 'TIO.TIOCNOM',
+        'lugar'            => 'OPE.OPECLUR',
+        'recolector'       => 'OPE.OPECREC',
+        'temperatura'      => 'OPE.OPECTEM',
+    ];
+
     /** Estilo de fuente de las marcas (LABMAR.MARCESF). */
     private const ESTILOS = ['G' => 'negrita', 'C' => 'cursiva', 'S' => 'subrayado', 'T' => 'tachado'];
 
@@ -134,10 +181,11 @@ class VeolabWebInformes
         $q = self::operaciones($ctx);
         self::filtrar($q, $ctx, $filtros);
 
-        $columnas = self::columnas($ctx, self::CAMPOS_LISTA, $q);
-        $filas = $q->orderByDesc('OPE.DEL3COD')->orderByDesc('OPE.OPE1SER')->orderByDesc('OPE.OPE1COD')
-            ->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)
-            ->get($columnas);
+        // Todos los campos permitidos: cada usuario elige en su vista qué columnas ve
+        $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
+        $columnas = self::columnas($ctx, $campos, $q);
+        self::ordenar($q, $ctx, (string) ($filtros['orden'] ?? ''), (string) ($filtros['sentido'] ?? ''));
+        $filas = $q->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get($columnas);
 
         $hayMas = $filas->count() > self::POR_PAGINA;
         $filas = $filas->take(self::POR_PAGINA)->values();
@@ -146,7 +194,7 @@ class VeolabWebInformes
         $servicios = self::verServicios($ctx) ? self::servicios($claves) : [];
         $informes = self::informes($ctx, $claves);
 
-        $datos = $filas->map(fn ($f) => self::operacion($ctx, $f, self::CAMPOS_LISTA, $servicios, $informes))->all();
+        $datos = $filas->map(fn ($f) => self::operacion($ctx, $f, $campos, $servicios, $informes))->all();
 
         return ['data' => $datos, 'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas]];
     }
@@ -213,11 +261,50 @@ class VeolabWebInformes
         return $documento;
     }
 
-    /** Opciones de los filtros: servicios, puntos de muestreo y estados que el usuario puede usar. */
+    /** ¿Puede el usuario usar este filtro? Solo los de campos que ve. */
+    public static function filtroPermitido(array $ctx, string $filtro): bool
+    {
+        return match ($filtro) {
+            'servicio' => self::verServicios($ctx),
+            'punto'    => $ctx['cliente'] !== null && self::permitido($ctx, 'LABPUM.PUMCDES'),
+            'nuevos'   => self::conVisto(),
+            default    => array_key_exists($filtro, self::FILTROS)
+                && (self::FILTROS[$filtro] === null || self::permitido($ctx, self::FILTROS[$filtro])),
+        };
+    }
+
+    /** Columnas por las que el usuario puede ordenar el listado ('codigo' siempre). */
+    public static function ordenesPermitidos(array $ctx): array
+    {
+        $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
+
+        return array_merge(['codigo'], array_values(array_filter(array_keys(self::ORDEN),
+            fn ($clave) => self::permitido($ctx, $campos[$clave]))));
+    }
+
+    /**
+     * Opciones de los filtros: servicios, puntos de muestreo, matrices y estados
+     * que el usuario puede usar, la lista de filtros disponibles y las columnas
+     * por las que puede ordenar.
+     */
     public static function filtros(array $ctx): array
     {
         $db = DB::connection('dynamic');
-        $out = ['servicios' => [], 'puntos' => [], 'estados' => []];
+        $out = ['servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => []];
+
+        if (self::permitido($ctx, 'LABMAT.MATCDES')) {
+            $ops = self::operaciones($ctx)->select('OPE.MAT2DEL', 'OPE.MAT2COD');
+            $out['matrices'] = $db->table('LABMAT as MAT')
+                ->whereExists(function ($w) use ($ops) {
+                    $w->fromSub($ops, 'V')->whereColumn('V.MAT2DEL', 'MAT.DEL3COD')->whereColumn('V.MAT2COD', 'MAT.MAT1COD');
+                })
+                ->get(['MAT.DEL3COD', 'MAT.MAT1COD', 'MAT.MATCDES'])
+                ->map(fn ($m) => [
+                    'id'     => self::id([(string) $m->DEL3COD, (string) $m->MAT1COD]),
+                    'nombre' => (string) ($m->MATCDES ?: $m->MAT1COD),
+                ])
+                ->sortBy('nombre', SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
+        }
 
         if (self::verServicios($ctx)) {
             $nombre = self::permitido($ctx, 'LABSER.SERCNOI') ? 'SERCNOI' : 'SERCNOM';
@@ -249,6 +336,9 @@ class VeolabWebInformes
             [$desde, $hasta] = self::rangoEstados($ctx);
             $out['estados'] = $desde <= $hasta ? range($desde, $hasta) : [];
         }
+
+        $out['disponibles'] = array_values(array_filter(array_keys(self::FILTROS), fn ($f) => self::filtroPermitido($ctx, $f)));
+        $out['ordenes'] = self::ordenesPermitidos($ctx);
 
         return $out;
     }
@@ -348,44 +438,57 @@ class VeolabWebInformes
             ->map(fn ($d) => [(string) $d->DEP2DEL, (int) $d->DEP2COD])->all();
     }
 
-    /** Filtros del usuario, solo sobre campos que puede ver. */
+    /** Filtros del usuario, solo sobre campos que puede ver: un filtro que no puede usar no se aplica. */
     private static function filtrar(Builder $q, array $ctx, array $f): void
     {
+        $puede = fn (string $filtro) => self::filtroPermitido($ctx, $filtro);
         $texto = trim((string) ($f['q'] ?? ''));
         if ($texto !== '') {
-            $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $texto).'%';
             $columnas = array_filter(['LABOPE.OPECREF' => 'OPE.OPECREF', 'LABOPE.OPECDES' => 'OPE.OPECDES'],
                 fn ($campo) => self::permitido($ctx, $campo), ARRAY_FILTER_USE_KEY);
             if (! ctype_digit($texto) && $columnas === []) {
                 $q->whereRaw('1 = 0');   // nada en lo que buscar: sin resultados, nunca todas
             } else {
-                $q->where(function ($w) use ($texto, $like, $columnas) {
+                $q->where(function ($w) use ($texto, $columnas) {
                     if (ctype_digit($texto)) {
                         $w->orWhere('OPE.OPE1COD', (int) $texto);
                     }
                     foreach ($columnas as $columna) {
-                        $w->orWhere($columna, 'like', $like);
+                        $w->orWhere($columna, 'like', self::like($texto));
                     }
                 });
             }
         }
 
-        // Fechas: las de recepción si se ven; si no, las de registro no sirven al cliente y no se filtra
-        if (self::permitido($ctx, 'LABOPE.OPETREP')) {
-            if (! empty($f['desde'])) {
-                $q->where('OPE.OPETREP', '>=', $f['desde'].' 00:00:00');
+        // Fechas: ?recepcion_desde=…; desde/hasta a secas son las de recepción
+        $f['recepcion_desde'] ??= $f['desde'] ?? null;
+        $f['recepcion_hasta'] ??= $f['hasta'] ?? null;
+        foreach (self::FECHAS_FILTRO as $filtro => $campo) {
+            if (! $puede($filtro)) {
+                continue;
             }
-            if (! empty($f['hasta'])) {
-                $q->where('OPE.OPETREP', '<=', $f['hasta'].' 23:59:59');
+            $columna = 'OPE.'.explode('.', $campo)[1];
+            if (! empty($f["{$filtro}_desde"])) {
+                $q->where($columna, '>=', $f["{$filtro}_desde"].' 00:00:00');
+            }
+            if (! empty($f["{$filtro}_hasta"])) {
+                $q->where($columna, '<=', $f["{$filtro}_hasta"].' 23:59:59');
             }
         }
-        if (isset($f['estado']) && $f['estado'] !== '' && self::permitido($ctx, 'LABOPE.OPENEST')) {
-            $q->where('OPE.OPENEST', (int) $f['estado']);
+
+        $estados = self::listaEstados($f['estado'] ?? null);
+        if ($estados !== [] && $puede('estado')) {
+            $q->whereIn('OPE.OPENEST', $estados);
         }
-        if (! empty($f['servicio']) && self::verServicios($ctx)) {
-            $json = base64_decode(strtr((string) $f['servicio'], '-_', '+/'), true);
-            $servicio = $json === false ? null : json_decode($json, true);
-            if (is_array($servicio) && count($servicio) === 2) {
+        if (trim((string) ($f['referencia'] ?? '')) !== '' && $puede('referencia')) {
+            $q->where('OPE.OPECREF', 'like', self::like(trim((string) $f['referencia'])));
+        }
+        if (trim((string) ($f['lugar'] ?? '')) !== '' && $puede('lugar')) {
+            $q->where('OPE.OPECLUR', 'like', self::like(trim((string) $f['lugar'])));
+        }
+        if (! empty($f['servicio']) && $puede('servicio')) {
+            $servicio = self::claveDe((string) $f['servicio'], 2);
+            if ($servicio !== null) {
                 $q->whereExists(function ($w) use ($servicio) {
                     $w->from('LABOYS')->whereColumn('LABOYS.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABOYS.OPE3SER', 'OPE.OPE1SER')
                         ->whereColumn('LABOYS.OPE3COD', 'OPE.OPE1COD')
@@ -393,9 +496,95 @@ class VeolabWebInformes
                 });
             }
         }
-        if (! empty($f['punto']) && $ctx['cliente'] !== null && self::permitido($ctx, 'LABPUM.PUMCDES')) {
+        if (! empty($f['matriz']) && $puede('matriz')) {
+            $matriz = self::claveDe((string) $f['matriz'], 2);
+            if ($matriz !== null) {
+                $q->where('OPE.MAT2DEL', (string) $matriz[0])->where('OPE.MAT2COD', (string) $matriz[1]);
+            }
+        }
+        if (! empty($f['punto']) && $puede('punto')) {
             $q->where('OPE.PUM2COD', (string) $f['punto']);
         }
+        if (trim((string) ($f['tecnica'] ?? '')) !== '') {
+            $like = self::like(trim((string) $f['tecnica']));
+            $q->whereExists(function ($w) use ($like) {
+                $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
+                    ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')
+                    ->where(fn ($o) => $o->where('LABRES.RESCNOM', 'like', $like)->orWhere('LABRES.RESCNOI', 'like', $like));
+            });
+        }
+        if (! empty($f['acreditados']) && $puede('acreditados')) {
+            $q->whereExists(function ($w) {
+                $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
+                    ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')->whereNotNull('LABRES.RESDACR');
+            });
+        }
+
+        // Filtros sobre los informes de la operación (solo los vigentes que el usuario ve)
+        $informe = trim((string) ($f['informe'] ?? ''));
+        if ($informe !== '') {
+            self::conInforme($q, $ctx, fn ($w) => ctype_digit($informe) ? $w->where('INF.INF1COD', (int) $informe) : $w->whereRaw('1 = 0'));
+        }
+        if (! empty($f['nuevos']) && $puede('nuevos')) {
+            self::conInforme($q, $ctx, fn ($w) => $w->where(fn ($o) => $o->whereNull('INF.INFBVIC')->orWhere('INF.INFBVIC', '<>', 'T')));
+        }
+        if (! empty($f['con_pdf'])) {
+            self::conInforme($q, $ctx, fn ($w) => $w->whereExists(function ($d) {
+                $d->from('DOCFAT')->where('DOCFAT.DIR2DEL', '')->where('DOCFAT.DIR2COD', 10)
+                    ->whereColumn('DOCFAT.DEL3COD', 'INF.DEL3COD')->whereColumn('DOCFAT.INF2SER', 'INF.INF1SER')
+                    ->whereColumn('DOCFAT.INF2COD', 'INF.INF1COD');
+            }));
+        }
+    }
+
+    /** La operación tiene algún informe vigente (y visible, para clientes) que cumple la condición. */
+    private static function conInforme(Builder $q, array $ctx, \Closure $condicion): void
+    {
+        $q->whereExists(function ($w) use ($ctx, $condicion) {
+            $w->from('LABIYO as IYO')
+                ->join('LABINF as INF', function ($j) {
+                    $j->on('INF.DEL3COD', '=', 'IYO.INF3DEL')->on('INF.INF1SER', '=', 'IYO.INF3SER')->on('INF.INF1COD', '=', 'IYO.INF3COD');
+                })
+                ->whereColumn('IYO.OPE3DEL', 'OPE.DEL3COD')->whereColumn('IYO.OPE3SER', 'OPE.OPE1SER')->whereColumn('IYO.OPE3COD', 'OPE.OPE1COD');
+            self::informeVigente($w, $ctx);
+            $condicion($w);
+        });
+    }
+
+    /** Orden del listado: por una columna que el usuario ve y, a igualdad, por código; por defecto, los más recientes. */
+    private static function ordenar(Builder $q, array $ctx, string $orden, string $sentido): void
+    {
+        $sentido = $sentido === 'asc' ? 'asc' : 'desc';
+        if ($orden !== 'codigo') {
+            if (in_array($orden, self::ordenesPermitidos($ctx), true)) {
+                $q->orderBy(self::ORDEN[$orden], $sentido);
+            }
+            $sentido = 'desc';   // a igualdad, o con una columna que no puede usar, los más recientes
+        }
+        $q->orderBy('OPE.DEL3COD', $sentido)->orderBy('OPE.OPE1SER', $sentido)->orderBy('OPE.OPE1COD', $sentido);
+    }
+
+    /** Estados pedidos («4,6» o [4, 6]), de 0 a 7. */
+    private static function listaEstados($valor): array
+    {
+        $lista = is_array($valor) ? $valor : explode(',', (string) $valor);
+
+        return array_values(array_unique(array_map('intval', array_filter($lista,
+            fn ($e) => is_numeric($e) && (int) $e >= 0 && (int) $e <= 7))));
+    }
+
+    /** Clave de un identificador opaco con el número de partes esperado, o null. */
+    private static function claveDe(string $id, int $partes): ?array
+    {
+        $json = base64_decode(strtr($id, '-_', '+/'), true);
+        $clave = $json === false ? null : json_decode($json, true);
+
+        return is_array($clave) && count($clave) === $partes ? array_values($clave) : null;
+    }
+
+    private static function like(string $texto): string
+    {
+        return '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $texto).'%';
     }
 
     /** Columnas (y joins) de los campos permitidos. */
