@@ -93,7 +93,13 @@ class VeolabConnections
         $db = DB::connection('dynamic');
         $ahora = self::ahora();
 
-        if ($db->table('ACCCNX')->where('CNX1COD', $id)->update(['CNXTACT' => $ahora]) > 0) {
+        // Se mira si existe, no cuántas filas cambia el UPDATE: MySQL solo cuenta las que cambian,
+        // y dos peticiones en el mismo segundo anotan la misma hora. La segunda «no cambiaba nada»,
+        // parecía liberada por un administrador y cerraba la sesión.
+        $conexion = $db->table('ACCCNX')->where('CNX1COD', $id);
+        if ($conexion->exists()) {
+            $conexion->update(['CNXTACT' => $ahora]);
+
             return $id;
         }
         if ($ultimoLatido >= self::limite($ahora)) {

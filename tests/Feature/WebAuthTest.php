@@ -250,6 +250,18 @@ class WebAuthTest extends TestCase
         $this->assertSame('2026-12-02 10:01:05', $this->conexionesWeb('tecnico1')->sole()->CNXTACT);
     }
 
+    public function test_dos_latidos_en_el_mismo_segundo_no_cierran_la_sesion(): void
+    {
+        Carbon::setTestNow('2026-12-02 10:00:00');
+        $this->entrarTecnico()->assertOk();
+
+        // Otra petición simultánea ya anotó esta misma hora: el UPDATE no cambia nada en MySQL
+        Carbon::setTestNow('2026-12-02 10:01:05');
+        DB::connection('dynamic')->table('ACCCNX')->update(['CNXTACT' => '2026-12-02 10:01:05']);
+        $this->web()->getJson('/api/web/me')->assertOk();
+        $this->assertCount(1, $this->conexionesWeb('tecnico1'));
+    }
+
     public function test_una_conexion_liberada_por_un_administrador_cierra_la_sesion(): void
     {
         Carbon::setTestNow('2026-12-02 10:00:00');
