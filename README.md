@@ -142,7 +142,9 @@ Informes de Veolab 3:
   hay `resultados` ni filtro `parametro`, que solo busca en los nombres que se ven.
 - **Qué informes:** los vigentes (ni históricos ni sustituidos) y, para clientes, los visibles
   (`INFBVIS`). Los resultados no exigen informe validado ni enviado: lo decide el perfil. Cuando un cliente
-  abre la ficha o el PDF, el informe queda como visto (`INFBVIC`), igual que en Veolab.
+  abre la ficha o el PDF, el informe queda como visto (`INFBVIC`), igual que en Veolab. «Nuevo» es un
+  informe sin ver de los últimos 60 días (por fecha de envío o, sin ella, de creación): sin ese límite,
+  al empezar con la web todo el histórico saldría como nuevo.
 
 | Método | Ruta | Uso |
 |---|---|---|
@@ -151,7 +153,7 @@ Informes de Veolab 3:
 | `GET`, `PUT`, `DELETE` | `/api/web/informes/vista` | Vista del usuario: `{columnas, filtros, panel_abierto, orden {campo, sentido}}`, cada parte `null` si no la ha personalizado. `PUT` la guarda (descarta lo que el perfil no deja ver) y `DELETE` vuelve a la de por defecto. Se guarda en `ACCUYV`, como las vistas de Veolab, con las ventanas `WEB_Informes` (columnas; panel abierto en `UYVCBUS`) y `WEB_Informes_FILTROS` (filtros; orden en `UYVCBUS`). |
 | `GET` | `/api/web/informes/operaciones/{id}` | Ficha con más campos y `resultados` por técnica: campos permitidos y `valores [{titulo, valor, marca {nombre, color, fondo, estilo}}]` de las columnas que salen en el informe. |
 | `GET` | `/api/web/informes/{id}/pdf` | PDF vigente del informe (carpeta 10 de la gestión documental), para verlo en el navegador; con `?descargar=1`, como descarga. Sin PDF: `404`. |
-| `GET` | `/api/web/inicio` | Resumen para el inicio, un bloque por módulo (`null` sin acceso). `informes`: `nuevos` (solo clientes), `en_curso` (sin validar), `recibidos_mes`, `enviados_mes`, `por_mes [{mes, total}]` (12 meses), `por_estado [{estado, total}]` y `ultimos` (5 operaciones con PDF, como en el listado); cada cifra es `null` si el perfil no ve su campo. Se guarda 10 minutos por laboratorio y contexto del usuario, y se borra cuando un cliente abre un informe. |
+| `GET` | `/api/web/inicio` | Resumen para el inicio, un bloque por módulo (`null` sin acceso). `informes`: `nuevos` (solo clientes), `en_curso` (sin validar), `recibidos_mes`, `enviados_mes`, `por_mes [{mes, total}]` (12 meses), `por_estado [{estado, total}]` (de Registrada a Validada), `terminadas [{estado, total}]` (enviadas y archivadas, el histórico) y `ultimos` (5 operaciones con PDF, como en el listado); cada cifra es `null` si el perfil no ve su campo. Se guarda 10 minutos por laboratorio y contexto del usuario, y se borra cuando un cliente abre un informe. |
 
 ## Convenciones
 

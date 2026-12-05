@@ -28,6 +28,8 @@ class WebInformesTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Los informes de prueba son de noviembre de 2026: «nuevo» depende de la fecha de hoy
+        $this->travelTo(new \DateTimeImmutable('2026-11-20 12:00:00', new \DateTimeZone('Europe/Madrid')));
         $this->prepararLaboratorioWeb();
         $this->crearTablasInformes();
         $this->entrar()->assertOk();
@@ -268,7 +270,6 @@ class WebInformesTest extends TestCase
 
     public function test_el_inicio_resume_lo_que_ve_el_usuario(): void
     {
-        $this->travelTo(new \DateTimeImmutable('2026-11-20 12:00:00', new \DateTimeZone('Europe/Madrid')));
         $inicio = fn () => $this->web()->getJson('/api/web/inicio')->assertOk()->json('informes');
 
         // Sin el estado en el perfil: ni en curso ni por estado; recibidas por mes, de diciembre a noviembre
@@ -290,8 +291,9 @@ class WebInformesTest extends TestCase
         // Con el estado: su reparto, dentro del rango del perfil, y las que siguen en curso
         DB::connection('dynamic')->table('ACCPER')->update(['PERCCAO' => 'LABOPE.OPENEST;LABOPE.OPECDES']);
         $r = $inicio();
-        $this->assertSame([['estado' => 4, 'total' => 1], ['estado' => 5, 'total' => 0], ['estado' => 6, 'total' => 1],
-            ['estado' => 7, 'total' => 0]], $r['por_estado']);
+        // Enviadas y archivadas, aparte: el histórico aplastaría la gráfica del trabajo por estado
+        $this->assertSame([['estado' => 4, 'total' => 1], ['estado' => 5, 'total' => 0]], $r['por_estado']);
+        $this->assertSame([['estado' => 6, 'total' => 1], ['estado' => 7, 'total' => 0]], $r['terminadas']);
         $this->assertSame(1, $r['en_curso']);
         $this->assertNull($r['recibidos_mes']);
         $this->assertNull($r['por_mes']);
@@ -300,6 +302,17 @@ class WebInformesTest extends TestCase
         // Sin Informes en el perfil, el inicio no lo trae
         DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_INF')->update(['PYFNACC' => 0]);
         $this->assertNull($inicio());
+    }
+
+    public function test_un_informe_sin_abrir_de_hace_mas_de_60_dias_ya_no_es_nuevo(): void
+    {
+        $this->assertTrue($this->informes()->json('data.1.informes.0.nuevo'));
+
+        $this->travelTo(new \DateTimeImmutable('2027-01-10 12:00:00', new \DateTimeZone('Europe/Madrid')));   // 61 días tras el envío
+        $this->assertFalse($this->informes()->json('data.1.informes.0.nuevo'));
+        $this->assertFalse($this->informes()->json('data.1.nuevo'));
+        $this->assertSame([], $this->informes(['nuevos' => 1])->json('data'));
+        $this->assertSame(0, $this->web()->getJson('/api/web/inicio')->json('informes.nuevos'));
     }
 
     public function test_ordena_solo_por_columnas_visibles(): void

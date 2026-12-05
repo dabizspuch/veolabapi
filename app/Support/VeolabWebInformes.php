@@ -36,6 +36,15 @@ class VeolabWebInformes
     /** Estado «Enviada» (OPENEST): desde aquí ve el especial 6 de LAB_INF. */
     public const ENVIADA = 6;
 
+    /** Estado «Archivada». */
+    public const ARCHIVADA = 7;
+
+    /**
+     * Días en que un informe sin abrir cuenta como nuevo. Sin límite, al empezar con la web
+     * todo el histórico (años de informes que nadie abrió por aquí) saldría como nuevo.
+     */
+    public const DIAS_NUEVO = 60;
+
     /** Campos de operación del listado: clave de la respuesta => campo de Veolab (PERCCAO). */
     public const CAMPOS_LISTA = [
         'referencia'      => 'LABOPE.OPECREF',
@@ -293,11 +302,17 @@ class VeolabWebInformes
         $envio = self::permitido($ctx, 'LABOPE.OPEDENV');
 
         $porEstado = null;
+        $terminadas = null;
         if (self::permitido($ctx, 'LABOPE.OPENEST')) {
             [$desde, $hasta] = self::rangoEstados($ctx);
             $cuentas = self::operaciones($ctx)->groupBy('OPE.OPENEST')->select('OPE.OPENEST')->selectRaw('COUNT(*) as total')
                 ->get()->mapWithKeys(fn ($f) => [(int) $f->OPENEST => (int) $f->total]);
-            $porEstado = array_map(fn ($e) => ['estado' => $e, 'total' => $cuentas[$e] ?? 0], range($desde, $hasta));
+            // La gráfica es del trabajo que aún no ha salido; enviadas y archivadas son el histórico
+            // (cientos de miles en un laboratorio grande) y van aparte, solo con su total
+            $estados = fn (int $de, int $a) => $de > $a ? []
+                : array_map(fn ($e) => ['estado' => $e, 'total' => $cuentas[$e] ?? 0], range($de, $a));
+            $porEstado = $estados($desde, min($hasta, self::ENVIADA - 1));
+            $terminadas = $estados(max($desde, self::ENVIADA), $hasta);
         }
 
         $fila = null;
@@ -332,6 +347,7 @@ class VeolabWebInformes
             'enviados_mes'  => $envio ? (int) ($fila->enviados ?? 0) : null,
             'por_mes'       => $porMes,
             'por_estado'    => $porEstado,
+            'terminadas'    => $terminadas,
             'calculado'     => $ahora->format('Y-m-d\TH:i:s'),
         ];
     }
@@ -691,7 +707,10 @@ class VeolabWebInformes
             }
         }
         if (! empty($f['nuevos']) && $puede('nuevos')) {
-            self::conInforme($q, $ctx, fn ($w) => $w->where(fn ($o) => $o->whereNull('INF.INFBVIC')->orWhere('INF.INFBVIC', '<>', 'T')));
+            $limite = self::limiteNuevo();
+            self::conInforme($q, $ctx, fn ($w) => $w->where(fn ($o) => $o->whereNull('INF.INFBVIC')->orWhere('INF.INFBVIC', '<>', 'T'))
+                ->where(fn ($o) => $o->where('INF.INFDENV', '>=', $limite)
+                    ->orWhere(fn ($c) => $c->whereNull('INF.INFDENV')->where('INF.INFDCRE', '>=', $limite))));
         }
         if (! empty($f['con_pdf'])) {
             self::conInforme($q, $ctx, fn ($w) => $w->whereExists(function ($d) {
@@ -905,6 +924,7 @@ class VeolabWebInformes
             return [];
         }
         $conVisto = self::conVisto();
+        $limite = self::limiteNuevo();
         $q = DB::connection('dynamic')->table('LABIYO as IYO')
             ->join('LABINF as INF', function ($j) {
                 $j->on('INF.DEL3COD', '=', 'IYO.INF3DEL')->on('INF.INF1SER', '=', 'IYO.INF3SER')->on('INF.INF1COD', '=', 'IYO.INF3COD');
@@ -926,7 +946,8 @@ class VeolabWebInformes
                 'fecha'       => $i->INFDCRE === null ? null : self::fecha((string) $i->INFDCRE),
                 'fecha_envio' => $i->INFDENV === null ? null : self::fecha((string) $i->INFDENV),
                 ...(self::permitido($ctx, 'LABINF.INFCVAL') ? ['validado' => $i->INFCVAL === 'V'] : []),
-                'nuevo'       => $conVisto && ($i->INFBVIC ?? null) !== 'T',
+                'nuevo'       => $conVisto && ($i->INFBVIC ?? null) !== 'T'
+                    && (string) ($i->INFDENV ?? $i->INFDCRE ?? '') >= $limite,
                 'pdf'         => isset($pdfs[self::clave($informe)]),
             ];
         }
@@ -1027,6 +1048,12 @@ class VeolabWebInformes
         if ($vistos > 0) {
             Cache::forget(self::claveResumen($ctx));   // los nuevos del inicio han cambiado
         }
+    }
+
+    /** Desde cuándo un informe sin abrir es nuevo (fecha de envío o, si no se envió, de creación) */
+    private static function limiteNuevo(): string
+    {
+        return now('Europe/Madrid')->subDays(self::DIAS_NUEVO)->startOfDay()->format('Y-m-d H:i:s');
     }
 
     /** ¿Existe LABINF.INFBVIC? (bases anteriores a 2.4 no la tienen) */
