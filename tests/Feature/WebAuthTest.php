@@ -8,6 +8,7 @@ use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\VeolabConnections;
 use App\Support\VeolabTenant;
+use App\Support\VeolabWebUser;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -39,6 +40,7 @@ class WebAuthTest extends TestCase
         ]);
         VeolabTenant::$conector = fn (string $bd) => null;
         VeolabConnections::reiniciar();
+        VeolabWebUser::reiniciar();
         VeolabConnections::$licencias = fn (string $bd) => 2;
         $this->crearBaseLaboratorio();
 
@@ -76,7 +78,7 @@ class WebAuthTest extends TestCase
             $t->string('DELCNOM')->nullable();
         });
         $esquema->create('ACCUSU', function (Blueprint $t) {
-            foreach (['DEL3COD', 'USU1COD', 'USUCNOM', 'USUBBAJ', 'PER2DEL', 'EMP2DEL', 'CLI2DEL', 'CLI2COD'] as $c) {
+            foreach (['DEL3COD', 'USU1COD', 'USUCNOM', 'USUCEMA', 'USUBBAJ', 'PER2DEL', 'EMP2DEL', 'CLI2DEL', 'CLI2COD'] as $c) {
                 $t->string($c)->nullable();
             }
             foreach (['USUNTIP', 'USUNIDI', 'PER2COD', 'EMP2COD'] as $c) {
@@ -148,6 +150,7 @@ class WebAuthTest extends TestCase
             'delegacion'  => ['codigo' => '', 'nombre' => 'Central'],
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
+            'tiene_contrasena' => true,
         ]);
         $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('email', 'cliente@ejemplo.com');
         $this->assertNotNull(WebUsuario::first()->ultimo_acceso);
@@ -374,5 +377,104 @@ class WebAuthTest extends TestCase
         VeolabConnections::reiniciar();
         $this->entrarTecnico()->assertOk();
         $this->web()->postJson('/api/web/logout')->assertNoContent();
+    }
+
+    // --- Alta automática por el email del usuario de Veolab (ACCUSU.USUCEMA, Veolab 3) ---
+
+    private function emailVeolab(string $usuario, ?string $email, string $baja = 'F'): void
+    {
+        DB::connection('dynamic')->table('ACCUSU')->where('USU1COD', $usuario)->update(['USUCEMA' => $email, 'USUBBAJ' => $baja]);
+    }
+
+    private function pedirEnlace(string $email)
+    {
+        return $this->web()->postJson('/api/web/enlace', ['email' => $email]);
+    }
+
+    public function test_el_email_de_veolab_crea_la_cuenta_sin_contrasena_y_envia_el_enlace(): void
+    {
+        Mail::fake();
+        $this->emailVeolab('otro1', ' Nuevo@Ejemplo.com ');
+        $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
+
+        $cuenta = WebUsuario::where('email', 'nuevo@ejemplo.com')->sole();
+        $this->assertSame(['', 'otro1', null], [$cuenta->usuario_delegacion, $cuenta->usuario_codigo, $cuenta->password]);
+        Mail::assertSent(WebEnlaceMail::class, fn ($mail) => $mail->hasTo('nuevo@ejemplo.com'));
+
+        $token = WebEnlace::where('web_usuario_id', $cuenta->id)->count();
+        $this->assertSame(1, $token);
+    }
+
+    public function test_entra_con_el_enlace_y_sabe_que_no_tiene_contrasena(): void
+    {
+        $this->emailVeolab('otro1', 'nuevo@ejemplo.com');
+        Mail::fake();
+        $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
+        $token = null;
+        Mail::assertSent(WebEnlaceMail::class, function ($mail) use (&$token) {
+            preg_match('/token=([A-Za-z0-9]+)/', $mail->render(), $m);
+            $token = $m[1] ?? null;
+
+            return true;
+        });
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $token])
+            ->assertOk()->assertJsonPath('tiene_contrasena', false)->assertJsonPath('nombre', 'Otro1');
+    }
+
+    public function test_un_email_repetido_en_veolab_no_crea_cuenta(): void
+    {
+        Mail::fake();
+        $this->emailVeolab('otro1', 'compartido@ejemplo.com');
+        $this->emailVeolab('otro2', 'compartido@ejemplo.com');
+        $this->pedirEnlace('compartido@ejemplo.com')->assertStatus(202);
+        $this->assertSame(0, WebUsuario::where('email', 'compartido@ejemplo.com')->count());
+        Mail::assertNothingSent();
+    }
+
+    public function test_sin_alta_si_el_usuario_esta_de_baja_o_el_laboratorio_sin_servicio(): void
+    {
+        Mail::fake();
+        $this->emailVeolab('otro1', 'nuevo@ejemplo.com', 'T');
+        $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
+
+        $this->emailVeolab('otro1', 'nuevo@ejemplo.com');
+        $this->laboratorio->forceFill(['web_activa' => false])->save();
+        $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
+
+        $this->assertSame(0, WebUsuario::where('email', 'nuevo@ejemplo.com')->count());
+        Mail::assertNothingSent();
+    }
+
+    public function test_si_cambia_el_email_en_veolab_la_cuenta_pasa_al_nuevo(): void
+    {
+        Mail::fake();
+        $this->emailVeolab('tecnico1', 'tecnico.nuevo@ejemplo.com');
+
+        // El email antiguo ya no entra
+        $this->entrarTecnico()->assertUnauthorized();
+
+        // El nuevo pide enlace: es la misma cuenta, con el email cambiado
+        $this->pedirEnlace('tecnico.nuevo@ejemplo.com')->assertStatus(202);
+        $cuenta = WebUsuario::where('usuario_codigo', 'tecnico1')->sole();
+        $this->assertSame('tecnico.nuevo@ejemplo.com', $cuenta->email);
+        $this->assertNotNull($cuenta->password);
+        Mail::assertSent(WebEnlaceMail::class, fn ($mail) => $mail->hasTo('tecnico.nuevo@ejemplo.com'));
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico.nuevo@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+    }
+
+    public function test_sin_email_en_veolab_las_cuentas_creadas_a_mano_siguen_valiendo(): void
+    {
+        $this->emailVeolab('tecnico1', null);
+        $this->entrarTecnico()->assertOk();
+    }
+
+    public function test_en_bases_sin_email_de_usuario_no_hay_alta_automatica(): void
+    {
+        Mail::fake();
+        Schema::connection('dynamic')->table('ACCUSU', fn (Blueprint $t) => $t->dropColumn('USUCEMA'));
+        VeolabWebUser::reiniciar();
+        $this->pedirEnlace('nuevo@ejemplo.com')->assertStatus(202);
+        Mail::assertNothingSent();
+        $this->entrar()->assertOk();
     }
 }

@@ -82,8 +82,10 @@ class WebAuthController extends Controller
             return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
         }
 
-        $cuenta = WebUsuario::where('email', mb_strtolower(trim($request->input('email'))))->first();
+        $email = mb_strtolower(trim($request->input('email')));
         try {
+            // Sin cuenta todavía: se crea sola si el email es el de un único usuario de Veolab
+            $cuenta = WebUsuario::where('email', $email)->first() ?? VeolabWebUser::localizarPorEmail($email);
             if ($cuenta && VeolabWebUser::comprobar($cuenta)) {
                 $token = WebEnlace::crear($cuenta, $request->boolean('remember'), (int) config('veolab.web.enlace_minutos'));
                 Mail::to($cuenta->email)->send(new WebEnlaceMail($token));

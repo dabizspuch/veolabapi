@@ -109,7 +109,13 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   o campo); sin licencias libres, el login responde `403` con `"codigo": "sin_licencias"`. El latido se
   anota como mucho una vez por minuto y la conexión deja de contar a los 10 minutos sin él. Si un
   administrador la libera en Gestión de licencias, la sesión se cierra (`401`).
-- Altas: `php artisan veolab:web-laboratorio <bd>` y
+- **Alta automática (bases 3.0):** si se pide un enlace con un email que no tiene cuenta, la API lo
+  busca en `ACCUSU.USUCEMA` de los laboratorios con Veolab Web activo. Si es de un único usuario sin
+  baja, crea su cuenta (sin contraseña) y le envía el enlace; si ese usuario tenía cuenta con otro
+  email, se lo cambia. Manda el email de Veolab: una cuenta cuyo usuario tiene ahora otro email deja
+  de entrar. Un email repetido en varios usuarios no crea nada. `/api/web/me` indica
+  `tiene_contrasena`.
+- Altas a mano: `php artisan veolab:web-laboratorio <bd>` y
   `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
   primer acceso de 24 h para que la persona entre y ponga su contraseña).
 
