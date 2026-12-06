@@ -57,6 +57,19 @@ class WebInformeController extends Controller
             : response()->json(['data' => $ficha]);
     }
 
+    /**
+     * GET /api/web/informes/operaciones/{id}/evolucion/{tecnica}: resultados de ese parámetro en el
+     * punto de muestreo de la operación, a lo largo del tiempo.
+     */
+    public function evolucion(Request $request, string $id, string $tecnica)
+    {
+        $evolucion = VeolabWebInformes::evolucion($this->contexto($request), $id, $tecnica);
+
+        return $evolucion === null
+            ? response()->json(['message' => 'No encontrado'], 404)
+            : response()->json($evolucion);
+    }
+
     /** GET /api/web/informes/{id}/pdf[?descargar=1]: PDF del informe (en el navegador o descargado). */
     public function pdf(Request $request, string $id)
     {

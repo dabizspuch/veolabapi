@@ -59,6 +59,7 @@ Route::prefix('web')->group(function () {
         Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
         Route::get('/informes/operaciones/{id}', [WebInformeController::class, 'show']);
+        Route::get('/informes/operaciones/{id}/evolucion/{tecnica}', [WebInformeController::class, 'evolucion']);
         Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf']);
         });
     });

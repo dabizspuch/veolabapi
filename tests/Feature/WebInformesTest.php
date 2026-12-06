@@ -278,20 +278,66 @@ class WebInformesTest extends TestCase
         $this->assertArrayNotHasKey('observaciones', $ficha);
         $this->assertSame([
             [
-                'nombre'   => 'E. coli', 'unidades' => 'UFC/100 ml',
+                'nombre'   => 'E. coli', 'tecnica' => VeolabWebInformes::id(['', 'T1']), 'unidades' => 'UFC/100 ml',
                 'valores'  => [[
                     'titulo' => 'Resultado', 'valor' => '12',
                     'marca'  => ['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita_cursiva', 'tamano' => 10],
                 ]],
             ],
             [
-                'nombre'  => 'pH', 'unidades' => 'ud. pH',
+                'nombre'  => 'pH', 'tecnica' => VeolabWebInformes::id(['', 'T2']), 'unidades' => 'ud. pH',
                 'valores' => [['titulo' => 'Resultado', 'valor' => '7,4', 'marca' => null]],
             ],
         ], $ficha['resultados']);
+        // Su perfil no ve el punto de muestreo: no hay evolución
+        $this->assertFalse($ficha['evolucion']);
 
         $this->assertSame('T', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
         $this->assertFalse($this->informes()->json('data.1.nuevo'));
+    }
+
+    public function test_evolucion_de_un_parametro_en_el_punto_de_muestreo(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCPER')->where('PER1COD', 5)->update([
+            'PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABOPE.OPETREC;LABOPE.OPETREP;LABPUM.PUMCDES;',
+            'PERCCAR' => 'RESCNOM;RESCUNI;RESCLIM',
+        ]);
+        $db->table('LABPUM')->insert([
+            ['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 'P1', 'PUMCDES' => 'Grifo cocina'],
+            ['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 'P2', 'PUMCDES' => 'Depósito'],
+        ]);
+        // 1 y 2 en P1 (la 1 recogida antes; la 2 sin fecha de recogida, por la de recepción),
+        // 3 anulada y 5 de otro cliente en P1, 6 en P2
+        $db->table('LABOPE')->whereIn('OPE1COD', [1, 2, 3, 5])->update(['PUM2COD' => 'P1']);
+        $db->table('LABOPE')->where('OPE1COD', 1)->update(['OPETREC' => '2026-10-15 09:30:00']);
+        $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 6, 'OPENEST' => 6, 'CLI2DEL' => '',
+            'CLI2COD' => 'C00001', 'PUM2COD' => 'P2', 'OPETREP' => '2026-11-06 10:00:00']);
+        foreach ([2 => '7,1', 3 => '5', 5 => '6', 6 => '8'] as $ope => $valor) {
+            $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
+                'RESNORD' => 1, 'RESCNOM' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5']);
+            $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
+                'COR1COD' => 1, 'CORCTIT' => 'Resultado', 'CORCVAL' => $valor, 'CORBINF' => 'T', 'CORBACT' => 'T']);
+        }
+
+        $id = VeolabWebInformes::id(['', 'A', 1]);
+        $this->assertTrue($this->web()->getJson("/api/web/informes/operaciones/$id")->json('data.evolucion'));
+
+        $r = $this->web()->getJson("/api/web/informes/operaciones/$id/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertOk()->json();
+        $this->assertSame('pH', $r['data']['parametro']);
+        $this->assertSame('Grifo cocina', $r['data']['punto']);
+        $this->assertSame(['A-1', 'A-2'], array_column($r['data']['resultados'], 'codigo'));
+        $this->assertSame(['7,4', '7,1'], array_column($r['data']['resultados'], 'valor'));
+        $this->assertSame(['2026-10-15T09:30:00', '2026-11-02T10:00:00'], array_column($r['data']['resultados'], 'fecha'));
+        $this->assertSame(['6,5 - 9,5', '6,5 - 9,5'], array_column($r['data']['resultados'], 'limite'));
+        $this->assertFalse($r['meta']['truncado']);
+
+        // Sin ver el punto de muestreo, no hay evolución
+        $db->table('ACCPER')->where('PER1COD', 5)->update(['PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPETREP;']);
+        $this->web()->getJson("/api/web/informes/operaciones/$id/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertNotFound();
+        // Ni de una operación que no puede ver
+        $otra = VeolabWebInformes::id(['', 'A', 5]);
+        $this->web()->getJson("/api/web/informes/operaciones/$otra/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertNotFound();
     }
 
     public function test_no_ve_la_ficha_de_otro_cliente_ni_de_fuera_del_rango(): void

@@ -265,12 +265,119 @@ class VeolabWebInformes
                 }
                 $operacion = self::operacion($ctx, $fila, $campos, [], []);
                 unset($operacion['informes'], $operacion['nuevo'], $operacion['servicios']);
-                $operacion['resultados'] = $resultados[self::clave($clave)] ?? [];
+                $operacion['resultados'] = array_map(function ($r) {
+                    unset($r['tecnica']);
+
+                    return $r;
+                }, $resultados[self::clave($clave)] ?? []);
                 $datos[] = $operacion;
             }
         }
 
         return ['data' => $datos, 'meta' => ['truncado' => $truncado, 'maximo' => self::MAXIMO_EXPORTAR]];
+    }
+
+    /** Máximo de resultados en la evolución de un parámetro (los más recientes). */
+    public const MAXIMO_EVOLUCION = 300;
+
+    /**
+     * Evolución de un parámetro (técnica) en el punto de muestreo de una operación: los
+     * resultados de ese parámetro en las operaciones del mismo cliente y punto que el usuario
+     * puede ver, por fecha de recogida (o de recepción, si no la tiene o el perfil no la deja
+     * ver), del más antiguo al más reciente. null si no puede verla.
+     */
+    public static function evolucion(array $ctx, string $id, string $tecnicaId): ?array
+    {
+        $clave = self::claveDeId($id);
+        $tecnica = self::tecnicaDeId($tecnicaId);
+        $fecha = self::fechaEvolucion($ctx);
+        if ($clave === null || $tecnica === null || $fecha === null || ! self::verEvolucion($ctx)) {
+            return null;
+        }
+        [$del, $ser, $cod] = $clave;
+        $origen = self::operaciones($ctx)->where('OPE.DEL3COD', $del)->where('OPE.OPE1SER', $ser)->where('OPE.OPE1COD', $cod)
+            ->first(['OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.PUM2COD']);
+        if (! $origen || trim((string) ($origen->PUM2COD ?? '')) === '') {
+            return null;
+        }
+
+        $filas = self::operaciones($ctx)
+            ->where('OPE.CLI2DEL', $origen->CLI2DEL)->where('OPE.CLI2COD', $origen->CLI2COD)->where('OPE.PUM2COD', $origen->PUM2COD)
+            ->whereExists(fn ($w) => $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')
+                ->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')
+                ->where('LABRES.TEC3DEL', $tecnica[0])->where('LABRES.TEC3COD', $tecnica[1]))
+            ->whereRaw("$fecha IS NOT NULL")
+            ->orderByRaw("$fecha DESC")->orderByDesc('OPE.OPE1COD')
+            ->limit(self::MAXIMO_EVOLUCION + 1)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPECINF', DB::raw("$fecha as FECHA_EVOLUCION")]);
+        $truncado = $filas->count() > self::MAXIMO_EVOLUCION;
+        $filas = $filas->take(self::MAXIMO_EVOLUCION)->reverse()->values();
+
+        $claves = $filas->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+        $resultados = self::resultadosDe($ctx, $claves, $tecnica);
+        $parametro = null;
+        $puntos = [];
+        foreach ($filas as $i => $f) {
+            $r = $resultados[self::clave($claves[$i])][0] ?? null;
+            if ($r === null) {
+                continue;
+            }
+            $parametro ??= $r['nombre'];
+            // La primera columna del informe («Resultado»), como el valor del parámetro
+            $valor = $r['valores'][0] ?? null;
+            $puntos[] = [
+                'id'       => self::id($claves[$i]),
+                'codigo'   => VeolabCodes::format('LABOPE', (string) $f->OPE1COD, $claves[$i][0], $claves[$i][1], (string) ($f->OPECINF ?? '')),
+                'fecha'    => self::fecha((string) $f->FECHA_EVOLUCION),
+                'valor'    => $valor['valor'] ?? null,
+                'marca'    => $valor['marca'] ?? null,
+                'unidades' => $r['unidades'] ?? null,
+                'limite'   => $r['limite'] ?? null,
+            ];
+        }
+
+        $punto = DB::connection('dynamic')->table('LABPUM')->where('DEL3COD', $origen->CLI2DEL)->where('CLI3COD', $origen->CLI2COD)
+            ->where('PUM1COD', $origen->PUM2COD)->value('PUMCDES');
+
+        return [
+            'data' => ['parametro' => $parametro, 'punto' => $punto === null ? null : (string) $punto, 'resultados' => $puntos],
+            'meta' => ['truncado' => $truncado, 'maximo' => self::MAXIMO_EVOLUCION],
+        ];
+    }
+
+    /** ¿Puede ver la evolución? Hace falta ver el punto, el nombre de los parámetros y una fecha. */
+    private static function verEvolucion(array $ctx): bool
+    {
+        return self::permitido($ctx, 'LABPUM.PUMCDES') && self::verParametros($ctx) && self::fechaEvolucion($ctx) !== null;
+    }
+
+    /** Fecha de cada resultado en la evolución: la de recogida o, si no la tiene, la de recepción. */
+    private static function fechaEvolucion(array $ctx): ?string
+    {
+        $recogida = self::permitido($ctx, 'LABOPE.OPETREC');
+        $recepcion = self::permitido($ctx, 'LABOPE.OPETREP');
+
+        return match (true) {
+            $recogida && $recepcion => 'COALESCE(OPE.OPETREC, OPE.OPETREP)',
+            $recogida               => 'OPE.OPETREC',
+            $recepcion              => 'OPE.OPETREP',
+            default                 => null,
+        };
+    }
+
+    /** Identificador opaco de una técnica (delegación, código). */
+    private static function idTecnica(string $del, string $cod): string
+    {
+        return rtrim(strtr(base64_encode(json_encode([$del, $cod])), '+/', '-_'), '=');
+    }
+
+    /** Clave [delegación, código] de una técnica, o null si el identificador no es válido. */
+    private static function tecnicaDeId(string $id): ?array
+    {
+        $json = base64_decode(strtr($id, '-_', '+/'), true);
+        $clave = $json === false ? null : json_decode($json, true);
+
+        return is_array($clave) && count($clave) === 2 && is_string($clave[0]) && is_string($clave[1]) ? $clave : null;
     }
 
     /** Ficha de una operación (null si no existe o el usuario no puede verla). */
@@ -284,7 +391,7 @@ class VeolabWebInformes
 
         $q = self::operaciones($ctx)->where('OPE.DEL3COD', $del)->where('OPE.OPE1SER', $ser)->where('OPE.OPE1COD', $cod);
         $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
-        $fila = $q->first(self::columnas($ctx, $campos, $q));
+        $fila = $q->first([...self::columnas($ctx, $campos, $q), 'OPE.PUM2COD']);
         if (! $fila) {
             return null;
         }
@@ -293,6 +400,8 @@ class VeolabWebInformes
         $informes = self::informes($ctx, [$clave]);
         $datos = self::operacion($ctx, $fila, $campos, $servicios, $informes);
         $datos['resultados'] = self::resultados($ctx, $del, $ser, $cod);
+        // ¿Se puede ver la evolución de sus parámetros en su punto de muestreo?
+        $datos['evolucion'] = trim((string) ($fila->PUM2COD ?? '')) !== '' && self::verEvolucion($ctx);
 
         if ($ctx['cliente'] !== null) {
             self::marcarVistos($ctx, array_map(fn ($i) => self::claveDeId($i['id']), $datos['informes']));
@@ -1133,8 +1242,11 @@ class VeolabWebInformes
         return self::resultadosDe($ctx, [[$del, $ser, $cod]])[self::clave([$del, $ser, $cod])] ?? [];
     }
 
-    /** Resultados de varias operaciones a la vez (como resultados()), por clave de operación. */
-    private static function resultadosDe(array $ctx, array $claves): array
+    /**
+     * Resultados de varias operaciones a la vez (como resultados()), por clave de operación; con
+     * $tecnica [delegación, código], solo los de esa técnica.
+     */
+    private static function resultadosDe(array $ctx, array $claves, ?array $tecnica = null): array
     {
         // Sin ninguno de los dos nombres del parámetro en el perfil, los resultados no se pueden leer
         if ($claves === [] || ! self::verParametros($ctx)) {
@@ -1143,6 +1255,7 @@ class VeolabWebInformes
         $db = DB::connection('dynamic');
         $tecnicas = $db->table('LABRES')
             ->where(fn ($w) => self::whereClaves($w, $claves, 'OPE3DEL', 'OPE3SER', 'OPE3COD'))
+            ->when($tecnica !== null, fn ($w) => $w->where('TEC3DEL', $tecnica[0])->where('TEC3COD', $tecnica[1]))
             ->orderBy('RESNORD')->get()
             ->groupBy(fn ($t) => self::clave([(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD]));
 
@@ -1151,6 +1264,7 @@ class VeolabWebInformes
                 $j->on('MAR.DEL3COD', '=', 'COR.MAR2DEL')->on('MAR.MAR1COD', '=', 'COR.MAR2COD');
             })
             ->where(fn ($w) => self::whereClaves($w, $claves, 'COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD'))
+            ->when($tecnica !== null, fn ($w) => $w->where('COR.TEC3DEL', $tecnica[0])->where('COR.TEC3COD', $tecnica[1]))
             ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T')
             ->orderBy('COR.COR1COD')
             ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.CORCVAL', 'COR.CORCTIT',
@@ -1170,7 +1284,11 @@ class VeolabWebInformes
     {
         $out = [];
         foreach ($tecnicas as $t) {
-            $tecnica = ['nombre' => self::nombreSegunPerfil($ctx, 'RESCNOI', $t->RESCNOI, 'RESCNOM', $t->RESCNOM) ?? (string) $t->TEC3COD];
+            $tecnica = [
+                'nombre'  => self::nombreSegunPerfil($ctx, 'RESCNOI', $t->RESCNOI, 'RESCNOM', $t->RESCNOM) ?? (string) $t->TEC3COD,
+                // Para pedir su evolución
+                'tecnica' => self::idTecnica((string) $t->TEC3DEL, (string) $t->TEC3COD),
+            ];
             foreach (self::CAMPOS_RESULTADOS as $nombre => $campo) {
                 if (! self::permitido($ctx, $campo)) {
                     continue;
