@@ -299,12 +299,13 @@ class VeolabWebAvisos
                 'etiqueta' => 'veolab-informes',
             ];
         }
-        $soloInformes = $avisos->every(fn ($a) => $a->tipo === 'informe');
-        if (! $soloInformes) {
+        if (! $avisos->every(fn ($a) => $a->tipo === 'informe')) {
+            // Un análisis puede tener varios avisos (recibida, marcas, informe): cada uno, una vez
+            $analisis = $avisos->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->unique()->values();
+
             return [
                 'titulo'   => $avisos->count().' avisos nuevos',
-                'texto'    => 'Análisis '.$avisos->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->unique()->take(3)->join(', ')
-                    .($avisos->count() > 3 ? '…' : ''),
+                'texto'    => 'Análisis '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : ''),
                 'ruta'     => '/informes',
                 'etiqueta' => 'veolab-informes',
             ];
