@@ -249,6 +249,27 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-4', 'A-2', 'A-1'], array_column($this->informes()->json('data'), 'codigo'));
     }
 
+    public function test_exporta_las_operaciones_del_filtro_con_sus_resultados_sin_marcarlas_vistas(): void
+    {
+        $exportar = fn (array $consulta = []) => $this->web()->getJson('/api/web/informes/exportar?'.http_build_query($consulta))->assertOk();
+
+        $r = $exportar()->json();
+        $this->assertSame(['truncado' => false, 'maximo' => VeolabWebInformes::MAXIMO_EXPORTAR], $r['meta']);
+        $this->assertSame(['A-2', 'A-1'], array_column($r['data'], 'codigo'));
+        // Los campos del perfil, sin informes ni observaciones internas
+        $this->assertSame(['id', 'codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio', 'resultados'], array_keys($r['data'][1]));
+        $this->assertSame([], $r['data'][0]['resultados']);
+        $this->assertSame(['E. coli', 'pH'], array_column($r['data'][1]['resultados'], 'nombre'));
+        $this->assertSame('7,4', $r['data'][1]['resultados'][1]['valores'][0]['valor']);
+
+        // Con los filtros y el orden del listado
+        $this->assertSame(['A-1'], array_column($exportar(['q' => 'red 1'])->json('data'), 'codigo'));
+        $this->assertSame(['A-1', 'A-2'], array_column($exportar(['orden' => 'codigo', 'sentido' => 'asc'])->json('data'), 'codigo'));
+
+        // Exportar no es abrir el informe
+        $this->assertSame('F', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
+    }
+
     public function test_la_ficha_trae_los_resultados_del_informe_y_marca_el_informe_como_visto(): void
     {
         $id = VeolabWebInformes::id(['', 'A', 1]);

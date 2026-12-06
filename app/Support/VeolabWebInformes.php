@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -223,6 +224,53 @@ class VeolabWebInformes
         $datos = $filas->map(fn ($f) => self::operacion($ctx, $f, $campos, $servicios, $informes))->all();
 
         return ['data' => $datos, 'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas]];
+    }
+
+    /** Máximo de operaciones que se exportan de una vez. */
+    public const MAXIMO_EXPORTAR = 1000;
+
+    /**
+     * Las operaciones del listado con estos filtros y orden (todas, hasta MAXIMO_EXPORTAR), con sus
+     * resultados como en la ficha, para exportarlas. La web arma el CSV o el Excel. Solo campos
+     * que el perfil deja ver; nunca marca informes como vistos.
+     */
+    public static function exportacion(array $ctx, array $filtros): array
+    {
+        $q = self::operaciones($ctx);
+        self::filtrar($q, $ctx, $filtros);
+        $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
+        $orden = (string) ($filtros['orden'] ?? '');
+        if (isset($campos[$orden]) && in_array($orden, self::ordenesPermitidos($ctx), true)) {
+            self::columnas($ctx, [$campos[$orden]], $q);
+        }
+        self::ordenar($q, $ctx, $orden, (string) ($filtros['sentido'] ?? ''));
+        $claves = $q->limit(self::MAXIMO_EXPORTAR + 1)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'])
+            ->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+        $truncado = count($claves) > self::MAXIMO_EXPORTAR;
+        $claves = array_slice($claves, 0, self::MAXIMO_EXPORTAR);
+
+        $datos = [];
+        // Por lotes: cada consulta lleva las claves en un OR
+        foreach (array_chunk($claves, 200) as $lote) {
+            $q = DB::connection('dynamic')->table('LABOPE as OPE')
+                ->where(fn ($w) => self::whereClaves($w, $lote, 'OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'));
+            $porClave = $q->get(self::columnas($ctx, $campos, $q))
+                ->keyBy(fn ($f) => self::clave([(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD]));
+            $resultados = self::resultadosDe($ctx, $lote);
+            foreach ($lote as $clave) {
+                $fila = $porClave[self::clave($clave)] ?? null;
+                if ($fila === null) {
+                    continue;
+                }
+                $operacion = self::operacion($ctx, $fila, $campos, [], []);
+                unset($operacion['informes'], $operacion['nuevo'], $operacion['servicios']);
+                $operacion['resultados'] = $resultados[self::clave($clave)] ?? [];
+                $datos[] = $operacion;
+            }
+        }
+
+        return ['data' => $datos, 'meta' => ['truncado' => $truncado, 'maximo' => self::MAXIMO_EXPORTAR]];
     }
 
     /** Ficha de una operación (null si no existe o el usuario no puede verla). */
@@ -1082,26 +1130,44 @@ class VeolabWebInformes
     /** Técnicas de la operación con los campos permitidos y las columnas que salen en el informe. */
     private static function resultados(array $ctx, string $del, string $ser, int $cod): array
     {
+        return self::resultadosDe($ctx, [[$del, $ser, $cod]])[self::clave([$del, $ser, $cod])] ?? [];
+    }
+
+    /** Resultados de varias operaciones a la vez (como resultados()), por clave de operación. */
+    private static function resultadosDe(array $ctx, array $claves): array
+    {
         // Sin ninguno de los dos nombres del parámetro en el perfil, los resultados no se pueden leer
-        if (! self::verParametros($ctx)) {
+        if ($claves === [] || ! self::verParametros($ctx)) {
             return [];
         }
         $db = DB::connection('dynamic');
         $tecnicas = $db->table('LABRES')
-            ->where('OPE3DEL', $del)->where('OPE3SER', $ser)->where('OPE3COD', $cod)
-            ->orderBy('RESNORD')->get();
+            ->where(fn ($w) => self::whereClaves($w, $claves, 'OPE3DEL', 'OPE3SER', 'OPE3COD'))
+            ->orderBy('RESNORD')->get()
+            ->groupBy(fn ($t) => self::clave([(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD]));
 
         $columnas = $db->table('LABCOR as COR')
             ->leftJoin('LABMAR as MAR', function ($j) {
                 $j->on('MAR.DEL3COD', '=', 'COR.MAR2DEL')->on('MAR.MAR1COD', '=', 'COR.MAR2COD');
             })
-            ->where('COR.OPE3DEL', $del)->where('COR.OPE3SER', $ser)->where('COR.OPE3COD', $cod)
+            ->where(fn ($w) => self::whereClaves($w, $claves, 'COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD'))
             ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T')
             ->orderBy('COR.COR1COD')
-            ->get(['COR.TEC3DEL', 'COR.TEC3COD', 'COR.CORCVAL', 'COR.CORCTIT', 'MAR.MARCDES', 'MAR.MARCSUS',
-                'MAR.MARNTAF', 'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF'])
-            ->groupBy(fn ($c) => $c->TEC3DEL."\x1B".$c->TEC3COD);
+            ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.CORCVAL', 'COR.CORCTIT',
+                'MAR.MARCDES', 'MAR.MARCSUS', 'MAR.MARNTAF', 'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF'])
+            ->groupBy(fn ($c) => self::clave([(string) $c->OPE3DEL, (string) $c->OPE3SER, (int) $c->OPE3COD])."\x1B".$c->TEC3DEL."\x1B".$c->TEC3COD);
 
+        $porOperacion = [];
+        foreach ($tecnicas as $claveOperacion => $deOperacion) {
+            $porOperacion[$claveOperacion] = self::tecnicas($ctx, $deOperacion, $columnas, (string) $claveOperacion);
+        }
+
+        return $porOperacion;
+    }
+
+    /** Técnicas de una operación con sus columnas (filas de LABRES y LABCOR ya leídas). */
+    private static function tecnicas(array $ctx, Collection $tecnicas, Collection $columnas, string $claveOperacion): array
+    {
         $out = [];
         foreach ($tecnicas as $t) {
             $tecnica = ['nombre' => self::nombreSegunPerfil($ctx, 'RESCNOI', $t->RESCNOI, 'RESCNOM', $t->RESCNOM) ?? (string) $t->TEC3COD];
@@ -1112,7 +1178,7 @@ class VeolabWebInformes
                 $valor = $t->{$campo} ?? null;
                 $tecnica[$nombre] = $campo === 'RESDACR' ? $valor !== null : ($valor === null || $valor === '' ? null : (string) $valor);
             }
-            $tecnica['valores'] = ($columnas[$t->TEC3DEL."\x1B".$t->TEC3COD] ?? collect())->map(function ($c) {
+            $tecnica['valores'] = ($columnas[$claveOperacion."\x1B".$t->TEC3DEL."\x1B".$t->TEC3COD] ?? collect())->map(function ($c) {
                 $marca = $c->MARCDES === null ? null : [
                     'nombre' => (string) $c->MARCDES,
                     'color'  => self::color($c->MARNCOF),

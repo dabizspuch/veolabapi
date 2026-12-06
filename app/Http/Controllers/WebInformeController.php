@@ -19,30 +19,7 @@ class WebInformeController extends Controller
     public function index(Request $request)
     {
         $ctx = $this->contexto($request);
-        $reglas = [
-            'q'           => 'nullable|string|max:100',
-            'desde'       => 'nullable|date_format:Y-m-d',
-            'hasta'       => 'nullable|date_format:Y-m-d',
-            'estado'      => ['nullable', 'string', 'regex:/^[0-7](,[0-7])*$/'],
-            'informe'     => 'nullable|string|max:20',
-            'referencia'  => 'nullable|string|max:100',
-            'servicio'    => 'nullable|string|max:300',
-            'parametro'   => 'nullable|string|max:100',
-            'matriz'      => 'nullable|string|max:100',
-            'punto'       => 'nullable|string|max:50',
-            'lugar'       => 'nullable|string|max:100',
-            'acreditados' => 'nullable|boolean',
-            'nuevos'      => 'nullable|boolean',
-            'con_pdf'     => 'nullable|boolean',
-            'orden'       => 'nullable|string|max:30',
-            'sentido'     => 'nullable|in:asc,desc',
-            'pagina'      => 'nullable|integer|between:1,10000',
-        ];
-        foreach (array_keys(VeolabWebInformes::FECHAS_FILTRO) as $fecha) {
-            $reglas["{$fecha}_desde"] = 'nullable|date_format:Y-m-d';
-            $reglas["{$fecha}_hasta"] = 'nullable|date_format:Y-m-d';
-        }
-        $filtros = $request->validate($reglas);
+        $filtros = $request->validate($this->reglasFiltros() + ['pagina' => 'nullable|integer|between:1,10000']);
 
         return response()->json(VeolabWebInformes::listado($ctx, $filtros, (int) ($filtros['pagina'] ?? 1)));
     }
@@ -53,6 +30,18 @@ class WebInformeController extends Controller
         $ctx = $this->contexto($request);
 
         return response()->json(VeolabWebInformes::filtros($ctx) + ['campos' => VeolabWebInformes::camposVisibles($ctx)]);
+    }
+
+    /**
+     * GET /api/web/informes/exportar: las operaciones del listado con esos mismos filtros y orden
+     * (hasta VeolabWebInformes::MAXIMO_EXPORTAR), con sus resultados, para que la web arme el CSV
+     * o el Excel.
+     */
+    public function exportar(Request $request)
+    {
+        $ctx = $this->contexto($request);
+
+        return response()->json(VeolabWebInformes::exportacion($ctx, $request->validate($this->reglasFiltros())));
     }
 
     /** GET /api/web/informes/operaciones/{id}: ficha con resultados e informes. */
@@ -151,6 +140,35 @@ class WebInformeController extends Controller
                 VeolabWebAvisos::operacionLeida($cuenta, $operacion);
             }
         }
+    }
+
+    /** Filtros y orden del listado (los mismos en la exportación). */
+    private function reglasFiltros(): array
+    {
+        $reglas = [
+            'q'           => 'nullable|string|max:100',
+            'desde'       => 'nullable|date_format:Y-m-d',
+            'hasta'       => 'nullable|date_format:Y-m-d',
+            'estado'      => ['nullable', 'string', 'regex:/^[0-7](,[0-7])*$/'],
+            'informe'     => 'nullable|string|max:20',
+            'referencia'  => 'nullable|string|max:100',
+            'servicio'    => 'nullable|string|max:300',
+            'parametro'   => 'nullable|string|max:100',
+            'matriz'      => 'nullable|string|max:100',
+            'punto'       => 'nullable|string|max:50',
+            'lugar'       => 'nullable|string|max:100',
+            'acreditados' => 'nullable|boolean',
+            'nuevos'      => 'nullable|boolean',
+            'con_pdf'     => 'nullable|boolean',
+            'orden'       => 'nullable|string|max:30',
+            'sentido'     => 'nullable|in:asc,desc',
+        ];
+        foreach (array_keys(VeolabWebInformes::FECHAS_FILTRO) as $fecha) {
+            $reglas["{$fecha}_desde"] = 'nullable|date_format:Y-m-d';
+            $reglas["{$fecha}_hasta"] = 'nullable|date_format:Y-m-d';
+        }
+
+        return $reglas;
     }
 
     /** Lo que puede ver el usuario de la sesión; 403 si su perfil no tiene Informes. */

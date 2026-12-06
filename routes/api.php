@@ -49,6 +49,7 @@ Route::prefix('web')->group(function () {
         // Informes (LAB_INF): operaciones del usuario, su ficha y el PDF de sus informes
         Route::get('/informes', [WebInformeController::class, 'index']);
         Route::get('/informes/filtros', [WebInformeController::class, 'filtros']);
+        Route::get('/informes/exportar', [WebInformeController::class, 'exportar'])->middleware('throttle:10,1');
         Route::get('/informes/vista', [WebInformeController::class, 'vista']);
         Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
