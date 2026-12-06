@@ -336,7 +336,8 @@ class VeolabWebInformes
                 'valor'    => $valor['valor'] ?? null,
                 'marca'    => $valor['marca'] ?? null,
                 'unidades' => $r['unidades'] ?? null,
-                'limite'   => $r['limite'] ?? null,
+                // Los límites según normativa (RESCNOR): RESCLIM es el límite de cuantificación
+                'referencia' => $r['normativa'] ?? null,
             ];
         }
 

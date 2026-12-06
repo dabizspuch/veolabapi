@@ -301,7 +301,7 @@ class WebInformesTest extends TestCase
         $db = DB::connection('dynamic');
         $db->table('ACCPER')->where('PER1COD', 5)->update([
             'PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABOPE.OPETREC;LABOPE.OPETREP;LABPUM.PUMCDES;',
-            'PERCCAR' => 'RESCNOM;RESCUNI;RESCLIM',
+            'PERCCAR' => 'RESCNOM;RESCUNI;RESCLIM;RESCNOR',
         ]);
         $db->table('LABPUM')->insert([
             ['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 'P1', 'PUMCDES' => 'Grifo cocina'],
@@ -311,6 +311,7 @@ class WebInformesTest extends TestCase
         // 3 anulada y 5 de otro cliente en P1, 6 en P2
         $db->table('LABOPE')->whereIn('OPE1COD', [1, 2, 3, 5])->update(['PUM2COD' => 'P1']);
         $db->table('LABOPE')->where('OPE1COD', 1)->update(['OPETREC' => '2026-10-15 09:30:00']);
+        $db->table('LABRES')->where('OPE3COD', 1)->where('TEC3COD', 'T2')->update(['RESCNOR' => '6,5 - 9,5', 'RESCLIM' => '0,1']);
         $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 6, 'OPENEST' => 6, 'CLI2DEL' => '',
             'CLI2COD' => 'C00001', 'PUM2COD' => 'P2', 'OPETREP' => '2026-11-06 10:00:00']);
         // La 7, en P1 pero sin resultado todavía
@@ -318,7 +319,7 @@ class WebInformesTest extends TestCase
             'CLI2COD' => 'C00001', 'PUM2COD' => 'P1', 'OPETREP' => '2026-11-07 10:00:00']);
         foreach ([2 => '7,1', 3 => '5', 5 => '6', 6 => '8', 7 => ''] as $ope => $valor) {
             $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
-                'RESNORD' => 1, 'RESCNOM' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5']);
+                'RESNORD' => 1, 'RESCNOM' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '0,1', 'RESCNOR' => '6,5 - 9,5']);
             $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
                 'COR1COD' => 1, 'CORCTIT' => 'Resultado', 'CORCVAL' => $valor, 'CORBINF' => 'T', 'CORBACT' => 'T']);
         }
@@ -332,7 +333,8 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-1', 'A-2'], array_column($r['data']['resultados'], 'codigo'));
         $this->assertSame(['7,4', '7,1'], array_column($r['data']['resultados'], 'valor'));
         $this->assertSame(['2026-10-15T09:30:00', '2026-11-02T10:00:00'], array_column($r['data']['resultados'], 'fecha'));
-        $this->assertSame(['6,5 - 9,5', '6,5 - 9,5'], array_column($r['data']['resultados'], 'limite'));
+        // El valor de la normativa, no el límite de cuantificación (RESCLIM)
+        $this->assertSame(['6,5 - 9,5', '6,5 - 9,5'], array_column($r['data']['resultados'], 'referencia'));
         $this->assertFalse($r['meta']['truncado']);
 
         // Sin ver el punto de muestreo, no hay evolución
