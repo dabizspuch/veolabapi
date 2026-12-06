@@ -60,7 +60,7 @@ class WebInformeController extends Controller
     {
         $ficha = VeolabWebInformes::ficha($this->contexto($request), $id);
         if ($ficha !== null) {
-            $this->avisosLeidos($request, array_column($ficha['informes'], 'id'));
+            $this->avisosLeidos($request, array_column($ficha['informes'], 'id'), $id);
         }
 
         return $ficha === null
@@ -138,15 +138,22 @@ class WebInformeController extends Controller
         ];
     }
 
-    /** Lo que puede ver el usuario de la sesión; 403 si su perfil no tiene Informes. */
-    /** Un cliente ha abierto estos informes: sus avisos quedan leídos (como el informe en Veolab). */
-    private function avisosLeidos(Request $request, array $informes): void
+    /**
+     * Un cliente ha abierto estos informes: sus avisos quedan leídos (como el informe en Veolab).
+     * Si ha abierto la ficha de la operación, también las notificaciones de Veolab de esta.
+     */
+    private function avisosLeidos(Request $request, array $informes, ?string $operacion = null): void
     {
         if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1) {
-            VeolabWebAvisos::informesLeidos($request->attributes->get('web_cuenta')->laboratorio_id, $informes);
+            $cuenta = $request->attributes->get('web_cuenta');
+            VeolabWebAvisos::informesLeidos($cuenta->laboratorio_id, $informes);
+            if ($operacion !== null) {
+                VeolabWebAvisos::operacionLeida($cuenta, $operacion);
+            }
         }
     }
 
+    /** Lo que puede ver el usuario de la sesión; 403 si su perfil no tiene Informes. */
     private function contexto(Request $request): array
     {
         $ctx = VeolabWebInformes::contexto($request->attributes->get('web_usuario'));

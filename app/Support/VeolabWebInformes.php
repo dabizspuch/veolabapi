@@ -134,7 +134,7 @@ class VeolabWebInformes
     ];
 
     /** Estilo de fuente de las marcas (LABMAR.MARCESF). */
-    private const ESTILOS = ['G' => 'negrita', 'C' => 'cursiva', 'S' => 'subrayado', 'T' => 'tachado'];
+    private const ESTILOS = ['G' => 'negrita', 'C' => 'cursiva', 'S' => 'subrayado', 'T' => 'tachado', 'R' => 'negrita_cursiva'];
 
     /**
      * Lo que puede ver el usuario de Veolab (fila de ACCUSU): null si su perfil
@@ -386,6 +386,61 @@ class VeolabWebInformes
                     'pdf'         => $informe['pdf'],
                 ];
             }
+        }
+
+        return $out;
+    }
+
+    /** Tipos de notificación a clientes de Veolab (ACCNOT.NOTCTIP) que se muestran en la web. */
+    public const NOTIFICACIONES_CLIENTE = ['B' => 'recibida', 'M' => 'marcas'];
+
+    /**
+     * Notificaciones a clientes que ha creado Veolab para este usuario (ACCNOT): muestra recibida y
+     * valores marcados, de operaciones que el usuario ve. Veolab solo las crea con el módulo de
+     * comunicaciones y el modo de notificación a clientes «Usuario» o «Ambos»; la de informe nuevo
+     * no se usa porque la web ya avisa de los informes por su cuenta. Las más recientes primero.
+     */
+    public static function notificacionesCliente(array $ctx, string $usuDel, string $usuCod, int $dias, int $maximo = 200): array
+    {
+        if ($ctx['cliente'] === null || ! self::conNotificaciones()) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        $filas = $db->table('ACCNOT')
+            ->where('USU2DEL', $usuDel)->where('USU2COD', $usuCod)
+            ->whereIn('NOTCTIP', array_keys(self::NOTIFICACIONES_CLIENTE))
+            ->where('NOTTFEC', '>=', now('Europe/Madrid')->subDays($dias)->format('Y-m-d'))
+            ->whereNotNull('OPE2COD')->where('OPE2COD', '>', 0)
+            ->orderByDesc('NOTTFEC')->limit($maximo)
+            ->get(['NOTCTIP', 'NOTTFEC', 'NOTCAVI', 'OPE2DEL', 'OPE2SER', 'OPE2COD']);
+        if ($filas->isEmpty()) {
+            return [];
+        }
+
+        // Solo las de operaciones que el usuario ve (en una segunda consulta, por la clave primaria)
+        $claves = $filas->map(fn ($f) => [(string) $f->OPE2DEL, (string) $f->OPE2SER, (int) $f->OPE2COD])
+            ->unique(fn ($c) => self::clave($c))->values()->all();
+        $q = self::operaciones($ctx)->where(fn ($w) => self::whereClaves($w, $claves, 'OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'));
+        $operaciones = $q->get(self::columnas($ctx, ['LABOPE.OPECDES'], $q))
+            ->keyBy(fn ($o) => self::clave([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]));
+
+        $out = [];
+        foreach ($filas as $f) {
+            $clave = [(string) $f->OPE2DEL, (string) $f->OPE2SER, (int) $f->OPE2COD];
+            $op = $operaciones[self::clave($clave)] ?? null;
+            if ($op === null) {
+                continue;
+            }
+            $out[] = [
+                'tipo'        => self::NOTIFICACIONES_CLIENTE[(string) $f->NOTCTIP],
+                'operacion'   => self::id($clave),
+                'analisis'    => VeolabCodes::format('LABOPE', (string) $clave[2], $clave[0], $clave[1], (string) ($op->OPECINF ?? '')),
+                'descripcion' => self::permitido($ctx, 'LABOPE.OPECDES') && trim((string) ($op->OPECDES ?? '')) !== ''
+                    ? trim((string) $op->OPECDES) : null,
+                // Texto de los avisos de las marcas aplicadas (LABMAR.MARCAVI), tal como lo guarda Veolab
+                'aviso'       => trim((string) ($f->NOTCAVI ?? '')) !== '' ? trim((string) $f->NOTCAVI) : null,
+                'fecha'       => (string) $f->NOTTFEC,
+            ];
         }
 
         return $out;
@@ -1044,7 +1099,7 @@ class VeolabWebInformes
             ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T')
             ->orderBy('COR.COR1COD')
             ->get(['COR.TEC3DEL', 'COR.TEC3COD', 'COR.CORCVAL', 'COR.CORCTIT', 'MAR.MARCDES', 'MAR.MARCSUS',
-                'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF'])
+                'MAR.MARNTAF', 'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF'])
             ->groupBy(fn ($c) => $c->TEC3DEL."\x1B".$c->TEC3COD);
 
         $out = [];
@@ -1063,6 +1118,8 @@ class VeolabWebInformes
                     'color'  => self::color($c->MARNCOF),
                     'fondo'  => self::color($c->MARNCOB),
                     'estilo' => self::ESTILOS[(string) $c->MARCESF] ?? null,
+                    // Tamaño de letra en puntos; 0 o vacío, el normal
+                    'tamano' => (int) ($c->MARNTAF ?? 0) > 0 ? (int) $c->MARNTAF : null,
                 ];
                 $valor = trim((string) ($c->MARCSUS ?? '')) !== '' ? (string) $c->MARCSUS : (string) ($c->CORCVAL ?? '');
 
@@ -1102,6 +1159,15 @@ class VeolabWebInformes
         $bd = (string) DB::connection('dynamic')->getDatabaseName();
 
         return $cache[$bd] ??= Schema::connection('dynamic')->hasColumn('LABINF', 'INFBVIC');
+    }
+
+    /** ¿La BD tiene las notificaciones con el texto del aviso (ACCNOT.NOTCAVI)? Las antiguas, no. */
+    private static function conNotificaciones(): bool
+    {
+        static $cache = [];
+        $bd = (string) DB::connection('dynamic')->getDatabaseName();
+
+        return $cache[$bd] ??= Schema::connection('dynamic')->hasColumn('ACCNOT', 'NOTCAVI');
     }
 
     // --- Utilidades -----------------------------------------------------------------------------

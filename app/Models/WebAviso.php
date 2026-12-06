@@ -6,8 +6,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Aviso de Veolab Web para una cuenta: hoy, un informe nuevo (tipo «informe», clave = id del
- * informe en la web). Alimenta la campana y lo que se envía por email y push.
+ * Aviso de Veolab Web para una cuenta: un informe nuevo (tipo «informe», clave = id del informe
+ * en la web) o una notificación a clientes de Veolab (tipos «recibida» y «marcas», clave = id de
+ * la operación). Alimenta la campana y lo que se envía por email y push.
  */
 class WebAviso extends Model
 {

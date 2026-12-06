@@ -57,7 +57,11 @@ prueba de informe
                 's' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORBINF', 'CORBACT', 'MAR2DEL', 'MAR2COD'],
                 'i' => ['OPE3COD', 'COR1COD'],
             ],
-            'LABMAR' => ['s' => ['DEL3COD', 'MAR1COD', 'MARCDES', 'MARCSUS', 'MARCESF'], 'i' => ['MARNCOF', 'MARNCOB']],
+            'LABMAR' => ['s' => ['DEL3COD', 'MAR1COD', 'MARCDES', 'MARCSUS', 'MARCESF'], 'i' => ['MARNTAF', 'MARNCOF', 'MARNCOB']],
+            'ACCNOT' => [
+                's' => ['DEL3COD', 'NOTCTIP', 'NOTCAVI', 'USU2DEL', 'USU2COD', 'OPE2DEL', 'OPE2SER'], 'i' => ['NOT1COD', 'OPE2COD'],
+                'd' => ['NOTTFEC'],
+            ],
             'ACCUYV' => ['s' => ['DEL3COD', 'USU3COD', 'VEN1COD', 'UYVCCAM', 'UYVCBUS'], 'i' => ['UYVNVIS', 'UYVNALV', 'UYVNANV', 'UYVNESV']],
         ];
         foreach ($tablas as $tabla => $tipos) {
@@ -131,7 +135,7 @@ prueba de informe
                 'RESDACR' => '2020-01-01 00:00:00'],
         ]);
         $db->table('LABMAR')->insert([
-            'DEL3COD' => '', 'MAR1COD' => 'X', 'MARCDES' => 'Fuera de límite', 'MARCSUS' => '', 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'G',
+            'DEL3COD' => '', 'MAR1COD' => 'X', 'MARCDES' => 'Fuera de límite', 'MARCSUS' => '', 'MARNTAF' => 10, 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'R',
         ]);
         $cor = fn (string $tec, int $cod, string $titulo, string $valor, array $mas = []) => $mas + [
             'OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => $tec, 'COR1COD' => $cod,

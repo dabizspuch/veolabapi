@@ -260,7 +260,7 @@ class WebInformesTest extends TestCase
                 'nombre'   => 'E. coli', 'unidades' => 'UFC/100 ml',
                 'valores'  => [[
                     'titulo' => 'Resultado', 'valor' => '12',
-                    'marca'  => ['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita'],
+                    'marca'  => ['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita_cursiva', 'tamano' => 10],
                 ]],
             ],
             [

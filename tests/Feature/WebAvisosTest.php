@@ -139,6 +139,58 @@ class WebAvisosTest extends TestCase
         $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
     }
 
+    /** Notificación a clientes que crea Veolab (ACCNOT) para el usuario cliente1. */
+    private function notificar(string $tipo, int $operacion, string $fecha, ?string $aviso = null, string $usuario = 'cliente1'): void
+    {
+        $db = DB::connection('dynamic');
+        // Como Veolab: al notificar otra vez borra la anterior de la operación y crea otra
+        $db->table('ACCNOT')->where('NOTCTIP', $tipo)->where('OPE2COD', $operacion)->where('USU2COD', $usuario)->delete();
+        $db->table('ACCNOT')->insert([
+            'DEL3COD' => '', 'NOT1COD' => (int) $db->table('ACCNOT')->max('NOT1COD') + 1, 'NOTTFEC' => $fecha, 'NOTCTIP' => $tipo,
+            'NOTCAVI' => $aviso, 'USU2DEL' => '', 'USU2COD' => $usuario, 'OPE2DEL' => '', 'OPE2SER' => 'A', 'OPE2COD' => $operacion,
+        ]);
+    }
+
+    public function test_notificaciones_de_veolab_a_clientes(): void
+    {
+        // De antes de la foto: en silencio
+        $this->notificar('B', 2, '2026-11-18 09:00:00');
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 0');
+        $this->suscribir()->assertNoContent();
+
+        // Valores marcados, recibida de otra operación que no ve (5, otro cliente), de otro usuario
+        // y de un tipo interno: solo la primera
+        $this->notificar('M', 1, '2026-11-20 11:00:00', 'Valor fuera de límite');
+        $this->notificar('B', 5, '2026-11-20 11:00:00');
+        $this->notificar('B', 1, '2026-11-20 11:00:00', null, 'otro');
+        $this->notificar('A', 1, '2026-11-20 11:00:00');
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 1');
+
+        $campana = $this->web()->getJson('/api/web/avisos')->assertOk()->json();
+        $this->assertSame(1, $campana['pendientes']);
+        $this->assertEquals(['tipo' => 'marcas', 'analisis' => 'A-1', 'descripcion' => 'Agua de red 1', 'aviso' => 'Valor fuera de límite',
+            'leido' => false], array_intersect_key($campana['data'][0], array_flip(['tipo', 'analisis', 'descripcion', 'aviso', 'leido'])));
+        $this->assertSame('recibida', $campana['data'][1]['tipo']);
+        // Push sin el texto de la marca; por email no (ya lo envía Veolab si se configura)
+        $this->assertSame([['titulo' => 'Resultados con avisos', 'texto' => 'Análisis A-1 · Agua de red 1',
+            'ruta' => '/informes/'.$campana['data'][0]['operacion'], 'etiqueta' => 'veolab-informes']], array_column($this->push, 1));
+        Mail::assertNothingSent();
+
+        // La siguiente ronda no repite; abrir la ficha la deja leída
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 0');
+        $this->web()->getJson('/api/web/informes/operaciones/'.$campana['data'][0]['operacion'])->assertOk();
+        $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+
+        // Veolab vuelve a notificarla: otra vez sin leer y se avisa de nuevo, sin duplicar el aviso
+        $this->notificar('M', 1, '2026-11-20 11:30:00', 'Valor fuera de límite; Requiere repetición');
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 1');
+        $campana = $this->web()->getJson('/api/web/avisos')->json();
+        $this->assertSame(1, $campana['pendientes']);
+        $this->assertSame(['marcas', 'recibida', 'informe'], array_column($campana['data'], 'tipo'));
+        $this->assertSame('Valor fuera de límite; Requiere repetición', $campana['data'][0]['aviso']);
+        $this->assertCount(2, $this->push);
+    }
+
     public function test_marcar_todos_leidos(): void
     {
         $this->artisan('veolab:web-avisos');

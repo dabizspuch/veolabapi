@@ -157,7 +157,7 @@ Informes de Veolab 3:
 
 #### Avisos de Veolab Web
 
-Avisos de informes nuevos para los clientes: en la campana, por email y como notificación push.
+Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la campana, por email y como notificación push.
 
 - La tarea `veolab:web-avisos` (programada cada 15 minutos; requiere el cron de
   `php artisan schedule:run`) revisa las cuentas activas de clientes que ya han entrado alguna vez.
@@ -171,12 +171,20 @@ Avisos de informes nuevos para los clientes: en la campana, por email y como not
   suscrito. Las claves se crean una vez con `php artisan veolab:web-push-claves`, que las escribe en
   el `.env` (`VEOLAB_PUSH_PUBLICA`, `VEOLAB_PUSH_PRIVADA`); sin ellas no se ofrece push. Las
   suscripciones caducadas se borran solas. Al salir de la cuenta, la web da de baja el dispositivo.
+- Notificaciones a clientes de Veolab: con el módulo de comunicaciones y el modo de notificación a
+  clientes «Usuario» o «Ambos», Veolab crea en `ACCNOT` las de muestra recibida (`B`) y valores
+  marcados (`M`, con el texto de aviso de las marcas) para los usuarios del cliente. La tarea las lee
+  (las de los últimos 60 días, de operaciones que la cuenta ve) y las muestra en la campana y por
+  push (tipos `recibida` y `marcas`); por email no, porque ya las envía Veolab en modo «Email» o
+  «Ambos». Si Veolab vuelve a notificar una operación, el aviso vuelve a quedar sin leer. La de
+  informe nuevo (`I`) no se usa: la web avisa de los informes por su cuenta.
 - Al abrir la ficha o el PDF de un informe, su aviso queda leído en todas las cuentas del
-  laboratorio. Los avisos se borran a los 90 días. Todo va en tablas de la API, nunca en las de Veolab.
+  laboratorio; al abrir la ficha, también las notificaciones de Veolab de esa operación (solo para
+  quien la abre). Los avisos se borran a los 90 días. Todo va en tablas de la API, nunca en las de Veolab.
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `GET` | `/api/web/avisos` | Los 30 avisos más recientes de los últimos 60 días (`id`, `tipo`, `operacion`, `fecha`, `leido`, `codigo`, `analisis`, `descripcion`, `pdf`) y `pendientes` (sin leer). |
+| `GET` | `/api/web/avisos` | Los 30 avisos más recientes de los últimos 60 días (`id`, `tipo`, `operacion`, `fecha`, `leido`, `analisis`, `descripcion`; en los de informe `codigo` y `pdf`; en los de marcas `aviso`) y `pendientes` (sin leer). |
 | `POST` | `/api/web/avisos/leidos` | Marca leídos los avisos `ids` o, sin `ids`, todos. |
 | `PUT` | `/api/web/avisos/preferencias` | `{email: no\|inmediato\|diario}`. |
 | `POST`, `DELETE` | `/api/web/avisos/push` | Suscribe este dispositivo (`{endpoint, keys {p256dh, auth}}`, la `PushSubscription` del navegador) o lo da de baja (`{endpoint}`). |
