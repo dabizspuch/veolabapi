@@ -323,8 +323,12 @@ class VeolabWebInformes
                 continue;
             }
             $parametro ??= $r['nombre'];
-            // La primera columna del informe («Resultado»), como el valor del parámetro
+            // La primera columna del informe («Resultado»), como el valor del parámetro. Sin
+            // valor todavía (análisis en curso), no cuenta.
             $valor = $r['valores'][0] ?? null;
+            if ($valor === null || trim($valor['valor']) === '') {
+                continue;
+            }
             $puntos[] = [
                 'id'       => self::id($claves[$i]),
                 'codigo'   => VeolabCodes::format('LABOPE', (string) $f->OPE1COD, $claves[$i][0], $claves[$i][1], (string) ($f->OPECINF ?? '')),

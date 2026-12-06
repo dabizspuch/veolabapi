@@ -313,7 +313,10 @@ class WebInformesTest extends TestCase
         $db->table('LABOPE')->where('OPE1COD', 1)->update(['OPETREC' => '2026-10-15 09:30:00']);
         $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 6, 'OPENEST' => 6, 'CLI2DEL' => '',
             'CLI2COD' => 'C00001', 'PUM2COD' => 'P2', 'OPETREP' => '2026-11-06 10:00:00']);
-        foreach ([2 => '7,1', 3 => '5', 5 => '6', 6 => '8'] as $ope => $valor) {
+        // La 7, en P1 pero sin resultado todavía
+        $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 7, 'OPENEST' => 4, 'CLI2DEL' => '',
+            'CLI2COD' => 'C00001', 'PUM2COD' => 'P1', 'OPETREP' => '2026-11-07 10:00:00']);
+        foreach ([2 => '7,1', 3 => '5', 5 => '6', 6 => '8', 7 => ''] as $ope => $valor) {
             $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
                 'RESNORD' => 1, 'RESCNOM' => 'pH', 'RESCUNI' => 'ud. pH', 'RESCLIM' => '6,5 - 9,5']);
             $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'TEC3DEL' => '', 'TEC3COD' => 'T2',
