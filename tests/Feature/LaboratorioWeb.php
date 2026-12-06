@@ -53,6 +53,10 @@ trait LaboratorioWeb
             'email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1', 'laboratorio_id' => $this->laboratorio->id,
             'usuario_delegacion' => '', 'usuario_codigo' => 'tecnico1',
         ]);
+        // Las cuentas de prueba ya aceptaron las condiciones de uso vigentes
+        WebUsuario::query()->update([
+            'condiciones_version' => config('veolab.web.condiciones_version'), 'condiciones_aceptadas' => now(),
+        ]);
     }
 
     protected function cerrarLaboratorioWeb(): void

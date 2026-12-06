@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Models\WebAviso;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\VeolabLicense;
@@ -69,7 +70,7 @@ Artisan::command('veolab:web-usuario {email} {bd : Nombre de la BD del laborator
         $this->warn('El usuario de Veolab está de baja: no podrá entrar');
     }
     if (! VeolabServicioWeb::contratado($bd)) {
-        $this->warn("{$bd} no tiene Veolab Web contratado (Veolab Online en la aplicación de licencias): no podrá entrar");
+        $this->warn("{$bd} no tiene Veolab Web contratado (Veolab Web en la aplicación de licencias): no podrá entrar");
     }
     if ($this->option('enlace') && $cuenta->activo) {
         $token = WebEnlace::crear($cuenta, false, 24 * 60);
@@ -89,6 +90,52 @@ Artisan::command('veolab:web-avisos-email {bd : Nombre de la BD del laboratorio}
     $this->info("Avisos por email de Veolab Web en {$bd}: ".($estado === 'si' ? 'activados' : 'desactivados'));
 })->purpose('Activa o desactiva los avisos por email de Veolab Web de un laboratorio (la campana y push siguen)');
 
+Artisan::command('veolab:web-privacidad {bd : Nombre de la BD del laboratorio} {url? : Dirección https de su política de privacidad; vacío la quita}', function (string $bd, ?string $url = null) {
+    $laboratorio = User::where('name', $bd)->first();
+    if (! $laboratorio) {
+        $this->error("No existe el laboratorio {$bd}");
+
+        return 1;
+    }
+    $url = trim((string) $url);
+    if ($url !== '' && (! filter_var($url, FILTER_VALIDATE_URL) || ! str_starts_with($url, 'https://') || strlen($url) > 500)) {
+        $this->error('La dirección debe empezar por https:// y tener como mucho 500 caracteres');
+
+        return 1;
+    }
+    $laboratorio->forceFill(['web_privacidad_url' => $url === '' ? null : $url])->save();
+    $this->info("Política de privacidad de {$bd} en Veolab Web: ".($url === '' ? 'sin enlace' : $url));
+})->purpose('Indica la política de privacidad del laboratorio (responsable del tratamiento) que enlaza Veolab Web');
+
+Artisan::command('veolab:web-borrar {bd : Nombre de la BD del laboratorio} {email? : Cuenta que se borra; sin email, todas las del laboratorio (fin del servicio)}', function (string $bd, ?string $email = null) {
+    $laboratorio = User::where('name', $bd)->first();
+    if (! $laboratorio) {
+        $this->error("No existe el laboratorio {$bd}");
+
+        return 1;
+    }
+    $cuentas = WebUsuario::where('laboratorio_id', $laboratorio->id)
+        ->when($email !== null, fn ($q) => $q->where('email', mb_strtolower(trim((string) $email))))
+        ->get();
+    if ($cuentas->isEmpty()) {
+        $this->error($email !== null ? "No existe la cuenta {$email} en {$bd}" : "{$bd} no tiene cuentas de Veolab Web");
+
+        return 1;
+    }
+    if (! $this->confirm('Se borran '.$cuentas->count().' cuenta(s) de '.$bd.' con sus avisos, suscripciones push, enlaces y sesiones. No se puede deshacer. ¿Continuar?')) {
+        return 1;
+    }
+    foreach ($cuentas as $cuenta) {
+        // Sus sesiones abiertas (driver database); avisos, push y enlaces se borran en cascada
+        if (config('session.driver') === 'database') {
+            DB::table(config('session.table', 'sessions'))->where('user_id', $cuenta->id)->delete();
+        }
+        $cuenta->delete();
+        $this->line("Borrada {$cuenta->email}");
+    }
+    $this->warn('Si el usuario sigue en Veolab con ese email y sin baja, la cuenta se creará de nuevo cuando pida un enlace.');
+})->purpose('Borra del todo una cuenta de Veolab Web o todas las de un laboratorio (baja o fin del servicio)');
+
 // Veolab Web: informes nuevos de los clientes (campana, push y emails inmediatos) y, cada mañana,
 // el resumen diario por email
 Schedule::command('veolab:web-avisos')->everyFifteenMinutes()->withoutOverlapping(30);
@@ -96,6 +143,9 @@ Schedule::command('veolab:web-avisos --resumen')->dailyAt('08:00')->timezone('Eu
 
 // Veolab Web: enlaces de acceso caducados hace más de un día
 Schedule::call(fn () => WebEnlace::where('caduca', '<', now()->subDay())->delete())->daily();
+
+// Veolab Web: los avisos de la campana se conservan unos meses (veolab.web.avisos_meses)
+Schedule::call(fn () => WebAviso::where('created_at', '<', now()->subMonths((int) config('veolab.web.avisos_meses')))->delete())->daily();
 
 // Borra los tokens caducados (requiere el cron de "php artisan schedule:run").
 Schedule::command('sanctum:prune-expired --hours=24')->daily();

@@ -5,6 +5,7 @@ use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
 use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
+use App\Http\Middleware\WebCondiciones;
 use App\Http\Middleware\WebSesion;
 use Illuminate\Support\Facades\Route;
 
@@ -35,6 +36,10 @@ Route::prefix('web')->group(function () {
         Route::post('/logout', [WebAuthController::class, 'logout']);
         Route::get('/me', [WebAuthController::class, 'me']);
         Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
+        Route::post('/condiciones', [WebAuthController::class, 'aceptarCondiciones']);
+
+        // Todo lo demás exige haber aceptado la versión vigente de las condiciones de uso
+        Route::middleware(WebCondiciones::class)->group(function () {
         Route::get('/inicio', [WebInicioController::class, 'index']);
         Route::put('/inicio/fichas', [WebInicioController::class, 'guardarFichas']);
         Route::delete('/inicio/fichas', [WebInicioController::class, 'restablecerFichas']);
@@ -55,6 +60,7 @@ Route::prefix('web')->group(function () {
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
         Route::get('/informes/operaciones/{id}', [WebInformeController::class, 'show']);
         Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf']);
+        });
     });
 });
 

@@ -156,6 +156,13 @@ class VeolabWebUser
             },
             'permisos'          => (object) $permisos,
             'tiene_contrasena'  => $cuenta->password !== null,
+            // Condiciones de uso: versión vigente y si esta cuenta ya la ha aceptado
+            'condiciones'       => [
+                'version'   => (string) config('veolab.web.condiciones_version'),
+                'aceptadas' => self::condicionesAceptadas($cuenta),
+            ],
+            // El laboratorio, responsable del tratamiento de los datos (información de privacidad)
+            'responsable'       => self::responsable($cuenta, (string) $usuario->DEL3COD),
             // Avisos de informes nuevos: solo para clientes (push null si el servidor no lo tiene)
             'avisos'            => (int) $usuario->USUNTIP === 1 ? [
                 'email'             => $cuenta->avisos_email,
@@ -164,6 +171,38 @@ class VeolabWebUser
             ] : null,
             // Fichas del inicio que ha elegido ({fichas, conocidas}) o null, las de por defecto
             'inicio'            => $cuenta->inicio,
+        ];
+    }
+
+    /** ¿Ha aceptado la cuenta la versión vigente de las condiciones de uso? */
+    public static function condicionesAceptadas(WebUsuario $cuenta): bool
+    {
+        return $cuenta->condiciones_aceptadas !== null
+            && $cuenta->condiciones_version === (string) config('veolab.web.condiciones_version');
+    }
+
+    /**
+     * Datos del laboratorio como responsable del tratamiento: los de la
+     * delegación del usuario (ACCDEL, la razón social si la tiene) y la
+     * dirección de su política de privacidad (users.web_privacidad_url).
+     */
+    public static function responsable(WebUsuario $cuenta, string $delegacion): array
+    {
+        $fila = (array) (DB::connection('dynamic')->table('ACCDEL')->where('DEL1COD', $delegacion)->first() ?? []);
+        $dato = fn (string $columna) => trim((string) ($fila[$columna] ?? ''));
+        $direccion = implode(', ', array_filter([
+            $dato('DELCDIR'),
+            trim($dato('DELCCOP').' '.$dato('DELCPOB')),
+            $dato('DELCPRO'),
+        ]));
+
+        return [
+            'nombre'         => $dato('DELCRAS') ?: $dato('DELCNOM'),
+            'nif'            => $dato('DELCNIF'),
+            'direccion'      => $direccion,
+            'email'          => $dato('DELCEMA'),
+            'telefono'       => $dato('DELCTEL'),
+            'privacidad_url' => User::whereKey($cuenta->laboratorio_id)->value('web_privacidad_url'),
         ];
     }
 

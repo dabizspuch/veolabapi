@@ -42,6 +42,7 @@ class WebUsuario extends Authenticatable
             'inicio'        => 'array',
             'activo'        => 'boolean',
             'ultimo_acceso'    => 'datetime',
+            'condiciones_aceptadas' => 'datetime',
             'avisos_iniciados' => 'datetime',
         ];
     }

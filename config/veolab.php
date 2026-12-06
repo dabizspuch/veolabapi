@@ -49,7 +49,7 @@ return [
     | caducidad de los enlaces de acceso por email. Los dominios desde los que
     | se abre sesión van en SANCTUM_STATEFUL_DOMAINS.
     |
-    | El servicio contratado (Veolab Online en la aplicación de licencias de
+    | El servicio contratado (Veolab Web en la aplicación de licencias de
     | SPUCH) se consulta en getversion.php y se guarda unos minutos.
     |
     */
@@ -59,6 +59,12 @@ return [
         'enlace_minutos'   => 15,
         'servicio_url'     => env('VEOLAB_SERVICIO_URL', 'https://www.spuch.com/private/getversion.php'),
         'servicio_minutos' => 10,
+
+        // Versión vigente de las condiciones de uso (la misma que publica la web). Al cambiarla,
+        // todas las cuentas tienen que aceptarlas de nuevo en su siguiente acceso.
+        'condiciones_version' => '1.0',
+        // Los avisos de la campana se borran pasados estos meses (información de privacidad)
+        'avisos_meses'        => 12,
 
         // Notificaciones push (Web Push con VAPID). Claves SECRETAS solo en el .env; se crean con
         // «php artisan veolab:web-push-claves». Sin ellas no se ofrece push.

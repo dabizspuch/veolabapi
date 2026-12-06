@@ -101,7 +101,7 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
 | `POST` | `/api/web/logout` | Cierra la sesión. |
 
 - Solo entra si están activos la cuenta, el módulo `WEB` de Veolab (lo controla el laboratorio) y el
-  servicio contratado (lo controla SPUCH: «Veolab Online» en la aplicación de licencias), y si el
+  servicio contratado (lo controla SPUCH: «Veolab Web» en la aplicación de licencias), y si el
   usuario de Veolab existe y no está de baja. Se comprueba en cada petición.
 - **Servicio contratado:** la API calcula el número de cliente de la BD (el «Nº cliente» de la
   aplicación de licencias, el mismo que envía Veolab al buscar actualizaciones) y pregunta a
@@ -124,6 +124,26 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
 - Alta a mano (bases anteriores a 3.0, sin email en el usuario):
   `php artisan veolab:web-usuario <email> <bd> <delegacion.usuario> --enlace` (muestra un enlace de
   primer acceso de 24 h para que la persona entre y ponga su contraseña).
+
+#### Condiciones de uso, privacidad y conservación
+
+- **Condiciones de uso:** `/api/web/me` devuelve `condiciones {version, aceptadas}`. Hasta que la
+  persona acepta la versión vigente (`veolab.web.condiciones_version`) con
+  `POST /api/web/condiciones {version}`, las rutas de datos responden `403` con
+  `codigo: "condiciones"` (solo responden `me`, `logout`, `contrasena` y `condiciones`). Se guarda
+  la prueba en `web_usuarios`: versión, fecha e IP. Si las condiciones cambian de forma sustancial,
+  se sube la versión en `config/veolab.php` y en la web (`src/legal/textos.ts`) y se vuelven a pedir.
+- **Responsable del tratamiento:** `/api/web/me` devuelve `responsable {nombre, nif, direccion,
+  email, telefono, privacidad_url}` con los datos de la delegación del usuario (`ACCDEL`) y la
+  política de privacidad del laboratorio, que se indica con
+  `php artisan veolab:web-privacidad <bd> <https://...>` (sin dirección, la quita).
+- **Conservación:** cada día se borran los avisos de más de 12 meses
+  (`veolab.web.avisos_meses`), los enlaces de acceso usados o caducados y los tokens caducados; las
+  suscripciones push caducadas se borran al enviar y las sesiones caducan solas (2 horas sin uso).
+- **Baja:** una cuenta deja de entrar cuando el usuario se da de baja en Veolab, pierde el email o
+  se desactiva (`veolab:web-usuario ... --desactivar`). Para borrarla del todo, a petición del
+  laboratorio o al acabar el servicio: `php artisan veolab:web-borrar <bd> [email]` (sin email,
+  todas las cuentas del laboratorio), con sus avisos, suscripciones, enlaces y sesiones.
 
 #### Informes de Veolab Web
 

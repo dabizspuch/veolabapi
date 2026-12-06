@@ -142,6 +142,29 @@ class WebAuthController extends Controller
         return response()->noContent();
     }
 
+    /**
+     * POST /web/condiciones {version}: la persona acepta las condiciones de
+     * uso. Se guardan la versión, el momento y la IP como prueba. Solo vale
+     * la versión vigente: si la web muestra una anterior, tiene que recargar.
+     */
+    public function aceptarCondiciones(Request $request)
+    {
+        $vigente = (string) config('veolab.web.condiciones_version');
+        if ($request->input('version') !== $vigente) {
+            return response()->json(['message' => 'Datos no válidos', 'errors' => ['version' => ['No es la versión vigente de las condiciones']]], 422);
+        }
+
+        /** @var WebUsuario $cuenta */
+        $cuenta = $request->attributes->get('web_cuenta');
+        $cuenta->forceFill([
+            'condiciones_version'   => $vigente,
+            'condiciones_aceptadas' => now(),
+            'condiciones_ip'        => $request->ip(),
+        ])->save();
+
+        return response()->json(VeolabWebUser::datos($cuenta, $request->attributes->get('web_usuario')));
+    }
+
     private function abrirSesion(Request $request, WebUsuario $cuenta, bool $recordar, string $mensaje)
     {
         try {

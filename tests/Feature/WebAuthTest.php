@@ -70,6 +70,8 @@ class WebAuthTest extends TestCase
             'tiene_contrasena' => true,
             'avisos'      => ['email' => 'inmediato', 'email_laboratorio' => true, 'push' => null],
             'inicio'      => null,
+            'condiciones' => ['version' => '1.0', 'aceptadas' => true],
+            'responsable' => ['nombre' => 'Central', 'nif' => '', 'direccion' => '', 'email' => '', 'telefono' => '', 'privacidad_url' => null],
         ]);
         $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('email', 'cliente@ejemplo.com');
         $this->assertNotNull(WebUsuario::first()->ultimo_acceso);

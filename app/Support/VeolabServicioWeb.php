@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Http;
 
 /**
  * ¿Tiene el laboratorio contratado Veolab Web? Lo decide SPUCH en la
- * aplicación de licencias (ACCCLI.CLIBONL, «Veolab Online») y se consulta en
+ * aplicación de licencias (ACCCLI.CLIBONL, «Veolab Web») y se consulta en
  * getversion.php de spuch.com con el número de cliente de la BD, el mismo que
  * envía Veolab al buscar actualizaciones (LIC_ObtenNumeroUnicoBD).
  *
