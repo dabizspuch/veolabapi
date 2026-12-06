@@ -42,6 +42,22 @@ class WebAuthTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_guarda_y_restablece_las_fichas_del_inicio(): void
+    {
+        $this->entrar()->assertOk();
+        $fichas = ['fichas' => ['informes_ultimos', 'accesos'], 'conocidas' => ['accesos', 'informes_cifras', 'informes_ultimos']];
+        $this->web()->putJson('/api/web/inicio/fichas', $fichas)->assertNoContent();
+        $this->web()->getJson('/api/web/me')->assertJsonPath('inicio', $fichas);
+
+        // Vacía vale (no quiere ninguna); nombres raros, no
+        $this->web()->putJson('/api/web/inicio/fichas', ['fichas' => [], 'conocidas' => ['accesos']])->assertNoContent();
+        $this->web()->putJson('/api/web/inicio/fichas', ['fichas' => ['<b>'], 'conocidas' => []])->assertUnprocessable();
+        $this->web()->getJson('/api/web/me')->assertJsonPath('inicio.fichas', []);
+
+        $this->web()->deleteJson('/api/web/inicio/fichas')->assertNoContent();
+        $this->web()->getJson('/api/web/me')->assertJsonPath('inicio', null);
+    }
+
     public function test_entra_con_email_y_contrasena_y_devuelve_el_usuario(): void
     {
         $this->entrar()->assertOk()->assertExactJson([
@@ -53,6 +69,7 @@ class WebAuthTest extends TestCase
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
             'tiene_contrasena' => true,
             'avisos'      => ['email' => 'inmediato', 'email_laboratorio' => true, 'push' => null],
+            'inicio'      => null,
         ]);
         $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('email', 'cliente@ejemplo.com');
         $this->assertNotNull(WebUsuario::first()->ultimo_acceso);

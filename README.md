@@ -154,6 +154,7 @@ Informes de Veolab 3:
 | `GET` | `/api/web/informes/operaciones/{id}` | Ficha con más campos y `resultados` por técnica: campos permitidos y `valores [{titulo, valor, marca {nombre, color, fondo, estilo}}]` de las columnas que salen en el informe. |
 | `GET` | `/api/web/informes/{id}/pdf` | PDF vigente del informe (carpeta 10 de la gestión documental), para verlo en el navegador; con `?descargar=1`, como descarga. Sin PDF: `404`. |
 | `GET` | `/api/web/inicio` | Resumen para el inicio, un bloque por módulo (`null` sin acceso). `informes`: `nuevos` (solo clientes), `en_curso` (sin validar), `recibidos_mes`, `enviados_mes`, `por_mes [{mes, total}]` (12 meses), `por_estado [{estado, total}]` (de Registrada a Validada), `terminadas [{estado, total}]` (enviadas y archivadas, el histórico) y `ultimos` (5 operaciones con PDF, como en el listado); cada cifra es `null` si el perfil no ve su campo. Se guarda 10 minutos por laboratorio y contexto del usuario, y se borra cuando un cliente abre un informe. |
+| `PUT`, `DELETE` | `/api/web/inicio/fichas` | Fichas del inicio que ha elegido la persona: `{fichas, conocidas}` (las elegidas en su orden y todas las que había para elegir, para mostrarle las que se añadan después), o vuelve a las de por defecto. Qué fichas hay y cuáles puede ver lo decide la web según sus permisos; `/api/web/me` las devuelve en `inicio` (`null`, por defecto). Solo en `web_usuarios`, nunca en Veolab. |
 
 #### Avisos de Veolab Web
 

@@ -24,6 +24,7 @@ class WebUsuario extends Authenticatable
         'activo',
         'avisos_email',
         'avisos_iniciados',
+        'inicio',
     ];
 
     /** Avisos por email: ninguno, en cuanto hay informes nuevos o un resumen cada mañana. */
@@ -38,6 +39,7 @@ class WebUsuario extends Authenticatable
     {
         return [
             'password'      => 'hashed',
+            'inicio'        => 'array',
             'activo'        => 'boolean',
             'ultimo_acceso'    => 'datetime',
             'avisos_iniciados' => 'datetime',

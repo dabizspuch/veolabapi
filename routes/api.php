@@ -36,6 +36,8 @@ Route::prefix('web')->group(function () {
         Route::get('/me', [WebAuthController::class, 'me']);
         Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
         Route::get('/inicio', [WebInicioController::class, 'index']);
+        Route::put('/inicio/fichas', [WebInicioController::class, 'guardarFichas']);
+        Route::delete('/inicio/fichas', [WebInicioController::class, 'restablecerFichas']);
 
         // Avisos: campana, preferencias de email y suscripciones push de los dispositivos
         Route::get('/avisos', [WebAvisoController::class, 'index']);
@@ -47,9 +49,9 @@ Route::prefix('web')->group(function () {
         // Informes (LAB_INF): operaciones del usuario, su ficha y el PDF de sus informes
         Route::get('/informes', [WebInformeController::class, 'index']);
         Route::get('/informes/filtros', [WebInformeController::class, 'filtros']);
-    Route::get('/informes/vista', [WebInformeController::class, 'vista']);
-    Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
-    Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
+        Route::get('/informes/vista', [WebInformeController::class, 'vista']);
+        Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
+        Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
         Route::get('/informes/operaciones/{id}', [WebInformeController::class, 'show']);
         Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf']);
     });

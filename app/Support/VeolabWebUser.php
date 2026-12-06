@@ -162,6 +162,8 @@ class VeolabWebUser
                 'email_laboratorio' => (bool) $cuenta->laboratorio->web_avisos_email,
                 'push'              => VeolabWebAvisos::clavePublica(),
             ] : null,
+            // Fichas del inicio que ha elegido ({fichas, conocidas}) o null, las de por defecto
+            'inicio'            => $cuenta->inicio,
         ];
     }
 
