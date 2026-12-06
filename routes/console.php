@@ -6,14 +6,9 @@ use App\Models\WebUsuario;
 use App\Support\VeolabLicense;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
-use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
-
-Artisan::command('inspire', function () {
-    $this->comment(Inspiring::quote());
-})->purpose('Display an inspiring quote')->hourly();
 
 Artisan::command('veolab:licencia {bd : Nombre de la BD del laboratorio}', function (string $bd) {
     config([

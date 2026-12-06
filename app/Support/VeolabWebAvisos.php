@@ -7,6 +7,7 @@ use App\Models\WebAviso;
 use App\Models\WebPush;
 use App\Models\WebUsuario;
 use Closure;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Mail;
 use Minishlink\WebPush\Subscription;
@@ -50,30 +51,42 @@ class VeolabWebAvisos
      * Busca los informes nuevos de la cuenta y guarda los que aún no tenían aviso. La primera vez
      * solo toma la foto (avisos leídos y ya «enviados»). Devuelve cuántos avisos nuevos hay.
      * Requiere 'dynamic' conectada a la BD del laboratorio.
+     *
+     * Un informe con fecha de un día anterior al de la foto tampoco se avisa nunca (se compara por
+     * día porque la fecha de envío de Veolab no lleva hora), aunque aparezca después
+     * (por ejemplo, si quedaba fuera del máximo de la consulta y entra al abrir otros): se guarda
+     * en silencio. Los guardados en silencio llevan la fecha del informe, para que la campana no
+     * los presente como recién llegados.
      */
     public static function revisar(WebUsuario $cuenta, array $ctx): int
     {
         $avisables = VeolabWebInformes::avisables($ctx);
         $primera = $cuenta->avisos_iniciados === null;
         $ahora = now();
+        $foto = $primera ? null : $cuenta->avisos_iniciados->copy()->setTimezone('Europe/Madrid')->format('Y-m-d');
 
         $existentes = $avisables === [] ? collect() : $cuenta->avisos()->where('tipo', 'informe')
             ->whereIn('clave', array_column($avisables, 'informe'))->pluck('clave')->flip();
         $filas = [];
+        $nuevos = 0;
         foreach ($avisables as $a) {
             if (isset($existentes[$a['informe']])) {
                 continue;
             }
+            $silencioso = $primera || ($a['fecha'] !== null && substr($a['fecha'], 0, 10) < $foto);
+            $fecha = $silencioso && $a['fecha'] !== null
+                ? Carbon::parse($a['fecha'], 'Europe/Madrid')->setTimezone(config('app.timezone')) : $ahora;
+            $nuevos += $silencioso ? 0 : 1;
             $filas[] = [
                 'web_usuario_id' => $cuenta->id,
                 'tipo'           => 'informe',
                 'clave'          => $a['informe'],
                 'operacion'      => $a['operacion'],
                 'datos'          => json_encode(array_intersect_key($a, array_flip(['codigo', 'analisis', 'descripcion', 'fecha', 'pdf']))),
-                'leido'          => $primera ? $ahora : null,
-                'email_enviado'  => $primera ? $ahora : null,
-                'push_enviado'   => $primera ? $ahora : null,
-                'created_at'     => $ahora,
+                'leido'          => $silencioso ? $ahora : null,
+                'email_enviado'  => $silencioso ? $ahora : null,
+                'push_enviado'   => $silencioso ? $ahora : null,
+                'created_at'     => $fecha,
                 'updated_at'     => $ahora,
             ];
         }
@@ -82,11 +95,9 @@ class VeolabWebAvisos
         }
         if ($primera) {
             $cuenta->forceFill(['avisos_iniciados' => $ahora])->save();
-
-            return 0;
         }
 
-        return count($filas);
+        return $nuevos;
     }
 
     /**

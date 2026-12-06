@@ -106,6 +106,27 @@ class WebAvisosTest extends TestCase
         $this->assertCount(1, $this->push);
     }
 
+    public function test_lo_de_antes_de_la_foto_no_se_avisa_y_lleva_la_fecha_del_informe(): void
+    {
+        $this->artisan('veolab:web-avisos');
+        // El de la foto sale con la fecha de su envío (10-11, medianoche en Madrid), no la de la foto
+        $this->assertSame('2026-11-09T23:00:00+00:00', $this->web()->getJson('/api/web/avisos')->json('data.0.fecha'));
+
+        // Un informe fechado antes del día de la foto que aparece después: en silencio
+        $db = DB::connection('dynamic');
+        $db->table('LABINF')->insert(['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 16, 'INFCVAL' => 'V', 'INFBVIS' => 'T',
+            'INFBSUS' => 'F', 'INFBVIC' => 'F', 'INFDCRE' => '2026-11-15 00:00:00', 'INFDENV' => '2026-11-15 00:00:00']);
+        $db->table('LABIYO')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 2, 'INF3DEL' => '', 'INF3SER' => '',
+            'INF3COD' => 16, 'IYOBHIS' => 'F']);
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 0');
+        $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+        Mail::assertNothingSent();
+
+        // Uno del mismo día de la foto sí (la fecha de envío no lleva hora)
+        $this->publicarInforme();
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 1');
+    }
+
     public function test_abrir_el_informe_deja_leido_su_aviso(): void
     {
         $this->artisan('veolab:web-avisos');
