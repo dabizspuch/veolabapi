@@ -44,6 +44,78 @@ class WebInformeController extends Controller
         return response()->json(VeolabWebInformes::exportacion($ctx, $request->validate($this->reglasFiltros())));
     }
 
+    /**
+     * GET /api/web/informes/pdfs: los PDF de los informes del listado con esos filtros, en un ZIP
+     * (hasta VeolabWebInformes::MAXIMO_PDFS). Cuántos van y si quedaron fuera otros, en las
+     * cabeceras X-Veolab-Informes y X-Veolab-Truncado. Para un cliente quedan como vistos, igual
+     * que al descargarlos de uno en uno.
+     */
+    public function pdfs(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        ['data' => $pdfs, 'truncado' => $truncado] = VeolabWebInformes::pdfsDelListado($ctx, $request->validate($this->reglasFiltros()));
+        if ($pdfs === []) {
+            return response()->json(['message' => 'No hay PDF de informes con estos filtros'], 404);
+        }
+        @set_time_limit(300);
+
+        $zipPath = tempnam(sys_get_temp_dir(), 'veoinf');
+        $temporales = [];
+        try {
+            $zip = new \ZipArchive();
+            if ($zip->open($zipPath, \ZipArchive::OVERWRITE) !== true) {
+                throw new \RuntimeException('No se ha podido crear el ZIP');
+            }
+            $nombres = [];
+            foreach ($pdfs as $pdf) {
+                $documento = $pdf['documento'];
+                $temporales[] = $temporal = tempnam(sys_get_temp_dir(), 'veopdf');
+                VeolabDocuments::saveTo($documento, (int) $documento->VER2COD, $documento->FATBZIP === 'T', $temporal);
+                $nombre = $this->nombreEnZip($pdf['codigo'], (string) $documento->FATCTIP, $nombres);
+                $zip->addFile($temporal, $nombre);
+                // Los PDF ya van comprimidos: guardarlos tal cual es más rápido y ocupa casi lo mismo
+                $zip->setCompressionName($nombre, \ZipArchive::CM_STORE);
+            }
+            if (! $zip->close()) {
+                throw new \RuntimeException('No se ha podido crear el ZIP');
+            }
+        } catch (\Throwable $e) {
+            @unlink($zipPath);
+            throw $e;
+        } finally {
+            foreach ($temporales as $temporal) {
+                @unlink($temporal);
+            }
+        }
+
+        $ids = array_column($pdfs, 'id');
+        VeolabWebInformes::informesDescargados($ctx, $ids);
+        $this->avisosLeidos($request, $ids);
+
+        $respuesta = response()->download($zipPath, 'informes.zip', ['Content-Type' => 'application/zip'])
+            ->deleteFileAfterSend();
+        $respuesta->headers->set('Cache-Control', 'private, no-store');
+        $respuesta->headers->set('X-Veolab-Informes', (string) count($pdfs));
+        $respuesta->headers->set('X-Veolab-Truncado', $truncado ? '1' : '0');
+
+        return $respuesta;
+    }
+
+    /** Nombre del PDF dentro del ZIP: el código del informe, sin caracteres no válidos y sin repetir. */
+    private function nombreEnZip(string $codigo, string $extension, array &$usados): string
+    {
+        $base = trim(preg_replace('~[\x00-\x1F\\\\/:*?"<>|]~', '_', $codigo));
+        $base = $base === '' ? 'informe' : $base;
+        $extension = strtolower(trim($extension)) ?: 'pdf';
+        $nombre = "{$base}.{$extension}";
+        for ($n = 2; isset($usados[strtolower($nombre)]); $n++) {
+            $nombre = "{$base} ({$n}).{$extension}";
+        }
+        $usados[strtolower($nombre)] = true;
+
+        return $nombre;
+    }
+
     /** GET /api/web/informes/operaciones/{id}: ficha con resultados e informes. */
     public function show(Request $request, string $id)
     {

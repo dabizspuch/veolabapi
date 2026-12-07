@@ -236,19 +236,8 @@ class VeolabWebInformes
      */
     public static function exportacion(array $ctx, array $filtros): array
     {
-        $q = self::operaciones($ctx);
-        self::filtrar($q, $ctx, $filtros);
+        [$claves, $truncado] = self::clavesDelListado($ctx, $filtros, self::MAXIMO_EXPORTAR);
         $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
-        $orden = (string) ($filtros['orden'] ?? '');
-        if (isset($campos[$orden]) && in_array($orden, self::ordenesPermitidos($ctx), true)) {
-            self::columnas($ctx, [$campos[$orden]], $q);
-        }
-        self::ordenar($q, $ctx, $orden, (string) ($filtros['sentido'] ?? ''));
-        $claves = $q->limit(self::MAXIMO_EXPORTAR + 1)
-            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'])
-            ->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
-        $truncado = count($claves) > self::MAXIMO_EXPORTAR;
-        $claves = array_slice($claves, 0, self::MAXIMO_EXPORTAR);
 
         $datos = [];
         // Por lotes: cada consulta lleva las claves en un OR
@@ -275,6 +264,82 @@ class VeolabWebInformes
         }
 
         return ['data' => $datos, 'meta' => ['truncado' => $truncado, 'maximo' => self::MAXIMO_EXPORTAR]];
+    }
+
+    /** Claves de las operaciones del listado con estos filtros y orden (hasta $maximo) y si había más. */
+    private static function clavesDelListado(array $ctx, array $filtros, int $maximo): array
+    {
+        $q = self::operaciones($ctx);
+        self::filtrar($q, $ctx, $filtros);
+        $campos = self::CAMPOS_LISTA + self::CAMPOS_FICHA;
+        $orden = (string) ($filtros['orden'] ?? '');
+        if (isset($campos[$orden]) && in_array($orden, self::ordenesPermitidos($ctx), true)) {
+            self::columnas($ctx, [$campos[$orden]], $q);
+        }
+        self::ordenar($q, $ctx, $orden, (string) ($filtros['sentido'] ?? ''));
+        $claves = $q->limit($maximo + 1)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'])
+            ->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
+
+        return [array_slice($claves, 0, $maximo), count($claves) > $maximo];
+    }
+
+    /** Máximo de PDF de informes que se descargan de una vez en un ZIP. */
+    public const MAXIMO_PDFS = 100;
+
+    /**
+     * Los PDF de los informes vigentes de las operaciones del listado con estos filtros y orden
+     * (hasta MAXIMO_PDFS, sin repetir el informe de varias operaciones), para descargarlos juntos.
+     * Cada uno: ['id', 'codigo', 'documento' (fila de DOCFAT)]. No marca nada como visto.
+     */
+    public static function pdfsDelListado(array $ctx, array $filtros): array
+    {
+        [$claves, $truncado] = self::clavesDelListado($ctx, $filtros, self::MAXIMO_EXPORTAR);
+
+        $out = [];
+        foreach (array_chunk($claves, 200) as $lote) {
+            $q = DB::connection('dynamic')->table('LABIYO as IYO')
+                ->join('LABINF as INF', function ($j) {
+                    $j->on('INF.DEL3COD', '=', 'IYO.INF3DEL')->on('INF.INF1SER', '=', 'IYO.INF3SER')->on('INF.INF1COD', '=', 'IYO.INF3COD');
+                })
+                ->where(fn ($w) => self::whereClaves($w, $lote, 'IYO.OPE3DEL', 'IYO.OPE3SER', 'IYO.OPE3COD'));
+            self::informeVigente($q, $ctx);
+            $porOperacion = $q->orderByDesc('INF.INF1COD')
+                ->get(['IYO.OPE3DEL', 'IYO.OPE3SER', 'IYO.OPE3COD', 'INF.DEL3COD', 'INF.INF1SER', 'INF.INF1COD'])
+                ->groupBy(fn ($i) => self::clave([(string) $i->OPE3DEL, (string) $i->OPE3SER, (int) $i->OPE3COD]));
+            $informes = $porOperacion->flatten(1)
+                ->map(fn ($i) => [(string) $i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD])->unique()->values()->all();
+            $pdfs = self::pdfs($informes);
+
+            // En el orden del listado
+            foreach ($lote as $operacion) {
+                foreach ($porOperacion[self::clave($operacion)] ?? [] as $i) {
+                    $informe = [(string) $i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD];
+                    $clave = self::clave($informe);
+                    if (isset($out[$clave]) || ! isset($pdfs[$clave])) {
+                        continue;
+                    }
+                    if (count($out) === self::MAXIMO_PDFS) {
+                        return ['data' => array_values($out), 'truncado' => true];
+                    }
+                    $out[$clave] = [
+                        'id'        => self::id($informe),
+                        'codigo'    => VeolabCodes::format('LABINF', (string) $informe[2], $informe[0], $informe[1]),
+                        'documento' => $pdfs[$clave],
+                    ];
+                }
+            }
+        }
+
+        return ['data' => array_values($out), 'truncado' => $truncado];
+    }
+
+    /** Un cliente ha descargado estos informes: quedan como vistos (como al abrir su PDF). */
+    public static function informesDescargados(array $ctx, array $ids): void
+    {
+        if ($ctx['cliente'] !== null) {
+            self::marcarVistos($ctx, array_map(fn ($id) => self::claveDeId($id), $ids));
+        }
     }
 
     /** Máximo de resultados en la evolución de un parámetro (los más recientes). */

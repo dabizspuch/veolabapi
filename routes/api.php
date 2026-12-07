@@ -55,6 +55,7 @@ Route::prefix('web')->group(function () {
         Route::get('/informes', [WebInformeController::class, 'index']);
         Route::get('/informes/filtros', [WebInformeController::class, 'filtros']);
         Route::get('/informes/exportar', [WebInformeController::class, 'exportar'])->middleware('throttle:10,1');
+        Route::get('/informes/pdfs', [WebInformeController::class, 'pdfs'])->middleware('throttle:5,1');
         Route::get('/informes/vista', [WebInformeController::class, 'vista']);
         Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);

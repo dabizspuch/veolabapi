@@ -368,6 +368,30 @@ class WebInformesTest extends TestCase
         $this->assertStringContainsString('Informe 11.pdf', $descarga->headers->get('Content-Disposition'));
     }
 
+    public function test_descarga_en_un_zip_los_pdf_de_los_informes_del_filtro(): void
+    {
+        // El análisis A-2 solo tiene el informe 12, que no es visible
+        $this->web()->getJson('/api/web/informes/pdfs?q='.urlencode('red 2'))->assertNotFound();
+        $this->assertSame('F', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
+
+        $respuesta = $this->web()->get('/api/web/informes/pdfs')->assertOk();
+        $this->assertSame('application/zip', $respuesta->headers->get('Content-Type'));
+        $this->assertStringContainsString('informes.zip', $respuesta->headers->get('Content-Disposition'));
+        $this->assertStringContainsString('no-store', $respuesta->headers->get('Cache-Control'));
+        // Solo el 11: el 12 no es visible, el 10 está sustituido y el 15 es de otro cliente
+        $this->assertSame('1', $respuesta->headers->get('X-Veolab-Informes'));
+        $this->assertSame('0', $respuesta->headers->get('X-Veolab-Truncado'));
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($respuesta->baseResponse->getFile()->getPathname()));
+        $this->assertSame(1, $zip->numFiles);
+        $this->assertStringEndsWith('11.pdf', $zip->getNameIndex(0));
+        $this->assertSame(self::PDF, $zip->getFromIndex(0));
+        $zip->close();
+
+        // Descargarlo es abrirlo
+        $this->assertSame('T', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
+    }
+
     public function test_no_descarga_informes_de_otro_cliente_no_visibles_ni_sustituidos(): void
     {
         foreach ([15, 12, 10, 99] as $informe) {

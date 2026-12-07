@@ -516,20 +516,7 @@ class VeolabDocuments
      */
     public static function download(object $document, int $version, bool $compressed, bool $inline = false): StreamedResponse
     {
-        $delegation = (string) $document->DEL3COD;
-        $code = (int) $document->FAT1COD;
-
-        $blocks = DB::connection('dynamic')->table('DOCBLO')
-            ->where('DEL3COD', $delegation)->where('FAT3COD', $code)->where('VER3COD', $version)
-            ->orderBy('BLO1COD')->pluck('BLO1COD')->all();
-
-        $emit = function ($output) use ($delegation, $blocks) {
-            foreach ($blocks as $block) {
-                $row = DB::connection('dynamic')->table('DOCBLO')
-                    ->where('DEL3COD', $delegation)->where('BLO1COD', $block)->first(['BLONTAM', 'BLOLCON']);
-                fwrite($output, substr((string) $row->BLOLCON, 0, (int) $row->BLONTAM));
-            }
-        };
+        $emit = self::blockWriter($document, $version);
 
         $zipPath = null;
         if ($compressed) {
@@ -565,6 +552,48 @@ class VeolabDocuments
                 }
             }
         }, 200, $headers);
+    }
+
+    /** Graba en el fichero $path el contenido de una versión (extraído si está comprimido). */
+    public static function saveTo(object $document, int $version, bool $compressed, string $path): void
+    {
+        $emit = self::blockWriter($document, $version);
+        $output = fopen($path, 'wb');
+        $zipPath = null;
+        try {
+            if (! $compressed) {
+                $emit($output);
+
+                return;
+            }
+            $zipPath = tempnam(sys_get_temp_dir(), 'veozip');
+            $zipOut = fopen($zipPath, 'wb');
+            $emit($zipOut);
+            fclose($zipOut);
+            self::extract($zipPath, $document, $output);
+        } finally {
+            fclose($output);
+            if ($zipPath !== null) {
+                @unlink($zipPath);
+            }
+        }
+    }
+
+    /** Función que escribe los bloques de la versión, de uno en uno, en un recurso abierto. */
+    private static function blockWriter(object $document, int $version): \Closure
+    {
+        $delegation = (string) $document->DEL3COD;
+        $blocks = DB::connection('dynamic')->table('DOCBLO')
+            ->where('DEL3COD', $delegation)->where('FAT3COD', (int) $document->FAT1COD)->where('VER3COD', $version)
+            ->orderBy('BLO1COD')->pluck('BLO1COD')->all();
+
+        return function ($output) use ($delegation, $blocks) {
+            foreach ($blocks as $block) {
+                $row = DB::connection('dynamic')->table('DOCBLO')
+                    ->where('DEL3COD', $delegation)->where('BLO1COD', $block)->first(['BLONTAM', 'BLOLCON']);
+                fwrite($output, substr((string) $row->BLOLCON, 0, (int) $row->BLONTAM));
+            }
+        };
     }
 
     /** Extrae la única entrada del ZIP (o la llamada FATCNOC.FATCTIP si hay varias). */
