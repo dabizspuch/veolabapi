@@ -51,6 +51,7 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('web-exportar', fn (Request $request) => Limit::perMinute(10)->by($cuentaWeb($request)));
         RateLimiter::for('web-pdfs', fn (Request $request) => Limit::perMinute(5)->by($cuentaWeb($request)));
         RateLimiter::for('web-push', fn (Request $request) => Limit::perMinute(30)->by($cuentaWeb($request)));
+        RateLimiter::for('web-solicitudes', fn (Request $request) => Limit::perMinute(20)->by($cuentaWeb($request)));
 
         // Mensajes de validación con el nombre del campo tal como se envía.
         Validator::resolver(fn ($translator, $data, $rules, $messages, $attributes) =>

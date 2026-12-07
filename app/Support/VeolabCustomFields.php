@@ -363,6 +363,21 @@ class VeolabCustomFields
             ->all();
     }
 
+    /**
+     * Texto que guarda Veolab para el valor de un autodefinible que no es fichero (LABSMA de las
+     * solicitudes de Veolab Web): número y fecha con el formato de AUTCFOR, el resto tal cual.
+     */
+    public static function textValue(object $def, $value, string $name): string
+    {
+        return self::normalize($def, $value, $name)['value'];
+    }
+
+    /** Fecha guardada como texto (dd/mm/aaaa, ISO…) en AAAA-MM-DD, o null si no se reconoce. */
+    public static function isoDate(string $text): ?string
+    {
+        return self::parseDate(trim($text))?->format('Y-m-d');
+    }
+
     private static function key($delegation, $code): string
     {
         return $delegation."\x1B".(int) $code;

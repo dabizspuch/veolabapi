@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
+use App\Http\Controllers\WebSolicitudController;
 use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
 use App\Http\Middleware\WebCondiciones;
@@ -62,6 +63,14 @@ Route::prefix('web')->group(function () {
         Route::get('/informes/operaciones/{id}', [WebInformeController::class, 'show']);
         Route::get('/informes/operaciones/{id}/evolucion/{tecnica}', [WebInformeController::class, 'evolucion']);
         Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf']);
+
+        // Solicitudes (LAB_SOL): las del usuario, su ficha y, para clientes, pedir, modificar y cancelar
+        Route::get('/solicitudes', [WebSolicitudController::class, 'index']);
+        Route::get('/solicitudes/catalogo', [WebSolicitudController::class, 'catalogo']);
+        Route::post('/solicitudes', [WebSolicitudController::class, 'store'])->middleware('throttle:web-solicitudes');
+        Route::get('/solicitudes/{id}', [WebSolicitudController::class, 'show']);
+        Route::put('/solicitudes/{id}', [WebSolicitudController::class, 'update'])->middleware('throttle:web-solicitudes');
+        Route::post('/solicitudes/{id}/cancelar', [WebSolicitudController::class, 'cancelar'])->middleware('throttle:web-solicitudes');
         });
     });
 });

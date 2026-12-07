@@ -1,0 +1,157 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabLanguage;
+use App\Support\VeolabWebSolicitudes;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+
+/**
+ * Solicitudes de Veolab Web (/api/web/solicitudes): las del usuario, su ficha,
+ * el catálogo para pedir y pedir, modificar o cancelar. Las reglas están en
+ * VeolabWebSolicitudes.
+ */
+class WebSolicitudController extends Controller
+{
+    /** GET /api/web/solicitudes: listado paginado. */
+    public function index(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        $filtros = $request->validate([
+            'grupo'   => 'nullable|in:en_curso,terminadas,cerradas',
+            'q'       => 'nullable|string|max:100',
+            'cliente' => 'nullable|string|max:300',
+            'desde'   => 'nullable|date_format:Y-m-d',
+            'hasta'   => 'nullable|date_format:Y-m-d',
+            'orden'   => 'nullable|in:codigo,fecha,referencia',
+            'sentido' => 'nullable|in:asc,desc',
+            'pagina'  => 'nullable|integer|between:1,10000',
+        ]);
+
+        return response()->json(VeolabWebSolicitudes::listado($ctx, $filtros, (int) ($filtros['pagina'] ?? 1))
+            + ['puede' => ['pedir' => $ctx['escritura']], 'precios' => $ctx['precios'],
+                'ver_cliente' => VeolabWebSolicitudes::verCliente($ctx)]);
+    }
+
+    /** GET /api/web/solicitudes/catalogo[?cliente=id]: servicios, campos, puntos y contacto para pedir. */
+    public function catalogo(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        abort_unless($ctx['escritura'], 403, 'No puedes pedir análisis');
+        $cliente = $request->validate(['cliente' => 'nullable|string|max:300'])['cliente'] ?? null;
+        $catalogo = VeolabWebSolicitudes::catalogo($ctx, $cliente, VeolabLanguage::fromRequest($request));
+        abort_if($catalogo === null, 404, 'Cliente no encontrado');
+
+        return response()->json($catalogo);
+    }
+
+    /** GET /api/web/solicitudes/{id}: ficha. */
+    public function show(Request $request, string $id)
+    {
+        $ficha = VeolabWebSolicitudes::ficha($this->contexto($request), $id, VeolabLanguage::fromRequest($request));
+        abort_if($ficha === null, 404, 'Solicitud no encontrada');
+
+        return response()->json($ficha);
+    }
+
+    /**
+     * POST /api/web/solicitudes: pide análisis. Con el mismo `uuid` no se crea dos veces (reintentos
+     * del navegador o doble clic): devuelve la que ya se creó.
+     */
+    public function store(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        $datos = $request->validate($this->reglas() + ['uuid' => 'required|uuid', 'cliente' => 'nullable|string|max:300']);
+
+        $cuenta = $request->attributes->get('web_cuenta');
+        $claveUuid = 'web.solicitud.'.$cuenta->id.'.'.$datos['uuid'];
+        return $this->conReglas(function () use ($claveUuid, $request, $ctx, $datos) {
+            $id = Cache::lock($claveUuid.'.bloqueo', 30)->block(10, function () use ($claveUuid, $request, $ctx, $datos) {
+                return Cache::get($claveUuid) ?? tap(
+                    VeolabWebSolicitudes::crear($request, $ctx, $datos, VeolabLanguage::fromRequest($request)),
+                    fn ($nuevo) => Cache::put($claveUuid, $nuevo, now()->addDay())
+                );
+            });
+
+            return response()->json(['id' => $id], 201);
+        });
+    }
+
+    /** PUT /api/web/solicitudes/{id}: modifica una solicitud pendiente. */
+    public function update(Request $request, string $id)
+    {
+        $ctx = $this->contexto($request);
+        $datos = $request->validate($this->reglas());
+        return $this->conReglas(function () use ($request, $ctx, $id, $datos) {
+            abort_unless(VeolabWebSolicitudes::editar($request, $ctx, $id, $datos, VeolabLanguage::fromRequest($request)), 404, 'Solicitud no encontrada');
+
+            return response()->json(['id' => $id]);
+        });
+    }
+
+    /** POST /api/web/solicitudes/{id}/cancelar: cancela una solicitud pendiente. */
+    public function cancelar(Request $request, string $id)
+    {
+        $ctx = $this->contexto($request);
+        $motivo = $request->validate(['motivo' => 'nullable|string|max:255'])['motivo'] ?? '';
+        return $this->conReglas(function () use ($request, $ctx, $id, $motivo) {
+            abort_unless(VeolabWebSolicitudes::cancelar($request, $ctx, $id, (string) $motivo), 404, 'Solicitud no encontrada');
+
+            return response()->noContent();
+        });
+    }
+
+    private function reglas(): array
+    {
+        $maximo = VeolabWebSolicitudes::MAXIMO_MUESTRAS;
+
+        return [
+            'referencia'              => 'nullable|string|max:100',
+            'descripcion'             => 'nullable|string|max:255',
+            'observaciones'           => 'nullable|string|max:5000',
+            'urgente'                 => 'boolean',
+            'presupuesto'             => 'boolean',
+            'toma'                    => 'nullable|in:'.implode(',', VeolabWebSolicitudes::TOMAS),
+            'fecha_deseada'           => 'nullable|date_format:Y-m-d',
+            'franja'                  => 'nullable|string|max:255',
+            'lugar'                   => 'nullable|string|max:100',
+            'direccion'               => 'nullable|string|max:200',
+            'contacto'                => 'nullable|string|max:100',
+            'email'                   => 'nullable|email|max:255',
+            'telefono'                => 'nullable|string|max:40',
+            'punto'                   => 'nullable|string|max:300',
+            'lineas'                  => 'required|array|min:1|max:50',
+            'lineas.*.servicio'       => 'required|string|max:300',
+            'lineas.*.cantidad'       => "required|integer|between:1,{$maximo}",
+            'muestras'                => "required|array|min:1|max:{$maximo}",
+            'muestras.*.linea'        => 'required|integer|min:0',
+            'muestras.*.identificacion' => 'nullable|string|max:100',
+            'muestras.*.descripcion'  => 'nullable|string|max:255',
+            'muestras.*.tipo'         => 'nullable|string|max:100',
+            'muestras.*.punto'        => 'nullable|string|max:300',
+            'muestras.*.fecha_toma'   => 'nullable|date',
+            'muestras.*.campos'       => 'nullable|array',
+            'muestras.*.campos.*'     => 'nullable|max:2000',
+        ];
+    }
+
+    /** Una regla de negocio incumplida (servicio no disponible, falta un dato…) es un 422 con su mensaje. */
+    private function conReglas(callable $accion)
+    {
+        try {
+            return $accion();
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    private function contexto(Request $request): array
+    {
+        $ctx = VeolabWebSolicitudes::contexto($request->attributes->get('web_usuario'));
+        abort_if($ctx === null, 403, 'Sin acceso a Solicitudes');
+
+        return $ctx;
+    }
+}

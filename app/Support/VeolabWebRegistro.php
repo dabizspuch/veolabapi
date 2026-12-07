@@ -148,6 +148,40 @@ class VeolabWebRegistro
     }
 
     /**
+     * Suceso de auditoría de un cambio hecho desde la web (alta, modificación de fila o de campo),
+     * en la sesión de Veolab de esta sesión de la web, como SES_SucesoAuditoria: solo si el nivel
+     * de auditoría del laboratorio lo pide. Dentro de la transacción del cambio.
+     */
+    public static function suceso(Request $request, string $tipo, string $tabla, string $fila,
+        string $campo = '', ?string $nuevo = '', ?string $anterior = ''): void
+    {
+        $cuenta = $request->attributes->get('web_cuenta');
+        $usuario = $request->attributes->get('web_usuario');
+        if (! $cuenta || ! $usuario || ! VeolabAudit::enabled($tipo)) {
+            return;
+        }
+        self::abrir($request, $cuenta, $usuario, null);
+        $registro = $request->session()->get(self::CLAVE);
+        if (($registro['ses'] ?? null) === null) {
+            $registro['ses'] = self::nuevaSesion($usuario, self::observaciones($request));
+            $request->session()->put(self::CLAVE, $registro);
+        }
+
+        DB::connection('dynamic')->table('ACCAUD')->insert([
+            'AUDTFEC' => DB::raw('CURRENT_TIMESTAMP'),
+            'AUDCTIP' => $tipo,
+            'AUDCTAB' => mb_substr($tabla, 0, 6),
+            'AUDCFIL' => mb_substr($fila, 0, 50),
+            'AUDCCAM' => mb_substr($campo, 0, 13),
+            'AUDCVAM' => mb_substr((string) $nuevo, 0, 50),
+            'AUDCVAA' => mb_substr((string) $anterior, 0, 50),
+            'AUDCHAS' => '',
+            'SES2COD' => $registro['ses'],
+            'DEL2COD' => $registro['del'],
+        ]);
+    }
+
+    /**
      * Número de sesión de Veolab (DBS_Autoincremento de ACCSES en la delegación del usuario).
      * Si se auditan accesos, también su fila en ACCSES; un acceso fallido queda ya cerrado.
      */

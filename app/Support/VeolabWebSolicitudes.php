@@ -1,0 +1,1209 @@
+<?php
+
+namespace App\Support;
+
+use App\Exceptions\BusinessRuleException;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Solicitudes de clientes en Veolab Web (LABSOL, LABLSO, LABSOM, LABSMA), con
+ * las reglas de Veolab 3 (FichaSolicitud.frm, Solicitudes.frm, Solicitud.bas):
+ *
+ *  - Funcionalidad LAB_SOL (lectura o escritura) y módulo SOL activo.
+ *  - Usuario cliente (USUNTIP 1): las de su cliente y sus subclientes (como
+ *    en Informes). Con escritura puede pedir, editar y cancelar mientras la
+ *    solicitud está pendiente y no tiene operaciones. El laboratorio decide en
+ *    Veolab escritorio; en la web su personal solo consulta.
+ *  - Personal: las de su delegación y las comunes; con clientes asociados
+ *    (GRHCLI), solo las de esos clientes.
+ *  - Catálogo: servicios sin baja, de su delegación o comunes, visibles para
+ *    clientes (SERBWEB) y no exclusivos de otro cliente
+ *    (LAB_SQLFiltroClienteServicio).
+ *  - Precios (FAC_ObtenerPrecioServicio, del cliente o de su tarifa): solo si
+ *    el perfil no restringe precios (ACCPER.PERBPRE). Se guardan siempre en la
+ *    línea, calculados aquí: nunca se acepta el precio del navegador.
+ *  - Datos de las muestras (CargarCamposCliente): autodefinibles de operación
+ *    con AUTBWEB (los vinculados a servicios en LABAYS, solo en sus muestras) y
+ *    campos fijos de recolección marcados para el cliente. AUTBOBL: obligatorio.
+ *  - Al crearla, notificación L al personal con escritura en LAB_SOL
+ *    (COM_CrearNotificacionesSolicitud), si el laboratorio lo pide (CONBSOL).
+ *
+ * El estado que ve el cliente (fase) se calcula con el de sus operaciones.
+ * Requiere la conexión 'dynamic' apuntando a la BD del laboratorio.
+ */
+class VeolabWebSolicitudes
+{
+    public const POR_PAGINA = 25;
+
+    /** Máximo de muestras por solicitud (la web pinta una fila por muestra). */
+    public const MAXIMO_MUESTRAS = 300;
+
+    /** Formas de llegar la muestra (SOLCTOM): la trae, la envía, recogida, la toma el laboratorio. */
+    public const TOMAS = ['C', 'E', 'R', 'L'];
+
+    /** Campos fijos que el cliente nunca rellena (SOL_CAMPOS_FIJOS_SIN_CLIENTE). */
+    private const FIJOS_SIN_CLIENTE = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'PUMCDES', 'OPECCFR'];
+
+    /** Sugerencias de algunos campos fijos: tabla y columna (SQL.bas). */
+    private const SUGERENCIAS = ['OPECLUR' => ['LABLUG', 'LUGCVAL'], 'OPECENV' => ['LABENV', 'ENVCVAL'], 'OPECTEM' => ['LABTEM', 'TEMCVAL']];
+
+    /** Estado de la operación desde el que cuenta como recibida y como terminada (OPENEST). */
+    private const RECIBIDA = 1;
+    private const TERMINADA = 4;
+
+    /** Campos de la cabecera que se auditan al modificar: clave de la petición => columna. */
+    private const CAMPOS_CABECERA = [
+        'referencia' => 'SOLCREF', 'descripcion' => 'SOLCDES', 'observaciones' => 'SOLCOBS', 'toma' => 'SOLCTOM',
+        'urgente' => 'SOLBURG', 'presupuesto' => 'SOLBPRE', 'fecha_deseada' => 'SOLDDES', 'franja' => 'SOLCHOR',
+        'lugar' => 'SOLCLUR', 'direccion' => 'SOLCDIR', 'contacto' => 'SOLCCON', 'email' => 'SOLCEMA',
+        'telefono' => 'SOLCTEL', 'punto' => 'PUM2COD',
+    ];
+
+    // ------------------------------------------------------------------
+    // Contexto
+
+    /** Lo que puede hacer el usuario de Veolab (fila de ACCUSU), o null sin acceso a Solicitudes. */
+    public static function contexto(object $usuario): ?array
+    {
+        $db = DB::connection('dynamic');
+        if (! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'SOL')) {
+            return null;
+        }
+
+        $perfilDel = (string) ($usuario->PER2DEL ?? '');
+        $perfilCod = (int) ($usuario->PER2COD ?? 0);
+        $valor = (int) ($db->table('ACCPYF')->where('DEL3COD', $perfilDel)->where('PER3COD', $perfilCod)
+            ->where('FUN3COD', 'LAB_SOL')->value('PYFNACC') ?? 0);
+        $acceso = VeolabPermissions::access($valor);
+        if ($acceso === null) {
+            return null;
+        }
+
+        $tipo = (int) $usuario->USUNTIP;
+        $cliente = $tipo === 1 ? [(string) $usuario->CLI2DEL, (string) $usuario->CLI2COD] : null;
+        $perfil = $db->table('ACCPER')->where('DEL3COD', $perfilDel)->where('PER1COD', $perfilCod)->first(['PERBPRE']);
+
+        // Personal con clientes asociados: solo los suyos (SES_ClienteAsociado; sin ausencias)
+        $asociados = null;
+        if ($tipo === 0 && ($usuario->EMP2COD ?? null) !== null) {
+            $lista = $db->table('GRHCLI')->where('EMP3DEL', (string) $usuario->EMP2DEL)->where('EMP3COD', (int) $usuario->EMP2COD)
+                ->get(['CLI3DEL', 'CLI3COD'])->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
+            $asociados = $lista === [] ? null : $lista;
+        }
+
+        return [
+            'tipo'       => $tipo,
+            'cliente'    => $cliente,
+            'clientes'   => $cliente === null ? null : VeolabWebInformes::conSubclientes($cliente),
+            'asociados'  => $asociados,
+            'delegacion' => (string) $usuario->DEL3COD,
+            'usuario'    => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
+            // Pedir, editar y cancelar: solo clientes con escritura (el laboratorio decide en el escritorio)
+            'escritura'  => $tipo === 1 && $acceso === 'E' && $cliente[1] !== '',
+            'precios'    => ($perfil->PERBPRE ?? '') !== 'T',
+        ];
+    }
+
+    /** ¿Ve solicitudes de varios clientes? Entonces necesita saber de cuál es cada una. */
+    public static function verCliente(array $ctx): bool
+    {
+        return $ctx['clientes'] === null || count($ctx['clientes']) > 1;
+    }
+
+    // ------------------------------------------------------------------
+    // Consulta
+
+    /** Solicitudes que puede ver el usuario (alias SOL). */
+    private static function solicitudes(array $ctx): Builder
+    {
+        $q = DB::connection('dynamic')->table('LABSOL as SOL');
+
+        if ($ctx['clientes'] !== null) {
+            self::deClientes($q, $ctx['clientes']);
+        } else {
+            if ($ctx['delegacion'] !== '') {
+                $q->whereIn('SOL.DEL3COD', ['', $ctx['delegacion']]);
+            }
+            if ($ctx['asociados'] !== null) {
+                self::deClientes($q, $ctx['asociados']);
+            }
+        }
+
+        return $q;
+    }
+
+    private static function deClientes(Builder $q, array $clientes): void
+    {
+        $q->where(function ($w) use ($clientes) {
+            foreach ($clientes as [$del, $cod]) {
+                $w->orWhere(fn ($o) => $o->where('SOL.CLI2DEL', $del)->where('SOL.CLI2COD', $cod));
+            }
+        });
+    }
+
+    /** Recuento de muestras (no descartadas) de la solicitud SOL, con una condición sobre su operación. */
+    private static function cuentaMuestras(string $condicionOperacion = ''): string
+    {
+        $base = 'SELECT COUNT(*) FROM LABSOM M';
+        if ($condicionOperacion !== '') {
+            $base .= ' JOIN LABOPE O ON (O.DEL3COD = M.OPE2DEL AND O.OPE1SER = M.OPE2SER AND O.OPE1COD = M.OPE2COD)';
+        }
+        $base .= " WHERE M.SOL3DEL = SOL.DEL3COD AND M.SOL3SER = SOL.SOL1SER AND M.SOL3COD = SOL.SOL1COD AND (M.SOMBDES IS NULL OR M.SOMBDES <> 'T')";
+
+        return '('.$base.($condicionOperacion !== '' ? ' AND ('.$condicionOperacion.')' : '').')';
+    }
+
+    private static function recibidas(): string
+    {
+        return self::cuentaMuestras("O.OPENEST >= ".self::RECIBIDA." OR O.OPEBANU = 'T'");
+    }
+
+    private static function terminadas(): string
+    {
+        return self::cuentaMuestras("O.OPENEST >= ".self::TERMINADA." OR O.OPEBANU = 'T'");
+    }
+
+    /** Aceptada con todas sus muestras terminadas (las anuladas cuentan como terminadas). */
+    private static function condicionTerminada(): string
+    {
+        return "(SOL.SOLCEST = 'A' AND ".self::cuentaMuestras().' > 0 AND '.self::terminadas().' >= '.self::cuentaMuestras().')';
+    }
+
+    /** Página del listado. Filtros: grupo (en_curso, terminadas, cerradas), q, cliente, desde, hasta. */
+    public static function listado(array $ctx, array $filtros, int $pagina): array
+    {
+        $q = self::solicitudes($ctx);
+
+        $terminada = self::condicionTerminada();
+        match ($filtros['grupo'] ?? '') {
+            'en_curso'   => $q->whereRaw("(SOL.SOLCEST = 'P' OR (SOL.SOLCEST = 'A' AND NOT {$terminada}))"),
+            'terminadas' => $q->whereRaw($terminada),
+            'cerradas'   => $q->whereIn('SOL.SOLCEST', ['R', 'C']),
+            default      => null,
+        };
+
+        $texto = trim((string) ($filtros['q'] ?? ''));
+        if ($texto !== '') {
+            $like = '%'.addcslashes($texto, '%_\\').'%';
+            $q->where(function ($w) use ($like, $texto) {
+                $w->where('SOL.SOLCREF', 'like', $like)->orWhere('SOL.SOLCDES', 'like', $like);
+                if (ctype_digit($texto)) {
+                    $w->orWhere('SOL.SOL1COD', (int) $texto);
+                }
+            });
+        }
+        if (($filtros['cliente'] ?? '') !== '' && self::verCliente($ctx)) {
+            $clave = VeolabWebInformes::claveDe((string) $filtros['cliente'], 2);
+            if ($clave === null) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->where('SOL.CLI2DEL', (string) $clave[0])->where('SOL.CLI2COD', (string) $clave[1]);
+            }
+        }
+        foreach (['desde' => '>=', 'hasta' => '<'] as $filtro => $operador) {
+            $dia = (string) ($filtros[$filtro] ?? '');
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dia)) {
+                $q->where('SOL.SOLTFEC', $operador, $filtro === 'hasta' ? date('Y-m-d', strtotime($dia.' +1 day')) : $dia);
+            }
+        }
+
+        $orden = ['codigo' => 'SOL.SOL1COD', 'fecha' => 'SOL.SOLTFEC', 'referencia' => 'SOL.SOLCREF'];
+        $sentido = ($filtros['sentido'] ?? '') === 'asc' ? 'asc' : 'desc';
+        $campo = $orden[$filtros['orden'] ?? ''] ?? 'SOL.SOLTFEC';
+        $q->orderBy($campo, $sentido)->orderBy('SOL.SOL1COD', $sentido);
+
+        $filas = self::seleccionar($q)->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get();
+        $hayMas = $filas->count() > self::POR_PAGINA;
+        $filas = $filas->take(self::POR_PAGINA);
+
+        $importes = $ctx['precios'] ? self::importes($filas->all()) : [];
+
+        return [
+            'data' => $filas->map(fn ($s) => self::resumenFila($ctx, $s, $importes))->values()->all(),
+            'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas],
+        ];
+    }
+
+    private static function seleccionar(Builder $q): Builder
+    {
+        return $q->leftJoin('SINCLI as CLI', function ($j) {
+            $j->on('CLI.DEL3COD', '=', 'SOL.CLI2DEL')->on('CLI.CLI1COD', '=', 'SOL.CLI2COD');
+        })->select([
+            'SOL.*', 'CLI.CLICNOM',
+            DB::raw(self::cuentaMuestras().' as MUESTRAS'),
+            DB::raw(self::cuentaMuestras('1 = 1').' as CON_OPERACION'),
+            DB::raw(self::recibidas().' as RECIBIDAS'),
+            DB::raw(self::terminadas().' as TERMINADAS'),
+        ]);
+    }
+
+    private static function resumenFila(array $ctx, object $s, array $importes): array
+    {
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+        $fila = [
+            'id'          => VeolabWebInformes::id($clave),
+            'codigo'      => VeolabCodes::format('LABSOL', (string) $s->SOL1COD, (string) $s->DEL3COD, (string) $s->SOL1SER),
+            'fecha'       => self::fechaHora($s->SOLTFEC),
+            'referencia'  => (string) ($s->SOLCREF ?? ''),
+            'descripcion' => (string) ($s->SOLCDES ?? ''),
+            'estado'      => (string) ($s->SOLCEST ?? 'P'),
+            'fase'        => self::fase($s),
+            'urgente'     => ($s->SOLBURG ?? '') === 'T',
+            'muestras'    => [
+                'total'      => (int) $s->MUESTRAS,
+                'recibidas'  => (int) $s->RECIBIDAS,
+                'terminadas' => (int) $s->TERMINADAS,
+            ],
+        ];
+        if (self::verCliente($ctx)) {
+            $fila['cliente'] = trim((string) ($s->CLICNOM ?? '')) ?: (string) $s->CLI2COD;
+        }
+        if ($ctx['precios']) {
+            $fila['importe'] = $importes[implode("\x1B", $clave)] ?? 0.0;
+        }
+
+        return $fila;
+    }
+
+    /**
+     * Estado que ve el cliente: pendiente, rechazada, cancelada, presupuesto (aceptada como
+     * presupuesto), toma_prevista, aceptada (sin muestras recibidas), en_analisis o terminada.
+     */
+    private static function fase(object $s): string
+    {
+        return match ((string) ($s->SOLCEST ?? 'P')) {
+            'R'     => 'rechazada',
+            'C'     => 'cancelada',
+            'A'     => match (true) {
+                ($s->SOLCDST ?? '') === 'P'                                       => 'presupuesto',
+                ($s->SOLCDST ?? '') === 'T' && (int) $s->CON_OPERACION === 0      => 'toma_prevista',
+                (int) $s->MUESTRAS > 0 && (int) $s->TERMINADAS >= (int) $s->MUESTRAS => 'terminada',
+                (int) $s->RECIBIDAS > 0                                           => 'en_analisis',
+                default                                                           => 'aceptada',
+            },
+            default => 'pendiente',
+        };
+    }
+
+    /** Importe estimado de cada solicitud (FAC_CalcularTotalLinea de sus líneas), por clave. */
+    private static function importes(array $filas): array
+    {
+        if ($filas === []) {
+            return [];
+        }
+        $lineas = DB::connection('dynamic')->table('LABLSO')->where(function ($w) use ($filas) {
+            foreach ($filas as $s) {
+                $w->orWhere(fn ($o) => $o->where('SOL3DEL', $s->DEL3COD)->where('SOL3SER', $s->SOL1SER)->where('SOL3COD', $s->SOL1COD));
+            }
+        })->get(['SOL3DEL', 'SOL3SER', 'SOL3COD', 'LSONPRE', 'LSOCDTO', 'LSONCAN']);
+
+        $total = [];
+        foreach ($lineas as $l) {
+            $clave = implode("\x1B", [(string) $l->SOL3DEL, (string) $l->SOL3SER, (int) $l->SOL3COD]);
+            $total[$clave] = round(($total[$clave] ?? 0) + self::totalLinea((float) $l->LSONPRE, (string) $l->LSOCDTO, (float) $l->LSONCAN), 2);
+        }
+
+        return $total;
+    }
+
+    /** FAC_CalcularTotalLinea: precio × cantidad menos el descuento («10%» o importe), a dos decimales. */
+    public static function totalLinea(float $precio, string $descuento, float $cantidad): float
+    {
+        $importe = $precio * $cantidad;
+        $descuento = trim($descuento);
+        if ($descuento !== '') {
+            $porcentaje = str_contains($descuento, '%');
+            $valor = VeolabFormat::toDouble(trim(str_replace('%', '', $descuento))) ?? 0.0;
+            $importe -= $porcentaje ? $importe * $valor / 100 : $valor;
+        }
+
+        return round($importe, 2);
+    }
+
+    /** La solicitud con ese id si el usuario la ve, o null. */
+    private static function buscar(array $ctx, string $id): ?object
+    {
+        $clave = VeolabWebInformes::claveDeId($id);
+        if ($clave === null || count($clave) !== 3 || ! is_int($clave[2])) {
+            return null;
+        }
+
+        return self::seleccionar(self::solicitudes($ctx))
+            ->where('SOL.DEL3COD', (string) $clave[0])->where('SOL.SOL1SER', (string) $clave[1])->where('SOL.SOL1COD', $clave[2])
+            ->first();
+    }
+
+    /** Ficha de la solicitud, o null si no existe o no la ve. */
+    public static function ficha(array $ctx, string $id, int $idioma): ?array
+    {
+        $s = self::buscar($ctx, $id);
+        if (! $s) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+        $donde = fn (Builder $q) => $q->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2]);
+
+        $lineas = $donde($db->table('LABLSO'))->orderBy('LSO1COD')->get();
+        $muestras = $donde($db->table('LABSOM as M'))
+            ->leftJoin('LABOPE as O', function ($j) {
+                $j->on('O.DEL3COD', '=', 'M.OPE2DEL')->on('O.OPE1SER', '=', 'M.OPE2SER')->on('O.OPE1COD', '=', 'M.OPE2COD');
+            })
+            ->orderBy('M.SOM1COD')
+            ->get(['M.*', 'O.OPENEST', 'O.OPEBANU']);
+        $valores = [];
+        foreach ($donde($db->table('LABSMA'))->get() as $v) {
+            $valores[(int) $v->SOM3COD][VeolabWebInformes::id([(string) $v->AUT3DEL, (int) $v->AUT3COD])] = (string) $v->SMACVAL;
+        }
+        $puntos = self::nombresPuntos((string) $s->CLI2DEL, (string) $s->CLI2COD);
+        $campos = self::campos((string) $s->DEL3COD, $idioma);
+
+        $resumen = self::resumenFila($ctx, $s, $ctx['precios'] ? self::importes([$s]) : []);
+        $lineaPorNumero = [];
+        $listaLineas = [];
+        foreach ($lineas as $l) {
+            $linea = [
+                'numero'   => (int) $l->LSO1COD,
+                'servicio' => ($l->LSOCTIP ?? 'S') === 'S' && $l->SER2COD !== null
+                    ? VeolabWebInformes::id([(string) $l->SER2DEL, (string) $l->SER2COD]) : null,
+                'nombre'   => (string) ($l->LSOCDES ?? ''),
+                'cantidad' => (float) $l->LSONCAN,
+            ];
+            if ($ctx['precios']) {
+                $linea['precio'] = (float) $l->LSONPRE;
+                $linea['descuento'] = (string) ($l->LSOCDTO ?? '');
+                $linea['importe'] = self::totalLinea((float) $l->LSONPRE, (string) $l->LSOCDTO, (float) $l->LSONCAN);
+            }
+            $lineaPorNumero[(int) $l->LSO1COD] = $linea;
+            $listaLineas[] = $linea;
+        }
+
+        $listaMuestras = [];
+        foreach ($muestras as $m) {
+            $operacion = $m->OPE2COD !== null ? [
+                'id'     => VeolabWebInformes::id([(string) $m->OPE2DEL, (string) $m->OPE2SER, (int) $m->OPE2COD]),
+                'codigo' => VeolabCodes::format('LABOPE', (string) $m->OPE2COD, (string) $m->OPE2DEL, (string) $m->OPE2SER),
+                'estado' => $m->OPENEST !== null ? (int) $m->OPENEST : null,
+                'anulada' => ($m->OPEBANU ?? '') === 'T',
+            ] : null;
+            $listaMuestras[] = [
+                'numero'         => (int) $m->SOM1COD,
+                'linea'          => $m->LSO2COD !== null ? (int) $m->LSO2COD : null,
+                'servicio'       => $lineaPorNumero[(int) $m->LSO2COD]['servicio'] ?? null,
+                'identificacion' => (string) ($m->SOMCIDE ?? ''),
+                'descripcion'    => (string) ($m->SOMCDES ?? ''),
+                'tipo'           => (string) ($m->SOMCTIM ?? ''),
+                'punto'          => $m->PUM2COD !== null ? self::idPunto((string) $s->CLI2DEL, (string) $s->CLI2COD, (int) $m->PUM2COD) : null,
+                'punto_nombre'   => $m->PUM2COD !== null ? ($puntos[(int) $m->PUM2COD] ?? '') : '',
+                'fecha_toma'     => self::fechaHora($m->SOMTTOM),
+                'campos'         => self::valoresParaWeb($valores[(int) $m->SOM1COD] ?? [], $campos),
+                'descartada'     => ($m->SOMBDES ?? '') === 'T',
+                'operacion'      => $operacion,
+            ];
+        }
+
+        $editable = self::editable($ctx, $s);
+
+        return $resumen + [
+            'cliente_id'    => VeolabWebInformes::id([(string) $s->CLI2DEL, (string) $s->CLI2COD]),
+            'observaciones' => (string) ($s->SOLCOBS ?? ''),
+            'presupuesto'   => ($s->SOLBPRE ?? '') === 'T',
+            'motivo'        => (string) ($s->SOLCMOT ?? ''),
+            'destino'       => ($s->SOLCEST ?? '') === 'A' ? ((string) ($s->SOLCDST ?? '') ?: 'O') : null,
+            'decision'      => self::fechaHora($s->SOLTDEC),
+            'punto'         => $s->PUM2COD !== null ? self::idPunto((string) $s->CLI2DEL, (string) $s->CLI2COD, (int) $s->PUM2COD) : null,
+            'punto_nombre'  => $s->PUM2COD !== null ? ($puntos[(int) $s->PUM2COD] ?? '') : '',
+            'entrega'       => [
+                'toma'          => (string) ($s->SOLCTOM ?? ''),
+                'fecha_deseada' => $s->SOLDDES !== null ? substr((string) $s->SOLDDES, 0, 10) : null,
+                'franja'        => (string) ($s->SOLCHOR ?? ''),
+                'lugar'         => (string) ($s->SOLCLUR ?? ''),
+                'direccion'     => (string) ($s->SOLCDIR ?? ''),
+                'contacto'      => (string) ($s->SOLCCON ?? ''),
+                'email'         => (string) ($s->SOLCEMA ?? ''),
+                'telefono'      => (string) ($s->SOLCTEL ?? ''),
+            ],
+            'lineas'        => $listaLineas,
+            'muestras_detalle' => $listaMuestras,
+            'campos'        => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
+            'puede'         => ['editar' => $editable, 'cancelar' => $editable, 'repetir' => (bool) $ctx['escritura']],
+        ];
+    }
+
+    /** ¿Puede el usuario editar o cancelar la solicitud? Pendiente, sin operaciones y cliente suyo. */
+    private static function editable(array $ctx, object $s): bool
+    {
+        return $ctx['escritura'] && ($s->SOLCEST ?? 'P') === 'P' && (int) $s->CON_OPERACION === 0
+            && in_array([(string) $s->CLI2DEL, (string) $s->CLI2COD], $ctx['clientes'] ?? [], true);
+    }
+
+    // ------------------------------------------------------------------
+    // Catálogo, campos y puntos
+
+    /**
+     * Lo necesario para pedir: servicios del catálogo con su precio (si los ve), campos de las
+     * muestras, puntos de muestreo y contacto propuesto del cliente. $clienteId: uno de sus
+     * clientes (por defecto, el suyo).
+     */
+    public static function catalogo(array $ctx, ?string $clienteId, int $idioma): ?array
+    {
+        $cliente = self::clienteElegido($ctx, $clienteId);
+        if ($cliente === null) {
+            return null;
+        }
+        $delegacion = $ctx['delegacion'];
+        $campos = self::campos($delegacion, $idioma);
+        $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
+
+        $servicios = [];
+        foreach (self::servicios($delegacion, $cliente) as $s) {
+            $id = VeolabWebInformes::id([(string) $s->DEL3COD, (string) $s->SER1COD]);
+            $servicio = [
+                'id'                => $id,
+                'codigo'            => (string) $s->SER1COD,
+                'nombre'            => self::nombreServicio($s),
+                'texto'             => (string) ($s->SERCDEW ?? ''),
+                'toma_laboratorio'  => ($s->SERBTOM ?? '') === 'F',
+                'campos'            => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, (string) $s->DEL3COD, (string) $s->SER1COD))),
+            ];
+            if ($precios) {
+                [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
+                $servicio['precio'] = (float) $precio;
+                $servicio['descuento'] = (string) $descuento;
+            }
+            $servicios[] = $servicio;
+        }
+
+        $clientes = null;
+        if (count($ctx['clientes'] ?? []) > 1) {
+            $nombres = DB::connection('dynamic')->table('SINCLI')->where(function ($w) use ($ctx) {
+                foreach ($ctx['clientes'] as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('CLI1COD', $cod));
+                }
+            })->get(['DEL3COD', 'CLI1COD', 'CLICNOM'])->keyBy(fn ($c) => $c->DEL3COD."\x1B".$c->CLI1COD);
+            $clientes = array_map(fn ($c) => [
+                'id'     => VeolabWebInformes::id($c),
+                'nombre' => trim((string) ($nombres[$c[0]."\x1B".$c[1]]->CLICNOM ?? '')) ?: $c[1],
+            ], $ctx['clientes']);
+        }
+
+        return [
+            'cliente'   => VeolabWebInformes::id($cliente),
+            'clientes'  => $clientes,
+            'servicios' => $servicios,
+            'campos'    => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
+            'puntos'    => collect(self::nombresPuntos($cliente[0], $cliente[1]))
+                ->map(fn ($nombre, $cod) => ['id' => self::idPunto($cliente[0], $cliente[1], (int) $cod), 'nombre' => $nombre])
+                ->values()->all(),
+            'contacto'  => self::contactoCliente($cliente),
+            'precios'   => $ctx['precios'],
+        ];
+    }
+
+    /** El cliente elegido entre los suyos (por defecto, el suyo), o null si no es de los suyos. */
+    private static function clienteElegido(array $ctx, ?string $clienteId): ?array
+    {
+        if ($ctx['clientes'] === null) {
+            return null;
+        }
+        if ($clienteId === null || $clienteId === '') {
+            return $ctx['clientes'][0];
+        }
+        $clave = VeolabWebInformes::claveDe($clienteId, 2);
+        if ($clave === null) {
+            return null;
+        }
+        $clave = [(string) $clave[0], (string) $clave[1]];
+
+        return in_array($clave, $ctx['clientes'], true) ? $clave : null;
+    }
+
+    /** Servicios del catálogo para el cliente (ServiciosSel con booSoloVisiblesCliente). */
+    private static function servicios(string $delegacion, array $cliente, ?array $solo = null): array
+    {
+        $q = DB::connection('dynamic')->table('LABSER')
+            ->where(fn ($w) => $w->whereNull('SERBBAJ')->orWhere('SERBBAJ', '<>', 'T'))
+            ->where('SERBWEB', 'T')
+            ->where(fn ($w) => $w->whereNull('CLI2COD')->orWhere('CLI2COD', '')
+                ->orWhere(fn ($o) => $o->where('CLI2DEL', $cliente[0])->where('CLI2COD', $cliente[1])));
+        if ($delegacion !== '') {
+            $q->whereIn('DEL3COD', ['', $delegacion]);
+        }
+        if ($solo !== null) {
+            $q->where(function ($w) use ($solo) {
+                foreach ($solo as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
+                }
+            });
+        }
+
+        return $q->orderByRaw("COALESCE(NULLIF(SERCNOI, ''), SERCNOM)")
+            ->get(['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM'])->all();
+    }
+
+    /** Nombre para el cliente (SERCNOI) o, si no lo tiene, el interno. */
+    private static function nombreServicio(object $s): string
+    {
+        return trim((string) ($s->SERCNOI ?? '')) ?: (string) $s->SERCNOM;
+    }
+
+    /** Contexto de precios del cliente (VeolabOperationServices::servicePrice). */
+    private static function contextoPrecios(array $cliente): object
+    {
+        $db = DB::connection('dynamic');
+        $config = $db->table('LABCON')->where('CON1COD', 1)->first(['CONBTAR']);
+        $cli = $db->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->first(['TAR2DEL', 'TAR2COD']);
+
+        return (object) [
+            'perTariff'   => $config && $config->CONBTAR === 'T',
+            'clientDel'   => $cliente[0],
+            'clientCode'  => $cliente[1],
+            'tariffDel'   => (string) ($cli->TAR2DEL ?? ''),
+            'tariffCode'  => (int) ($cli->TAR2COD ?? 0) > 0 ? (string) $cli->TAR2COD : '',
+            'budget'      => null,
+        ];
+    }
+
+    /**
+     * Campos que se piden al cliente en cada muestra (CargarCamposCliente), por id:
+     * ['def' => fila de LABAUT, 'fijo' => código del campo fijo o null, 'nombre', 'tipo',
+     *  'opciones', 'obligatorio', 'servicios' => [[del, cod]] de LABAYS (vacío = todos)].
+     */
+    private static function campos(string $delegacion, int $idioma): array
+    {
+        $db = DB::connection('dynamic');
+        $delegaciones = array_unique(['', $delegacion]);
+        $filas = $db->table('LABAUT')
+            ->where('AUTCTIP', 'O')
+            ->whereIn('DEL3COD', $delegaciones)
+            ->where(fn ($w) => $w->whereNull('AUTBBAJ')->orWhere('AUTBBAJ', '<>', 'T'))
+            ->where(fn ($w) => $w->whereNull('AUTBCAT')->orWhere('AUTBCAT', '<>', 'T'))
+            ->where(fn ($w) => $w->where('AUTBWEB', 'T')->orWhere('AUTCTDD', 'X'))
+            ->orderBy('AUTNORD')->orderBy('AUT1COD')
+            ->get(['DEL3COD', 'AUT1COD', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBWEB', 'AUTBOBL', 'AUTCPRE', 'AUTNORD']);
+
+        // Campos fijos: la fila de la delegación manda sobre la común
+        $fijos = [];
+        foreach ($filas as $f) {
+            if ($f->AUTCTDD !== 'X') {
+                continue;
+            }
+            $codigo = strtoupper(trim((string) $f->AUTCFOR));
+            if (! isset($fijos[$codigo]) || $f->DEL3COD !== '') {
+                $fijos[$codigo] = $f;
+            }
+        }
+        $nombresFijos = $fijos === [] ? [] : VeolabLanguage::texts(array_map(fn ($c) => 'CAM_LABOPE'.$c, array_keys($fijos)), $idioma);
+
+        $servicios = [];
+        foreach ($db->table('LABAYS')->whereIn('AUT3DEL', $delegaciones)->get() as $r) {
+            $servicios[$r->AUT3DEL."\x1B".(int) $r->AUT3COD][] = [(string) $r->SER3DEL, (string) $r->SER3COD];
+        }
+
+        $campos = [];
+        foreach ($filas as $f) {
+            $esFijo = $f->AUTCTDD === 'X';
+            $codigo = strtoupper(trim((string) $f->AUTCFOR));
+            if ($esFijo) {
+                if (($fijos[$codigo] ?? null) !== $f || $f->AUTBWEB !== 'T' || in_array($codigo, self::FIJOS_SIN_CLIENTE, true)) {
+                    continue;
+                }
+            } elseif ($f->AUTCTDD === 'F') {
+                continue; // Ficheros: no se piden al cliente
+            }
+
+            $id = VeolabWebInformes::id([(string) $f->DEL3COD, (int) $f->AUT1COD]);
+            $campos[$id] = [
+                'id'          => $id,
+                'def'         => $f,
+                'fijo'        => $esFijo ? $codigo : null,
+                'nombre'      => $esFijo ? ($nombresFijos['CAM_LABOPE'.$codigo] ?? $codigo) : (string) $f->AUTCNOM,
+                'tipo'        => $esFijo ? self::tipoFijo($codigo) : self::tipoAutodefinible((string) $f->AUTCTDD),
+                'opciones'    => $esFijo ? self::sugerencias($codigo) : self::opciones($f),
+                'obligatorio' => $f->AUTBOBL === 'T',
+                'predeterminado' => self::predeterminado($f),
+                'servicios'   => $esFijo ? [] : ($servicios[$f->DEL3COD."\x1B".(int) $f->AUT1COD] ?? []),
+            ];
+        }
+
+        return $campos;
+    }
+
+    /** Fechas: cuarta letra D; números: N; el resto, texto. */
+    private static function tipoFijo(string $codigo): string
+    {
+        return match (substr($codigo, 3, 1)) {
+            'D'     => 'fecha',
+            'N'     => 'numero',
+            default => 'texto',
+        };
+    }
+
+    private static function tipoAutodefinible(string $tipo): string
+    {
+        return match ($tipo) {
+            'N'      => 'numero',
+            'D', 'V' => 'fecha',
+            'S'      => 'lista',
+            'E'      => 'extenso',
+            default  => 'texto',
+        };
+    }
+
+    /** Valores de un seleccionable (AUTCFOR separado por ; o, si no hay, por comas). */
+    private static function opciones(object $f): array
+    {
+        if ($f->AUTCTDD !== 'S') {
+            return [];
+        }
+        $lista = (string) $f->AUTCFOR;
+        $partes = explode(str_contains($lista, ';') ? ';' : ',', $lista);
+
+        return array_values(array_filter(array_map('trim', $partes), fn ($v) => $v !== ''));
+    }
+
+    /** Sugerencias de lugar, envase y temperatura (texto libre permitido). */
+    private static function sugerencias(string $codigo): array
+    {
+        if (! isset(self::SUGERENCIAS[$codigo])) {
+            return [];
+        }
+        [$tabla, $columna] = self::SUGERENCIAS[$codigo];
+
+        return DB::connection('dynamic')->table($tabla)->whereNotNull($columna)->where($columna, '<>', '')
+            ->orderBy($columna)->distinct()->limit(200)->pluck($columna)->map(fn ($v) => (string) $v)->all();
+    }
+
+    /** Valor predeterminado (AUTCPRE), salvo las fórmulas (empiezan por =), que se dejan a la operación. */
+    private static function predeterminado(object $f): string
+    {
+        $valor = trim((string) ($f->AUTCPRE ?? ''));
+
+        return str_starts_with($valor, '=') ? '' : $valor;
+    }
+
+    /** CampoAplicable: sin servicios vinculados vale para todas las muestras; si no, solo para las de esos servicios. */
+    private static function campoAplicable(array $campo, string $serDel, string $serCod): bool
+    {
+        return $campo['servicios'] === [] || in_array([$serDel, $serCod], $campo['servicios'], true);
+    }
+
+    private static function campoParaWeb(array $c): array
+    {
+        return [
+            'id'             => $c['id'],
+            'nombre'         => $c['nombre'],
+            'tipo'           => $c['tipo'],
+            'opciones'       => $c['opciones'],
+            'libre'          => $c['fijo'] !== null || $c['tipo'] !== 'lista', // el seleccionable de Veolab admite texto libre
+            'obligatorio'    => $c['obligatorio'],
+            'predeterminado' => $c['predeterminado'],
+        ];
+    }
+
+    /** Valores guardados (texto de Veolab) para la web; las fechas, en AAAA-MM-DD si se reconocen. */
+    private static function valoresParaWeb(array $valores, array $campos): array
+    {
+        $salida = [];
+        foreach ($valores as $id => $texto) {
+            if (($campos[$id]['tipo'] ?? '') === 'fecha') {
+                $texto = VeolabCustomFields::isoDate($texto) ?? $texto;
+            }
+            $salida[$id] = $texto;
+        }
+
+        return $salida;
+    }
+
+    /** Puntos de muestreo en vigor del cliente: PUM1COD => nombre. */
+    private static function nombresPuntos(string $del, string $cod): array
+    {
+        return DB::connection('dynamic')->table('LABPUM')->where('DEL3COD', $del)->where('CLI3COD', $cod)
+            ->where(fn ($w) => $w->whereNull('PUMBBAJ')->orWhere('PUMBBAJ', '<>', 'T'))
+            ->orderBy('PUMCDES')->get(['PUM1COD', 'PUMCDES'])
+            ->mapWithKeys(fn ($p) => [(int) $p->PUM1COD => trim((string) $p->PUMCDES) ?: (string) $p->PUM1COD])->all();
+    }
+
+    private static function idPunto(string $del, string $cli, int $punto): string
+    {
+        return VeolabWebInformes::id([$del, $cli, $punto]);
+    }
+
+    /** Contacto, email, teléfono y dirección propuestos (ClienteCambiado, DireccionCliente). */
+    private static function contactoCliente(array $cliente): array
+    {
+        $c = DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->first();
+        if (! $c) {
+            return ['contacto' => '', 'email' => '', 'telefono' => '', 'direccion' => ''];
+        }
+        $primera = '';
+        $direccion = '';
+        for ($i = 1; $i <= 3; $i++) {
+            $dir = trim((string) ($c->{'CLICDI'.$i} ?? ''));
+            if ($dir === '') {
+                continue;
+            }
+            $poblacion = trim(trim((string) ($c->{'CLICCO'.$i} ?? '')).' '.trim((string) ($c->{'CLICPO'.$i} ?? '')));
+            if ($poblacion !== '') {
+                $dir .= ', '.$poblacion;
+            }
+            $provincia = trim((string) ($c->{'CLICPR'.$i} ?? ''));
+            if ($provincia !== '' && $provincia !== trim((string) ($c->{'CLICPO'.$i} ?? ''))) {
+                $dir .= ' ('.$provincia.')';
+            }
+            if (($c->{'CLIBDF'.$i} ?? '') !== 'T') {
+                $direccion = $dir;
+                break;
+            }
+            $primera = $primera ?: $dir;
+        }
+
+        return [
+            'contacto'  => mb_substr(trim((string) ($c->CLICPEC ?? '')), 0, 100),
+            'email'     => mb_substr(trim(explode(';', (string) ($c->CLICEMA ?? ''))[0]), 0, 255),
+            'telefono'  => mb_substr(trim((string) ($c->CLICTEL ?? '')), 0, 40),
+            'direccion' => mb_substr($direccion ?: $primera, 0, 200),
+        ];
+    }
+
+    // ------------------------------------------------------------------
+    // Pedir, editar y cancelar
+
+    /** Crea la solicitud (origen W, pendiente) y devuelve su id. $datos ya validados por el controlador. */
+    public static function crear(Request $request, array $ctx, array $datos, int $idioma): string
+    {
+        if (! $ctx['escritura']) {
+            throw new BusinessRuleException('No puedes pedir análisis');
+        }
+        $cliente = self::clienteElegido($ctx, $datos['cliente'] ?? null)
+            ?? throw new BusinessRuleException('El cliente no es válido');
+        $delegacion = $ctx['delegacion'];
+        $preparado = self::preparar($ctx, $cliente, $delegacion, $datos, $idioma);
+
+        $db = DB::connection('dynamic');
+
+        return $db->transaction(function () use ($request, $ctx, $cliente, $delegacion, $datos, $preparado, $db) {
+            $serie = self::serie($delegacion);
+            do {
+                $codigo = VeolabCodes::next('LABSOL', $serie, $delegacion);
+            } while ($db->table('LABSOL')->where('DEL3COD', $delegacion)->where('SOL1SER', $serie)->where('SOL1COD', $codigo)->exists());
+
+            $tarifa = $db->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->first(['TAR2DEL', 'TAR2COD']);
+            $db->table('LABSOL')->insert(self::columnasCabecera($datos, $preparado) + [
+                'DEL3COD' => $delegacion,
+                'SOL1SER' => $serie,
+                'SOL1COD' => $codigo,
+                'SOLTFEC' => now()->format('Y-m-d H:i:s'),
+                'SOLCORI' => 'W',
+                'SOLCEST' => 'P',
+                'CLI2DEL' => $cliente[0],
+                'CLI2COD' => $cliente[1],
+                'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
+                'TAR2COD' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (int) $tarifa->TAR2COD : null,
+                'USU2DEL' => $ctx['usuario'][0],
+                'USU2COD' => $ctx['usuario'][1],
+            ]);
+            $clave = [$delegacion, $serie, $codigo];
+            self::guardarDetalle($clave, $preparado);
+
+            $fila = VeolabCodes::format('LABSOL', (string) $codigo, $delegacion, $serie);
+            VeolabWebRegistro::suceso($request, VeolabAudit::INSERCION, 'LABSOL', $fila);
+            self::notificarNueva($clave, $cliente, (string) ($datos['descripcion'] ?? ''), $ctx['usuario']);
+
+            return VeolabWebInformes::id($clave);
+        });
+    }
+
+    /** Sustituye los datos de una solicitud pendiente y sin operaciones. */
+    public static function editar(Request $request, array $ctx, string $id, array $datos, int $idioma): bool
+    {
+        $s = self::buscar($ctx, $id);
+        if (! $s) {
+            return false;
+        }
+        if (! self::editable($ctx, $s)) {
+            throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
+        }
+        $cliente = [(string) $s->CLI2DEL, (string) $s->CLI2COD];
+        $preparado = self::preparar($ctx, $cliente, (string) $s->DEL3COD, $datos, $idioma);
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+
+        DB::connection('dynamic')->transaction(function () use ($request, $ctx, $s, $clave, $datos, $preparado) {
+            $db = DB::connection('dynamic');
+            $actual = $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])
+                ->lockForUpdate()->first();
+            $conOperacion = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
+                ->whereNotNull('OPE2COD')->exists();
+            if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
+                throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
+            }
+
+            $nuevas = self::columnasCabecera($datos, $preparado);
+            $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update($nuevas);
+            foreach (['LABSMA', 'LABSOM', 'LABLSO'] as $tabla) {
+                $db->table($tabla)->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])->delete();
+            }
+            self::guardarDetalle($clave, $preparado);
+
+            $fila = VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]);
+            VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_FILA, 'LABSOL', $fila);
+            foreach ($nuevas as $columna => $valor) {
+                $antes = VeolabAudit::value($actual->{$columna} ?? '');
+                $despues = VeolabAudit::value($valor ?? '');
+                if ($antes !== $despues && in_array($columna, self::CAMPOS_CABECERA, true)) {
+                    VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL', $fila, 'LABSOL'.$columna, $despues, $antes);
+                }
+            }
+            VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL', $fila, 'LABSOM',
+                count($preparado['muestras']).' muestras', $s->MUESTRAS.' muestras');
+        });
+
+        return true;
+    }
+
+    /** Cancela una solicitud pendiente y sin operaciones (estado C), con su motivo si lo da. */
+    public static function cancelar(Request $request, array $ctx, string $id, string $motivo): bool
+    {
+        $s = self::buscar($ctx, $id);
+        if (! $s) {
+            return false;
+        }
+        if (! self::editable($ctx, $s)) {
+            throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar');
+        }
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+
+        DB::connection('dynamic')->transaction(function () use ($request, $ctx, $clave, $motivo) {
+            $db = DB::connection('dynamic');
+            $actual = $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])
+                ->lockForUpdate()->first();
+            $conOperacion = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
+                ->whereNotNull('OPE2COD')->exists();
+            if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
+                throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar');
+            }
+            $motivo = mb_substr(trim($motivo), 0, 255);
+            $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update([
+                'SOLCEST' => 'C',
+                'SOLCMOT' => $motivo === '' ? null : $motivo,
+                'SOLTDEC' => now()->format('Y-m-d H:i:s'),
+                'USR2DEL' => $ctx['usuario'][0],
+                'USR2COD' => $ctx['usuario'][1],
+            ]);
+
+            $fila = VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]);
+            VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_FILA, 'LABSOL', $fila);
+            // Como Veolab: «estado: motivo». La decisión (D) se notifica a quien la registró, que es quien
+            // cancela (un cliente solo cancela las suyas), así que no hay a quién avisar.
+            VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL', $fila, 'LABSOLSOLCEST',
+                $motivo === '' ? 'C' : 'C: '.$motivo, 'P');
+        });
+
+        return true;
+    }
+
+    /**
+     * Comprueba lo recibido y lo deja listo para guardar: servicios del catálogo, precios del
+     * cliente, muestras con sus campos normalizados y obligatorios cubiertos.
+     */
+    private static function preparar(array $ctx, array $cliente, string $delegacion, array $datos, int $idioma): array
+    {
+        $lineasPedidas = $datos['lineas'] ?? [];
+        $claves = [];
+        foreach ($lineasPedidas as $i => $linea) {
+            $clave = VeolabWebInformes::claveDe((string) $linea['servicio'], 2);
+            if ($clave === null) {
+                throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no es válido');
+            }
+            $claves[$i] = [(string) $clave[0], (string) $clave[1]];
+        }
+        if (count(array_unique(array_map(fn ($c) => implode("\x1B", $c), $claves))) !== count($claves)) {
+            throw new BusinessRuleException('Hay servicios repetidos');
+        }
+
+        $catalogo = [];
+        foreach (self::servicios($delegacion, $cliente, $claves) as $s) {
+            $catalogo[$s->DEL3COD."\x1B".$s->SER1COD] = $s;
+        }
+        $precios = self::contextoPrecios($cliente);
+        $campos = self::campos($delegacion, $idioma);
+        $puntos = self::nombresPuntos($cliente[0], $cliente[1]);
+        $punto = fn ($id, $donde) => self::punto($id, $cliente, $puntos, $donde);
+
+        $lineas = [];
+        $tomaLaboratorio = false;
+        $total = 0.0;
+        foreach ($lineasPedidas as $i => $linea) {
+            $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no está disponible');
+            [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
+            $cantidad = (int) $linea['cantidad'];
+            $lineas[] = ['servicio' => $s, 'cantidad' => $cantidad, 'precio' => (float) $precio, 'descuento' => (string) $descuento];
+            $total += self::totalLinea((float) $precio, (string) $descuento, $cantidad);
+            $tomaLaboratorio = $tomaLaboratorio || ($s->SERBTOM ?? '') === 'F';
+        }
+
+        $toma = (string) ($datos['toma'] ?? '');
+        if ($tomaLaboratorio && in_array($toma, ['C', 'E'], true)) {
+            throw new BusinessRuleException('Alguno de los análisis exige que la muestra la tome el laboratorio');
+        }
+
+        // Muestras: tantas como la cantidad de cada línea, en su orden
+        $muestras = [];
+        $recibidas = $datos['muestras'] ?? [];
+        $porLinea = [];
+        foreach ($recibidas as $m) {
+            $porLinea[(int) $m['linea']][] = $m;
+        }
+        foreach ($lineas as $i => $linea) {
+            $deLinea = $porLinea[$i] ?? [];
+            if (count($deLinea) !== $linea['cantidad']) {
+                throw new BusinessRuleException('El número de muestras de «'.self::nombreServicio($linea['servicio']).'» no coincide con la cantidad pedida');
+            }
+            foreach ($deLinea as $m) {
+                $valores = [];
+                foreach ($campos as $idCampo => $campo) {
+                    if (! self::campoAplicable($campo, (string) $linea['servicio']->DEL3COD, (string) $linea['servicio']->SER1COD)) {
+                        continue;
+                    }
+                    $valor = $m['campos'][$idCampo] ?? null;
+                    $texto = self::valorCampo($campo, $valor);
+                    if ($texto === '' && $campo['obligatorio']) {
+                        throw new BusinessRuleException('Falta «'.$campo['nombre'].'» en la muestra '.(count($muestras) + 1));
+                    }
+                    if ($texto !== '') {
+                        $valores[] = ['del' => (string) $campo['def']->DEL3COD, 'cod' => (int) $campo['def']->AUT1COD, 'valor' => $texto];
+                    }
+                }
+                $muestras[] = [
+                    'linea'          => $i + 1,
+                    'identificacion' => mb_substr(trim((string) ($m['identificacion'] ?? '')), 0, 100),
+                    'descripcion'    => mb_substr(trim((string) ($m['descripcion'] ?? '')), 0, 255),
+                    'tipo'           => mb_substr(trim((string) ($m['tipo'] ?? '')), 0, 100),
+                    'punto'          => $punto($m['punto'] ?? null, 'la muestra '.(count($muestras) + 1)),
+                    'fecha_toma'     => self::fechaEntrada($m['fecha_toma'] ?? null),
+                    'valores'        => $valores,
+                ];
+            }
+        }
+        if (count($muestras) > self::MAXIMO_MUESTRAS) {
+            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por solicitud');
+        }
+
+        return [
+            'lineas'   => $lineas,
+            'muestras' => $muestras,
+            'punto'    => $punto($datos['punto'] ?? null, 'la solicitud'),
+            'importe'  => round($total, 2),
+        ];
+    }
+
+    /** Punto de muestreo del cliente a partir de su id (o null si no se indica). */
+    private static function punto($id, array $cliente, array $puntos, string $donde): ?int
+    {
+        if ($id === null || $id === '') {
+            return null;
+        }
+        $clave = VeolabWebInformes::claveDeId((string) $id);
+        if ($clave === null || count($clave) !== 3 || [(string) $clave[0], (string) $clave[1]] !== $cliente || ! isset($puntos[(int) $clave[2]])) {
+            throw new BusinessRuleException('El punto de muestreo de '.$donde.' no es válido');
+        }
+
+        return (int) $clave[2];
+    }
+
+    /** Valor de un campo como lo guarda Veolab (NormalizarValorCampo); '' si viene vacío. */
+    private static function valorCampo(array $campo, $valor): string
+    {
+        if ($valor === null || (is_string($valor) && trim($valor) === '')) {
+            return '';
+        }
+        if (! is_scalar($valor)) {
+            throw new BusinessRuleException('El valor de «'.$campo['nombre'].'» no es válido');
+        }
+        $valor = trim((string) $valor);
+
+        if ($campo['fijo'] === null) {
+            return VeolabCustomFields::textValue($campo['def'], $valor, $campo['nombre']);
+        }
+
+        return match ($campo['tipo']) {
+            'fecha'  => self::fechaFija($valor, $campo['nombre']),
+            'numero' => VeolabFormat::isNumeric(str_replace('.', ',', $valor))
+                ? str_replace('.', ',', $valor)
+                : throw new BusinessRuleException('«'.$campo['nombre'].'» debe ser un número'),
+            default  => mb_substr($valor, 0, 255),
+        };
+    }
+
+    /** Fecha de un campo fijo: dd/mm/aaaa, como la escribe Veolab. */
+    private static function fechaFija(string $valor, string $nombre): string
+    {
+        $iso = VeolabCustomFields::isoDate($valor) ?? throw new BusinessRuleException('«'.$nombre.'» debe ser una fecha');
+
+        return substr($iso, 8, 2).'/'.substr($iso, 5, 2).'/'.substr($iso, 0, 4);
+    }
+
+    /** Fecha (y hora) recibida en ISO, para guardar; null si viene vacía. */
+    private static function fechaEntrada($valor): ?string
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+        $marca = strtotime((string) $valor);
+        if ($marca === false) {
+            throw new BusinessRuleException('La fecha «'.$valor.'» no es válida');
+        }
+
+        return date('Y-m-d H:i:s', $marca);
+    }
+
+    /** Columnas de la cabecera a partir de la petición. */
+    private static function columnasCabecera(array $datos, array $preparado): array
+    {
+        $texto = fn (string $clave, int $largo) => ($v = mb_substr(trim((string) ($datos[$clave] ?? '')), 0, $largo)) === '' ? null : $v;
+        $toma = (string) ($datos['toma'] ?? '');
+        $deseada = self::fechaEntrada($datos['fecha_deseada'] ?? null);
+
+        return [
+            'SOLCREF' => $texto('referencia', 100),
+            'SOLCDES' => $texto('descripcion', 255),
+            'SOLCOBS' => $texto('observaciones', 65000),
+            'SOLCTOM' => in_array($toma, self::TOMAS, true) ? $toma : null,
+            'SOLBURG' => ! empty($datos['urgente']) ? 'T' : 'F',
+            'SOLBPRE' => ! empty($datos['presupuesto']) ? 'T' : 'F',
+            'SOLDDES' => $deseada === null ? null : substr($deseada, 0, 10).' 00:00:00',
+            'SOLCHOR' => $texto('franja', 255),
+            'SOLCLUR' => $texto('lugar', 100),
+            'SOLCDIR' => $texto('direccion', 200),
+            'SOLCCON' => $texto('contacto', 100),
+            'SOLCEMA' => $texto('email', 255),
+            'SOLCTEL' => $texto('telefono', 40),
+            'PUM2COD' => $preparado['punto'],
+            'SOLNIMP' => $preparado['importe'],
+        ];
+    }
+
+    /** Líneas, muestras y valores de los campos (GrabarServiciosMuestras, GrabarCamposCliente). */
+    private static function guardarDetalle(array $clave, array $preparado): void
+    {
+        $db = DB::connection('dynamic');
+        $base = ['SOL3DEL' => $clave[0], 'SOL3SER' => $clave[1], 'SOL3COD' => $clave[2]];
+
+        foreach ($preparado['lineas'] as $i => $l) {
+            $db->table('LABLSO')->insert($base + [
+                'LSO1COD' => $i + 1,
+                'LSOCTIP' => 'S',
+                'SER2DEL' => (string) $l['servicio']->DEL3COD,
+                'SER2COD' => (string) $l['servicio']->SER1COD,
+                'LSOCDES' => mb_substr(self::nombreServicio($l['servicio']), 0, 255),
+                'LSONCAN' => $l['cantidad'],
+                'LSONPRE' => $l['precio'],
+                'LSOCDTO' => mb_substr($l['descuento'], 0, 15) ?: null,
+            ]);
+        }
+        foreach ($preparado['muestras'] as $i => $m) {
+            $db->table('LABSOM')->insert($base + [
+                'SOM1COD' => $i + 1,
+                'LSO2COD' => $m['linea'],
+                'SOMCIDE' => $m['identificacion'] === '' ? null : $m['identificacion'],
+                'SOMCDES' => $m['descripcion'] === '' ? null : $m['descripcion'],
+                'SOMCTIM' => $m['tipo'] === '' ? null : $m['tipo'],
+                'PUM2COD' => $m['punto'] ?? $preparado['punto'],
+                'SOMTTOM' => $m['fecha_toma'],
+                'SOMBDES' => 'F',
+            ]);
+            foreach ($m['valores'] as $v) {
+                $db->table('LABSMA')->insert($base + ['SOM3COD' => $i + 1, 'AUT3DEL' => $v['del'], 'AUT3COD' => $v['cod'], 'SMACVAL' => $v['valor']]);
+            }
+        }
+    }
+
+    /** Serie de las solicitudes de la web: CONCSOW; si no, la predeterminada de LABSOL; si no, ninguna. */
+    private static function serie(string $delegacion): string
+    {
+        $db = DB::connection('dynamic');
+        $web = trim((string) ($db->table('LABCON')->where('CON1COD', 1)->value('CONCSOW') ?? ''));
+        if ($web !== '') {
+            return $web;
+        }
+
+        return (string) ($db->table('ACCCLT')->where('DEL3COD', $delegacion)->where('CLTCTAB', 'LABSOL')
+            ->where('CLTBPRE', 'T')->value('CLTCSER') ?? '');
+    }
+
+    // ------------------------------------------------------------------
+    // Notificaciones (COM_CrearNotificacionesSolicitud)
+
+    private static function notificacionesActivas(): bool
+    {
+        $db = DB::connection('dynamic');
+        $bd = $db->getDatabaseName();
+
+        return VeolabLicense::moduleActive('dynamic', $bd, 'COM')
+            && $db->table('LABCON')->where('CON1COD', 1)->value('CONBSOL') === 'T';
+    }
+
+    /** Solicitud nueva (tipo L): al personal con escritura en LAB_SOL, salvo quien la crea. */
+    private static function notificarNueva(array $clave, array $cliente, string $descripcion, array $autor): void
+    {
+        if (! self::notificacionesActivas()) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $nombre = trim((string) $db->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->value('CLICNOM')) ?: $cliente[1];
+        $texto = mb_substr($nombre.($descripcion !== '' ? ': '.$descripcion : ''), 0, 255);
+
+        $destinatarios = $db->table('ACCUSU as U')
+            ->join('ACCPYF as P', function ($j) {
+                $j->on('P.DEL3COD', '=', 'U.PER2DEL')->on('P.PER3COD', '=', 'U.PER2COD');
+            })
+            ->where('P.FUN3COD', 'LAB_SOL')
+            ->whereRaw('(P.PYFNACC % 4) = 3')
+            ->where('U.USUNTIP', 0)
+            ->where(fn ($w) => $w->whereNull('U.USUBBAJ')->orWhere('U.USUBBAJ', '<>', 'T'))
+            ->get(['U.DEL3COD', 'U.USU1COD']);
+        foreach ($destinatarios as $u) {
+            if ([(string) $u->DEL3COD, (string) $u->USU1COD] === $autor) {
+                continue;
+            }
+            self::notificar('L', $clave, (string) $u->DEL3COD, (string) $u->USU1COD, $texto);
+        }
+    }
+
+    /** Notificación con su aviso; antes borra la anterior del mismo tipo para ese usuario. */
+    private static function notificar(string $tipo, array $clave, string $usuDel, string $usuCod, string $texto): void
+    {
+        $db = DB::connection('dynamic');
+        $anteriores = $db->table('ACCNOT')->where('NOTCTIP', $tipo)->where('SOL2DEL', $clave[0])->where('SOL2SER', $clave[1])
+            ->where('SOL2COD', $clave[2])->where('USU2DEL', $usuDel)->where('USU2COD', $usuCod)->get(['DEL3COD', 'NOT1COD']);
+        foreach ($anteriores as $n) {
+            $db->table('ACCAVI')->where('NOT2DEL', $n->DEL3COD)->where('NOT2COD', $n->NOT1COD)->delete();
+            $db->table('ACCNOT')->where('DEL3COD', $n->DEL3COD)->where('NOT1COD', $n->NOT1COD)->delete();
+        }
+
+        $ahora = now()->format('Y-m-d H:i:s');
+        $notificacion = VeolabCodes::next('ACCNOT', '', $usuDel);
+        $db->table('ACCNOT')->insert([
+            'DEL3COD' => $usuDel, 'NOT1COD' => $notificacion, 'NOTTFEC' => $ahora, 'NOTCTIP' => $tipo, 'NOTCAVI' => $texto,
+            'USU2DEL' => $usuDel, 'USU2COD' => $usuCod, 'SOL2DEL' => $clave[0], 'SOL2SER' => $clave[1], 'SOL2COD' => $clave[2],
+        ]);
+        $db->table('ACCAVI')->insert([
+            'DEL3COD' => $usuDel, 'AVI1COD' => VeolabCodes::next('ACCAVI', '', $usuDel), 'AVITFEC' => $ahora,
+            'AVICTIP' => 'N', 'USU2DEL' => $usuDel, 'USU2COD' => $usuCod, 'NOT2DEL' => $usuDel, 'NOT2COD' => $notificacion,
+        ]);
+    }
+
+    // ------------------------------------------------------------------
+
+    /** Fecha y hora de la BD en ISO (AAAA-MM-DDTHH:MM:SS), o null. */
+    private static function fechaHora($valor): ?string
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+
+        return str_replace(' ', 'T', substr((string) $valor, 0, 19));
+    }
+}

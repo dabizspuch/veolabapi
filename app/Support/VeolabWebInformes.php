@@ -186,7 +186,7 @@ class VeolabWebInformes
     }
 
     /** El cliente y sus subclientes (los que lo tienen como cliente principal), el suyo primero. */
-    private static function conSubclientes(array $cliente): array
+    public static function conSubclientes(array $cliente): array
     {
         if ($cliente[1] === '') {
             return [$cliente];
@@ -1267,7 +1267,8 @@ class VeolabWebInformes
     }
 
     /** Clave de un identificador opaco con el número de partes esperado, o null. */
-    private static function claveDe(string $id, int $partes): ?array
+    /** Clave de $partes partes de un id de la web (cliente, servicio, campo…), o null si no lo es. */
+    public static function claveDe(string $id, int $partes): ?array
     {
         $json = base64_decode(strtr($id, '-_', '+/'), true);
         $clave = $json === false ? null : json_decode($json, true);

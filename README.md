@@ -188,6 +188,39 @@ Informes de Veolab 3:
 | `GET` | `/api/web/inicio` | Resumen para el inicio, un bloque por módulo (`null` sin acceso). `informes`: `nuevos` (solo clientes), `en_curso` (sin validar), `recibidos_mes`, `enviados_mes`, `por_mes [{mes, total}]` (12 meses), `por_estado [{estado, total}]` (de Registrada a Validada), `terminadas [{estado, total}]` (enviadas y archivadas, el histórico) y `ultimos` (5 operaciones con PDF, como en el listado); cada cifra es `null` si el perfil no ve su campo. Se guarda 10 minutos por laboratorio y contexto del usuario, y se borra cuando un cliente abre un informe. |
 | `PUT`, `DELETE` | `/api/web/inicio/fichas` | Fichas del inicio que ha elegido la persona: `{fichas, conocidas}` (las elegidas en su orden y todas las que había para elegir, para mostrarle las que se añadan después), o vuelve a las de por defecto. Qué fichas hay y cuáles puede ver lo decide la web según sus permisos; `/api/web/me` las devuelve en `inicio` (`null`, por defecto). Solo en `web_usuarios`, nunca en Veolab. |
 
+#### Solicitudes de Veolab Web
+
+Requieren el módulo SOL activo y `LAB_SOL` con acceso en el perfil (si no, `403`). El cliente pide
+análisis; el laboratorio decide (aceptar, rechazar, presupuesto) desde Veolab, como siempre. No hay
+pago: la solicitud sigue el proceso habitual hasta facturar.
+
+- **Qué solicitudes:** las de su cliente y sus subclientes si el usuario es cliente; para el
+  personal, las de su delegación y las comunes, o solo las de sus clientes asociados (`GRHCLI`) si
+  tiene alguno.
+- **Quién pide:** solo clientes con escritura en `LAB_SOL`. Pueden modificar y cancelar mientras la
+  solicitud esté pendiente (`SOLCEST='P'`) y sin operaciones; el personal solo consulta.
+- **Catálogo:** servicios sin baja, de su delegación o comunes, con `SERBWEB='T'` y no exclusivos de
+  otro cliente. Los datos de cada muestra son los autodefinibles de operación (`LABAUT`, `AUTCTIP='O'`)
+  marcados para la web y los campos fijos elegidos (`AUTCTDD='X'`), aplicados por servicio (`LABAYS`).
+- **Precios:** salen si el perfil no los oculta (`PERBPRE`). Se calculan como en Veolab: precio del
+  cliente (`LABSYC`), su tarifa (`LABSYF`, con `CONBTAR='T'`) o el del servicio. La API los guarda y los
+  recalcula siempre; nunca los toma del navegador.
+- **Al crear:** `SOLCORI='W'`, serie de `LABCON.CONCSOW` (o la predeterminada de `ACCCLT`), una
+  muestra por unidad (`LABSOM`) con sus datos (`LABSMA`), auditoría con la sesión web y notificación
+  al personal con escritura en `LAB_SOL` (si está activado `CONBSOL`).
+- **Fase** que ve el cliente, según el estado y sus operaciones: `pendiente`, `aceptada`,
+  `en_analisis` (alguna muestra recibida), `terminada`, `presupuesto`, `toma_prevista`, `rechazada`,
+  `cancelada`.
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/solicitudes` | Listado, 25 por página: `id`, `codigo`, `fecha`, `referencia`, `descripcion`, `estado`, `fase`, `urgente`, `muestras {total, recibidas, terminadas}`, `cliente` (si ve varios) e `importe` (con precios). `puede {pedir}`, `precios`, `ver_cliente`, `meta {pagina, hay_mas}`. Filtros: `grupo` (`en_curso`, `terminadas`, `cerradas`), `q`, `cliente`, `desde`, `hasta`; `orden`, `sentido`, `pagina`. |
+| `GET` | `/api/web/solicitudes/catalogo` | Para pedir (`403` sin escritura): `cliente`, `clientes` (si pide para varios; `?cliente=` elige), `servicios [{id, codigo, nombre, texto, toma_laboratorio, campos, precio?, descuento?}]`, `campos [{id, nombre, tipo, opciones, libre, obligatorio, predeterminado}]`, `puntos`, `contacto` y `precios`. |
+| `POST` | `/api/web/solicitudes` | Crea una solicitud: datos de cabecera y entrega (`toma`: `C` la trae, `E` la envía, `R` recogida, `L` toma del laboratorio), `lineas [{servicio, cantidad}]` y `muestras [{linea, identificacion, descripcion, tipo, punto, fecha_toma, campos}]` (`linea`: índice en `lineas`). Hace falta `uuid`: repetir el envío con el mismo no crea otra. Devuelve `201 {id}`. Reglas incumplidas: `422 {message}`. Límite: 20 por minuto y cuenta. |
+| `GET` | `/api/web/solicitudes/{id}` | Ficha: lo del listado más observaciones, presupuesto, motivo, entrega, `lineas`, `muestras_detalle` (con su operación y estado, si ya la tiene), `campos` y `puede {editar, cancelar, repetir}`. |
+| `PUT` | `/api/web/solicitudes/{id}` | Modifica una solicitud pendiente sin operaciones (mismo cuerpo que al crear, sin `uuid`). |
+| `POST` | `/api/web/solicitudes/{id}/cancelar` | La cancela (`SOLCEST='C'`) con un `motivo` opcional, en las mismas condiciones. `204`. |
+
 #### Avisos de Veolab Web
 
 Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la campana, por email y como notificación push.
