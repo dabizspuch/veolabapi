@@ -50,7 +50,7 @@ class WebInformesTest extends TestCase
 
         $op = $respuesta->json('data.1');
         $this->assertSame([
-            'id', 'codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio', 'informes', 'nuevo',
+            'id', 'codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio', 'informes', 'nuevo', 'marcas',
         ], array_keys($op));
         $this->assertSame('Agua de red 1', $op['descripcion']);
         $this->assertSame('2026-11-10T00:00:00', $op['fecha_envio']);
@@ -80,13 +80,37 @@ class WebInformesTest extends TestCase
 
         $this->web()->getJson('/api/web/informes/filtros')->assertOk()->assertExactJson([
             'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [],
-            'disponibles' => ['informe', 'parametro', 'recepcion', 'envio', 'nuevos', 'con_pdf'],
+            // Las de sus resultados
+            'marcas'    => [['id' => VeolabWebInformes::id(['', 'X']), 'nombre' => 'Fuera de límite', 'color' => '#ff0000',
+                'fondo' => null, 'estilo' => 'negrita_cursiva']],
+            'disponibles' => ['informe', 'parametro', 'recepcion', 'envio', 'nuevos', 'con_pdf', 'marca'],
             'ordenes'     => ['codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio'],
             'campos'      => [
-                'operacion' => ['descripcion', 'fecha_recepcion', 'fecha_envio'],
+                'operacion' => ['descripcion', 'fecha_recepcion', 'fecha_envio', 'marcas'],
                 'resultado' => ['unidades'],
             ],
         ]);
+    }
+
+    public function test_marcas_de_los_resultados_en_el_listado_y_su_filtro(): void
+    {
+        $datos = $this->informes()->json('data');
+        $this->assertSame(['A-2', 'A-1'], array_column($datos, 'codigo'));
+        $this->assertSame([], $datos[0]['marcas']);
+        $this->assertSame([['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita_cursiva']],
+            $datos[1]['marcas']);
+
+        $codigos = fn (string $marca) => array_column($this->informes(['marca' => $marca])->json('data'), 'codigo');
+        $this->assertSame(['A-1'], $codigos('cualquiera'));
+        $this->assertSame(['A-1'], $codigos(VeolabWebInformes::id(['', 'X'])));
+        $this->assertSame([], $codigos(VeolabWebInformes::id(['', 'Y'])));
+        $this->assertSame([], $codigos('no-es-una-marca'));
+
+        // Una marca en una columna que no sale en el informe no cuenta (tampoco se ve en la ficha)
+        DB::connection('dynamic')->table('LABCOR')->where('COR1COD', 1)->where('TEC3COD', 'T1')->update(['MAR2COD' => null]);
+        DB::connection('dynamic')->table('LABCOR')->where('COR1COD', 2)->where('TEC3COD', 'T1')->update(['MAR2DEL' => '', 'MAR2COD' => 'X']);
+        $this->assertSame([], $codigos('cualquiera'));
+        $this->assertSame([], $this->informes()->json('data.1.marcas'));
     }
 
     public function test_filtros_de_informes_y_parametros(): void

@@ -250,6 +250,7 @@ class WebInformeController extends Controller
             'acreditados' => 'nullable|boolean',
             'nuevos'      => 'nullable|boolean',
             'con_pdf'     => 'nullable|boolean',
+            'marca'       => 'nullable|string|max:100',
             'orden'       => 'nullable|string|max:30',
             'sentido'     => 'nullable|in:asc,desc',
         ];

@@ -112,6 +112,8 @@ class VeolabWebInformes
         'acreditados' => 'RESDACR',
         'nuevos'     => null,
         'con_pdf'    => null,
+        // Resultados con alguna marca de Veolab ('cualquiera') o con una concreta (su id)
+        'marca'      => null,
     ];
 
     /** Columnas por las que se puede ordenar: clave de la respuesta => columna de la consulta. */
@@ -184,6 +186,10 @@ class VeolabWebInformes
         if (self::verServicios($ctx)) {
             $operacion[] = 'servicios';
         }
+        // Las marcas de sus resultados (sin los nombres de los parámetros no hay resultados)
+        if (self::verParametros($ctx)) {
+            $operacion[] = 'marcas';
+        }
 
         return ['operacion' => $operacion, 'resultado' => $visibles(self::CAMPOS_RESULTADOS)];
     }
@@ -220,8 +226,16 @@ class VeolabWebInformes
 
         $servicios = self::verServicios($ctx) ? self::servicios($ctx, $claves) : [];
         $informes = self::informes($ctx, $claves);
+        $marcas = self::verParametros($ctx) ? self::marcasDe($claves) : null;
 
-        $datos = $filas->map(fn ($f) => self::operacion($ctx, $f, $campos, $servicios, $informes))->all();
+        $datos = $filas->map(function ($f) use ($ctx, $campos, $servicios, $informes, $marcas) {
+            $operacion = self::operacion($ctx, $f, $campos, $servicios, $informes);
+            if ($marcas !== null) {
+                $operacion['marcas'] = $marcas[self::clave([(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])] ?? [];
+            }
+
+            return $operacion;
+        })->all();
 
         return ['data' => $datos, 'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas]];
     }
@@ -713,6 +727,7 @@ class VeolabWebInformes
         return match ($filtro) {
             'servicio'  => self::verServicios($ctx),
             'parametro' => self::verParametros($ctx),
+            'marca'     => self::verParametros($ctx),
             'punto'    => $ctx['cliente'] !== null && self::permitido($ctx, 'LABPUM.PUMCDES'),
             'nuevos'   => self::conVisto(),
             default    => array_key_exists($filtro, self::FILTROS)
@@ -737,7 +752,7 @@ class VeolabWebInformes
     public static function filtros(array $ctx): array
     {
         $db = DB::connection('dynamic');
-        $out = ['servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => []];
+        $out = ['servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [], 'marcas' => []];
 
         if (self::permitido($ctx, 'LABMAT.MATCDES')) {
             // Un cliente ve las de sus operaciones (con su índice, rápido); el personal del
@@ -789,6 +804,25 @@ class VeolabWebInformes
             $out['puntos'] = $db->table('LABPUM')->where('DEL3COD', $cliDel)->where('CLI3COD', $cliCod)
                 ->orderBy('PUMCDES')->get(['PUM1COD', 'PUMCDES'])
                 ->map(fn ($p) => ['id' => (string) $p->PUM1COD, 'nombre' => (string) ($p->PUMCDES ?: $p->PUM1COD)])->all();
+        }
+
+        if (self::verParametros($ctx)) {
+            // A un cliente, las que tienen sus resultados (también las dadas de baja); al
+            // laboratorio, las vigentes
+            $usadas = $ctx['cliente'] === null ? null : self::marcadas(self::operaciones($ctx)
+                ->join('LABCOR as COR', function ($j) {
+                    $j->on('COR.OPE3DEL', '=', 'OPE.DEL3COD')->on('COR.OPE3SER', '=', 'OPE.OPE1SER')->on('COR.OPE3COD', '=', 'OPE.OPE1COD');
+                }))
+                ->distinct()->get(['COR.MAR2DEL', 'COR.MAR2COD']);
+            $out['marcas'] = $usadas?->isEmpty() ? [] : $db->table('LABMAR')
+                ->when($usadas === null, fn ($q) => $q->where(fn ($w) => $w->whereNull('MARBBAJ')->orWhere('MARBBAJ', '<>', 'T')))
+                ->when($usadas !== null, fn ($q) => $q->where(function ($w) use ($usadas) {
+                    foreach ($usadas->groupBy('MAR2DEL') as $del => $filas) {
+                        $w->orWhere(fn ($o) => $o->where('DEL3COD', (string) $del)->whereIn('MAR1COD', $filas->pluck('MAR2COD')->all()));
+                    }
+                }))
+                ->orderBy('MARCDES')->get(['DEL3COD', 'MAR1COD', 'MARCDES', 'MARNCOF', 'MARNCOB', 'MARCESF'])
+                ->map(fn ($m) => ['id' => self::id([(string) $m->DEL3COD, (string) $m->MAR1COD])] + self::marca($m))->values()->all();
         }
 
         if (self::permitido($ctx, 'LABOPE.OPENEST')) {
@@ -1007,6 +1041,17 @@ class VeolabWebInformes
                         }
                     });
             });
+        }
+        if (! empty($f['marca']) && $puede('marca')) {
+            $marca = $f['marca'] === 'cualquiera' ? null : self::claveDe((string) $f['marca'], 2);
+            if ($f['marca'] !== 'cualquiera' && $marca === null) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->whereExists(fn ($w) => self::marcadas($w->from('LABCOR as COR')
+                    ->whereColumn('COR.OPE3DEL', 'OPE.DEL3COD')->whereColumn('COR.OPE3SER', 'OPE.OPE1SER')
+                    ->whereColumn('COR.OPE3COD', 'OPE.OPE1COD'))
+                    ->when($marca !== null, fn ($c) => $c->where('COR.MAR2DEL', (string) $marca[0])->where('COR.MAR2COD', (string) $marca[1])));
+            }
         }
         if (! empty($f['acreditados']) && $puede('acreditados')) {
             $q->whereExists(function ($w) {
@@ -1367,11 +1412,7 @@ class VeolabWebInformes
                 $tecnica[$nombre] = $campo === 'RESDACR' ? $valor !== null : ($valor === null || $valor === '' ? null : (string) $valor);
             }
             $tecnica['valores'] = ($columnas[$claveOperacion."\x1B".$t->TEC3DEL."\x1B".$t->TEC3COD] ?? collect())->map(function ($c) {
-                $marca = $c->MARCDES === null ? null : [
-                    'nombre' => (string) $c->MARCDES,
-                    'color'  => self::color($c->MARNCOF),
-                    'fondo'  => self::color($c->MARNCOB),
-                    'estilo' => self::ESTILOS[(string) $c->MARCESF] ?? null,
+                $marca = $c->MARCDES === null ? null : self::marca($c) + [
                     // Tamaño de letra en puntos; 0 o vacío, el normal
                     'tamano' => (int) ($c->MARNTAF ?? 0) > 0 ? (int) $c->MARNTAF : null,
                 ];
@@ -1380,6 +1421,48 @@ class VeolabWebInformes
                 return ['titulo' => (string) ($c->CORCTIT ?? ''), 'valor' => $valor, 'marca' => $marca];
             })->values()->all();
             $out[] = $tecnica;
+        }
+
+        return $out;
+    }
+
+    /** Nombre y aspecto de una marca (fila de LABMAR) para la web. */
+    private static function marca(object $m): array
+    {
+        return [
+            'nombre' => (string) $m->MARCDES,
+            'color'  => self::color($m->MARNCOF),
+            'fondo'  => self::color($m->MARNCOB),
+            'estilo' => self::ESTILOS[(string) $m->MARCESF] ?? null,
+        ];
+    }
+
+    /**
+     * Solo las celdas de resultados (LABCOR as COR) con marca que se ven en la ficha: las que
+     * salen en el informe, activas y con la marca en LABMAR (alias MAR).
+     */
+    private static function marcadas(Builder $q): Builder
+    {
+        return $q->join('LABMAR as MAR', function ($j) {
+            $j->on('MAR.DEL3COD', '=', 'COR.MAR2DEL')->on('MAR.MAR1COD', '=', 'COR.MAR2COD');
+        })
+            ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T');
+    }
+
+    /** Marcas distintas de los resultados de cada operación, por clave de operación. */
+    private static function marcasDe(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $filas = self::marcadas(DB::connection('dynamic')->table('LABCOR as COR')
+            ->where(fn ($w) => self::whereClaves($w, $claves, 'COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD')))
+            ->distinct()->orderBy('MAR.MARCDES')
+            ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'MAR.MARCDES', 'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF']);
+
+        $out = [];
+        foreach ($filas as $f) {
+            $out[self::clave([(string) $f->OPE3DEL, (string) $f->OPE3SER, (int) $f->OPE3COD])][] = self::marca($f);
         }
 
         return $out;
