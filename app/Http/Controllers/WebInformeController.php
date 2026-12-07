@@ -25,12 +25,17 @@ class WebInformeController extends Controller
         return response()->json(VeolabWebInformes::listado($ctx, $filtros, (int) ($filtros['pagina'] ?? 1)));
     }
 
-    /** GET /api/web/informes/filtros: opciones de los filtros y campos que ve el usuario. */
+    /**
+     * GET /api/web/informes/filtros[?cliente=id]: opciones de los filtros y campos que ve el
+     * usuario. Con ?cliente, los puntos de muestreo son solo los de ese cliente (el personal del
+     * laboratorio solo los recibe así).
+     */
     public function filtros(Request $request)
     {
         $ctx = $this->contexto($request);
+        $cliente = $request->validate(['cliente' => 'nullable|string|max:300'])['cliente'] ?? null;
 
-        return response()->json(VeolabWebInformes::filtros($ctx) + ['campos' => VeolabWebInformes::camposVisibles($ctx)]);
+        return response()->json(VeolabWebInformes::filtros($ctx, $cliente) + ['campos' => VeolabWebInformes::camposVisibles($ctx)]);
     }
 
     /**
@@ -254,7 +259,8 @@ class WebInformeController extends Controller
             'servicio'    => 'nullable|string|max:300',
             'parametro'   => 'nullable|string|max:100',
             'matriz'      => 'nullable|string|max:100',
-            'punto'       => 'nullable|string|max:50',
+            'cliente'     => 'nullable|string|max:300',
+            'punto'       => 'nullable|string|max:300',
             'lugar'       => 'nullable|string|max:100',
             'acreditados' => 'nullable|boolean',
             'nuevos'      => 'nullable|boolean',

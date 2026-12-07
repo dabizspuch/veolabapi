@@ -16,8 +16,12 @@ use Illuminate\Support\Facades\Schema;
  *  - Funcionalidad LAB_INF con acceso. Especiales: 6 = solo desde Enviada;
  *    7 = solo operaciones vinculadas al empleado del usuario (LABOYE);
  *    4 y 5 = solo las de los departamentos de sus cargos (LABOYD).
- *  - Usuario cliente (USUNTIP 1): solo las operaciones de su cliente y solo
- *    informes visibles (INFBVIS).
+ *  - Usuario cliente (USUNTIP 1): solo las operaciones de su cliente y de sus
+ *    subclientes (SINCLI.CLI2COD: un nivel, como en Veolab), y solo informes
+ *    visibles (INFBVIS).
+ *  - Quien ve varios clientes (personal del laboratorio, o un cliente con
+ *    subclientes) tiene además la columna, el orden y el filtro «Cliente»; el
+ *    nombre del cliente no es un campo restringible en Veolab.
  *  - Usuario de una delegación: las de su delegación y las comunes ('').
  *  - Rango de estados del perfil (PERNESD/PERNESH), cada límite solo si es > 0.
  *  - Campos de operación (PERCCAO) y de resultados (PERCCAR) permitidos: un
@@ -46,8 +50,12 @@ class VeolabWebInformes
      */
     public const DIAS_NUEVO = 60;
 
+    /** Nombre del cliente: no está en la lista del perfil; lo ve quien ve varios clientes (verCliente). */
+    public const CAMPO_CLIENTE = 'SINCLI.CLICNOM';
+
     /** Campos de operación del listado: clave de la respuesta => campo de Veolab (PERCCAO). */
     public const CAMPOS_LISTA = [
+        'cliente'         => self::CAMPO_CLIENTE,
         'referencia'      => 'LABOPE.OPECREF',
         'descripcion'     => 'LABOPE.OPECDES',
         'punto'           => 'LABPUM.PUMCDES',
@@ -97,6 +105,7 @@ class VeolabWebInformes
 
     /** Filtros del listado y el campo que hay que poder ver para usarlos (null: siempre). */
     public const FILTROS = [
+        'cliente'    => self::CAMPO_CLIENTE,
         'estado'     => 'LABOPE.OPENEST',
         'informe'    => null,
         'referencia' => 'LABOPE.OPECREF',
@@ -118,6 +127,7 @@ class VeolabWebInformes
 
     /** Columnas por las que se puede ordenar: clave de la respuesta => columna de la consulta. */
     private const ORDEN = [
+        'cliente'          => 'CLI.CLICNOM',
         'referencia'       => 'OPE.OPECREF',
         'descripcion'      => 'OPE.OPECDES',
         'punto'            => 'PUM.PUMCDES',
@@ -158,9 +168,12 @@ class VeolabWebInformes
         $perfil = $db->table('ACCPER')->where('DEL3COD', $perfilDel)->where('PER1COD', $perfilCod)
             ->first(['PERNESD', 'PERNESH', 'PERCCAO', 'PERCCAR']);
 
+        $cliente = (int) $usuario->USUNTIP === 1 ? [(string) $usuario->CLI2DEL, (string) $usuario->CLI2COD] : null;
+
         return [
-            'cliente'          => (int) $usuario->USUNTIP === 1
-                ? [(string) $usuario->CLI2DEL, (string) $usuario->CLI2COD] : null,
+            'cliente'          => $cliente,
+            // Los clientes cuyas operaciones ve: el suyo y sus subclientes (null: personal del laboratorio)
+            'clientes'         => $cliente === null ? null : self::conSubclientes($cliente),
             'delegacion'       => (string) $usuario->DEL3COD,
             'empleado'         => ($usuario->EMP2COD ?? null) !== null
                 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null,
@@ -172,10 +185,35 @@ class VeolabWebInformes
         ];
     }
 
+    /** El cliente y sus subclientes (los que lo tienen como cliente principal), el suyo primero. */
+    private static function conSubclientes(array $cliente): array
+    {
+        if ($cliente[1] === '') {
+            return [$cliente];
+        }
+        $subclientes = DB::connection('dynamic')->table('SINCLI')
+            ->where('CLI2DEL', $cliente[0])->where('CLI2COD', $cliente[1])
+            ->orderBy('DEL3COD')->orderBy('CLI1COD')->get(['DEL3COD', 'CLI1COD'])
+            ->map(fn ($c) => [(string) $c->DEL3COD, (string) $c->CLI1COD])
+            ->reject(fn ($c) => $c === $cliente)->values()->all();
+
+        return [$cliente, ...$subclientes];
+    }
+
     /** ¿El perfil deja ver este campo de operación (LABOPE.OPECDES) o de resultados (RESCUNI)? */
     public static function permitido(array $ctx, string $campo): bool
     {
+        if ($campo === self::CAMPO_CLIENTE) {
+            return self::verCliente($ctx);
+        }
+
         return isset($ctx['campos'][$campo]) || isset($ctx['campos_resultado'][$campo]);
+    }
+
+    /** ¿Ve operaciones de varios clientes? Entonces necesita saber de cuál es cada una. */
+    public static function verCliente(array $ctx): bool
+    {
+        return $ctx['clientes'] === null || count($ctx['clientes']) > 1;
     }
 
     /** Campos que el usuario ve, por su clave en la respuesta: la web pinta solo esas columnas. */
@@ -728,7 +766,7 @@ class VeolabWebInformes
             'servicio'  => self::verServicios($ctx),
             'parametro' => self::verParametros($ctx),
             'marca'     => self::verParametros($ctx),
-            'punto'    => $ctx['cliente'] !== null && self::permitido($ctx, 'LABPUM.PUMCDES'),
+            'cliente'  => self::verCliente($ctx),
             'nuevos'   => self::conVisto(),
             default    => array_key_exists($filtro, self::FILTROS)
                 && (self::FILTROS[$filtro] === null || self::permitido($ctx, self::FILTROS[$filtro])),
@@ -749,10 +787,27 @@ class VeolabWebInformes
      * que el usuario puede usar, la lista de filtros disponibles y las columnas
      * por las que puede ordenar.
      */
-    public static function filtros(array $ctx): array
+    public static function filtros(array $ctx, ?string $cliente = null): array
     {
         $db = DB::connection('dynamic');
-        $out = ['servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [], 'marcas' => []];
+        $out = ['clientes' => [], 'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [], 'marcas' => []];
+
+        if (self::verCliente($ctx)) {
+            // Un cliente, el suyo y sus subclientes; el personal, todos los de su delegación
+            $q = $db->table('SINCLI');
+            if ($ctx['clientes'] !== null) {
+                $q->where(function ($w) use ($ctx) {
+                    foreach ($ctx['clientes'] as [$del, $cod]) {
+                        $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('CLI1COD', $cod));
+                    }
+                });
+            } else {
+                self::deSuDelegacion($q, $ctx, 'DEL3COD');
+            }
+            $out['clientes'] = $q->get(['DEL3COD', 'CLI1COD', 'CLICNOM'])
+                ->map(fn ($c) => ['id' => self::id([(string) $c->DEL3COD, (string) $c->CLI1COD]), 'nombre' => trim((string) $c->CLICNOM) ?: (string) $c->CLI1COD])
+                ->sortBy('nombre', SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
+        }
 
         if (self::permitido($ctx, 'LABMAT.MATCDES')) {
             // Un cliente ve las de sus operaciones (con su índice, rápido); el personal del
@@ -799,11 +854,31 @@ class VeolabWebInformes
                 ->sortBy('nombre', SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
         }
 
-        if (self::permitido($ctx, 'LABPUM.PUMCDES') && $ctx['cliente'] !== null) {
-            [$cliDel, $cliCod] = $ctx['cliente'];
-            $out['puntos'] = $db->table('LABPUM')->where('DEL3COD', $cliDel)->where('CLI3COD', $cliCod)
-                ->orderBy('PUMCDES')->get(['PUM1COD', 'PUMCDES'])
-                ->map(fn ($p) => ['id' => (string) $p->PUM1COD, 'nombre' => (string) ($p->PUMCDES ?: $p->PUM1COD)])->all();
+        if (self::permitido($ctx, 'LABPUM.PUMCDES')) {
+            // Los puntos son de cada cliente: los de sus clientes o, para el personal, los del cliente
+            // elegido en el filtro (todos los del laboratorio serían demasiados)
+            $elegido = $cliente === null ? null : self::claveDe($cliente, 2);
+            $clientes = $ctx['clientes'] ?? ($elegido === null ? [] : [[(string) $elegido[0], (string) $elegido[1]]]);
+            if ($ctx['clientes'] !== null && $elegido !== null) {
+                $clientes = array_values(array_filter($clientes, fn ($c) => $c === [(string) $elegido[0], (string) $elegido[1]]));
+            }
+            $varios = count($clientes) > 1;
+            $out['puntos'] = $clientes === [] ? [] : $db->table('LABPUM as PUM')
+                ->leftJoin('SINCLI as CLI', function ($j) {
+                    $j->on('CLI.DEL3COD', '=', 'PUM.DEL3COD')->on('CLI.CLI1COD', '=', 'PUM.CLI3COD');
+                })
+                ->where(function ($w) use ($clientes) {
+                    foreach ($clientes as [$del, $cod]) {
+                        $w->orWhere(fn ($o) => $o->where('PUM.DEL3COD', $del)->where('PUM.CLI3COD', $cod));
+                    }
+                })
+                ->get(['PUM.DEL3COD', 'PUM.CLI3COD', 'PUM.PUM1COD', 'PUM.PUMCDES', 'CLI.CLICNOM'])
+                ->map(fn ($p) => [
+                    'id'     => self::id([(string) $p->DEL3COD, (string) $p->CLI3COD, (string) $p->PUM1COD]),
+                    // Con varios clientes, de cuál es cada punto
+                    'nombre' => (string) ($p->PUMCDES ?: $p->PUM1COD).($varios ? ' · '.(trim((string) $p->CLICNOM) ?: $p->CLI3COD) : ''),
+                ])
+                ->sortBy('nombre', SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
         }
 
         if (self::verParametros($ctx)) {
@@ -874,8 +949,8 @@ class VeolabWebInformes
         if ($ctx['delegacion'] !== '') {
             $q->whereIn('OPE.DEL3COD', [$ctx['delegacion'], '']);
         }
-        if ($ctx['cliente'] !== null) {
-            $q->where('OPE.CLI2DEL', $ctx['cliente'][0])->where('OPE.CLI2COD', $ctx['cliente'][1]);
+        if ($ctx['clientes'] !== null) {
+            self::deClientes($q, $ctx['clientes']);
             // Con el orden por código y LIMIT, MySQL prefiere recorrer toda la tabla por la clave
             // primaria hacia atrás; con filtros que casan poco eso lee cientos de miles de filas.
             // El índice del cliente ya lleva la clave primaria: lee solo las suyas y en orden.
@@ -916,6 +991,21 @@ class VeolabWebInformes
         }
 
         return $q;
+    }
+
+    /** Operaciones de estos clientes [[delegación, código], …]. */
+    private static function deClientes(Builder $q, array $clientes): void
+    {
+        if (count($clientes) === 1) {
+            $q->where('OPE.CLI2DEL', $clientes[0][0])->where('OPE.CLI2COD', $clientes[0][1]);
+
+            return;
+        }
+        $q->where(function ($w) use ($clientes) {
+            foreach ($clientes as [$del, $cod]) {
+                $w->orWhere(fn ($o) => $o->where('OPE.CLI2DEL', $del)->where('OPE.CLI2COD', $cod));
+            }
+        });
     }
 
     /** Solo lo de la delegación del usuario y lo común (delegación ''), como sus operaciones. */
@@ -1027,8 +1117,26 @@ class VeolabWebInformes
                 $q->where('OPE.MAT2DEL', (string) $matriz[0])->where('OPE.MAT2COD', (string) $matriz[1]);
             }
         }
+        if (! empty($f['cliente']) && $puede('cliente')) {
+            $cliente = self::claveDe((string) $f['cliente'], 2);
+            if ($cliente === null) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->where('OPE.CLI2DEL', (string) $cliente[0])->where('OPE.CLI2COD', (string) $cliente[1]);
+            }
+        }
         if (! empty($f['punto']) && $puede('punto')) {
-            $q->where('OPE.PUM2COD', (string) $f['punto']);
+            // El punto es de un cliente: [delegación del cliente, cliente, punto]
+            $punto = self::claveDe((string) $f['punto'], 3);
+            if ($punto !== null) {
+                $q->where('OPE.CLI2DEL', (string) $punto[0])->where('OPE.CLI2COD', (string) $punto[1])
+                    ->where('OPE.PUM2COD', (string) $punto[2]);
+            } elseif ($ctx['clientes'] !== null && count($ctx['clientes']) === 1) {
+                // Direcciones guardadas de antes, con solo el código del punto de su cliente
+                $q->where('OPE.PUM2COD', (string) $f['punto']);
+            } else {
+                $q->whereRaw('1 = 0');
+            }
         }
         if (trim((string) ($f['parametro'] ?? '')) !== '' && $puede('parametro')) {
             // Solo por los nombres que ve: el del informe (o el interno si no tiene, como en el PDF) o el interno
@@ -1182,6 +1290,12 @@ class VeolabWebInformes
             }
             [$tabla, $columna] = explode('.', $campo);
             switch ($tabla) {
+                case 'SINCLI':
+                    $q->leftJoin('SINCLI as CLI', function ($j) {
+                        $j->on('CLI.DEL3COD', '=', 'OPE.CLI2DEL')->on('CLI.CLI1COD', '=', 'OPE.CLI2COD');
+                    });
+                    $columnas[] = 'CLI.CLICNOM';
+                    break;
                 case 'LABOPE':
                     $columnas[] = 'OPE.'.$columna;
                     break;

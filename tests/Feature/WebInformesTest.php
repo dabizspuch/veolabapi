@@ -80,7 +80,8 @@ class WebInformesTest extends TestCase
         $this->informes(['desde' => '02/11/2026'])->assertStatus(422);
 
         $this->web()->getJson('/api/web/informes/filtros')->assertOk()->assertExactJson([
-            'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [],
+            // Sin subclientes no hay filtro de cliente: solo ve el suyo
+            'clientes'  => [], 'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [],
             // Las de sus resultados
             'marcas'    => [['id' => VeolabWebInformes::id(['', 'X']), 'nombre' => 'Fuera de límite', 'color' => '#ff0000',
                 'fondo' => null, 'estilo' => 'negrita_cursiva']],
@@ -480,6 +481,71 @@ class WebInformesTest extends TestCase
         // El técnico no marca los informes como vistos por el cliente
         $this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))->assertOk();
         $this->assertSame('F', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
+    }
+
+    public function test_el_personal_ve_de_que_cliente_es_cada_analisis_y_filtra_por_cliente_y_punto(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCPER')->update(['PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABOPE.OPETREP;LABOPE.OPEDENV;LABPUM.PUMCDES']);
+        $db->table('LABPUM')->insert([
+            ['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 'P1', 'PUMCDES' => 'Pozo 1'],
+            ['DEL3COD' => '', 'CLI3COD' => 'C00002', 'PUM1COD' => 'P1', 'PUMCDES' => 'Depósito'],
+        ]);
+        $db->table('LABOPE')->whereIn('OPE1COD', [1, 5])->update(['PUM2COD' => 'P1']);
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+
+        $datos = $this->informes()->json('data');
+        $this->assertSame(['Bodegas Sur', 'Aguas del Norte', 'Aguas del Norte'], array_column($datos, 'cliente'));
+        $this->assertSame('Aguas del Norte', $this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))
+            ->json('data.cliente'));
+
+        $filtros = $this->web()->getJson('/api/web/informes/filtros')->assertOk()->json();
+        $norte = VeolabWebInformes::id(['', 'C00001']);
+        $sur = VeolabWebInformes::id(['', 'C00002']);
+        $this->assertSame([['id' => $norte, 'nombre' => 'Aguas del Norte'], ['id' => $sur, 'nombre' => 'Bodegas Sur']], $filtros['clientes']);
+        $this->assertSame('cliente', $filtros['disponibles'][0]);
+        $this->assertContains('punto', $filtros['disponibles']);
+        $this->assertContains('cliente', $filtros['ordenes']);
+        $this->assertSame('cliente', $filtros['campos']['operacion'][0]);
+        // Los puntos, solo los del cliente elegido (todos los del laboratorio serían demasiados)
+        $this->assertSame([], $filtros['puntos']);
+        $deposito = VeolabWebInformes::id(['', 'C00002', 'P1']);
+        $this->assertSame([['id' => $deposito, 'nombre' => 'Depósito']],
+            $this->web()->getJson('/api/web/informes/filtros?cliente='.$sur)->json('puntos'));
+
+        $this->assertSame(['A-5'], array_column($this->informes(['cliente' => $sur])->json('data'), 'codigo'));
+        $this->assertSame(['A-2', 'A-1'], array_column($this->informes(['cliente' => $norte])->json('data'), 'codigo'));
+        $this->assertSame([], $this->informes(['cliente' => 'inventado'])->json('data'));
+        // El punto P1 es de los dos clientes: el filtro distingue de cuál
+        $this->assertSame(['A-5'], array_column($this->informes(['punto' => $deposito])->json('data'), 'codigo'));
+        $this->assertSame(['A-2', 'A-1', 'A-5'],
+            array_column($this->informes(['orden' => 'cliente', 'sentido' => 'asc'])->json('data'), 'codigo'));
+        $this->assertSame('Bodegas Sur', $this->web()->getJson('/api/web/informes/exportar?cliente='.$sur)->json('data.0.cliente'));
+    }
+
+    public function test_un_cliente_ve_tambien_los_analisis_e_informes_de_sus_subclientes(): void
+    {
+        $db = DB::connection('dynamic');
+        $id5 = VeolabWebInformes::id(['', 'A', 5]);
+        $informe15 = VeolabWebInformes::id(['', '', 15]);
+        $this->web()->getJson("/api/web/informes/operaciones/$id5")->assertNotFound();
+
+        // Bodegas Sur pasa a ser subcliente de Aguas del Norte
+        $db->table('SINCLI')->where('CLI1COD', 'C00002')->update(['CLI2COD' => 'C00001']);
+
+        $datos = $this->informes()->json('data');
+        $this->assertSame(['A-5', 'A-2', 'A-1'], array_column($datos, 'codigo'));
+        $this->assertSame(['Bodegas Sur', 'Aguas del Norte', 'Aguas del Norte'], array_column($datos, 'cliente'));
+        $this->web()->getJson("/api/web/informes/operaciones/$id5")->assertOk();
+        $this->web()->get("/api/web/informes/$informe15/pdf")->assertOk();
+
+        $filtros = $this->web()->getJson('/api/web/informes/filtros')->json();
+        $this->assertSame(['Aguas del Norte', 'Bodegas Sur'], array_column($filtros['clientes'], 'nombre'));
+        $this->assertSame(['A-5'], array_column($this->informes(['cliente' => VeolabWebInformes::id(['', 'C00002'])])->json('data'), 'codigo'));
+        // Un cliente que no es suyo no le da nada
+        $db->table('SINCLI')->insert(['DEL3COD' => '', 'CLI1COD' => 'C00009', 'CLICNOM' => 'Ajeno', 'CLI2DEL' => '', 'CLI2COD' => '']);
+        $this->assertSame([], $this->informes(['cliente' => VeolabWebInformes::id(['', 'C00009'])])->json('data'));
     }
 
     public function test_sin_informes_en_el_perfil_o_sin_sesion_no_hay_acceso(): void

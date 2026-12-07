@@ -30,6 +30,7 @@ prueba de informe
                 'd' => ['OPETREC', 'OPETREP', 'OPEDENV', 'OPEDREG', 'OPEDFIN', 'OPEDVAL', 'OPEDINF'],
             ],
             'LABPUM' => ['s' => ['DEL3COD', 'CLI3COD', 'PUM1COD', 'PUMCDES'], 'i' => []],
+            'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLI2DEL', 'CLI2COD'], 'i' => []],
             'LABMAT' => ['s' => ['DEL3COD', 'MAT1COD', 'MATCDES'], 'i' => []],
             'LABTIO' => ['s' => ['DEL3COD', 'TIO1COD', 'TIOCNOM'], 'i' => []],
             'LABSER' => ['s' => ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI'], 'i' => []],
@@ -79,6 +80,11 @@ prueba de informe
         }
 
         $db = DB::connection('dynamic');
+        // Sin cliente principal; los tests de subclientes hacen a C00002 subcliente de C00001
+        $db->table('SINCLI')->insert([
+            ['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte', 'CLI2DEL' => '', 'CLI2COD' => ''],
+            ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur', 'CLI2DEL' => '', 'CLI2COD' => ''],
+        ]);
         $db->table('ACCPER')->insert([
             'DEL3COD' => '', 'PER1COD' => 5, 'PERNESD' => 4, 'PERNESH' => 7,
             'PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABOPE.OPETREP;LABOPE.OPEDENV;',
