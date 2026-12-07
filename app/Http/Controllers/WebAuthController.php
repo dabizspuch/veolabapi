@@ -7,6 +7,7 @@ use App\Mail\WebEnlaceMail;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\ServerError;
+use App\Support\VeolabWebRegistro;
 use App\Support\VeolabWebUser;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -50,6 +51,10 @@ class WebAuthController extends Controller
         // tiempo de respuesta no delate qué emails existen.
         $valida = Hash::check($password, $cuenta?->password ?? self::HASH_RELLENO);
         if (! $cuenta || $cuenta->password === null || ! $valida) {
+            if ($cuenta && $cuenta->password !== null) {
+                VeolabWebRegistro::accesoFallido($request, $cuenta);
+            }
+
             return response()->json(['message' => self::CREDENCIALES], 401);
         }
 
@@ -58,7 +63,9 @@ class WebAuthController extends Controller
 
     public function logout(Request $request)
     {
-        WebSesion::cerrarConexion($request, $request->attributes->get('web_cuenta')->laboratorio->name);
+        $bd = $request->attributes->get('web_cuenta')->laboratorio->name;
+        VeolabWebRegistro::cerrar($request, $bd);
+        WebSesion::cerrarConexion($request, $bd);
         Auth::guard('web_usuario')->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
@@ -178,6 +185,7 @@ class WebAuthController extends Controller
 
         // Licencias: la conexión se registra antes de abrir la sesión, para no dejar
         // una sesión abierta sin licencia. Si había otra conexión en esta sesión, se cierra.
+        VeolabWebRegistro::cerrar($request, $cuenta->laboratorio->name);
         WebSesion::cerrarConexion($request, $cuenta->laboratorio->name);
         try {
             $conexion = WebSesion::abrirConexion($request, $cuenta, $usuario);
@@ -191,6 +199,7 @@ class WebAuthController extends Controller
         Auth::guard('web_usuario')->login($cuenta, $recordar);
         $request->session()->regenerate();
         WebSesion::guardarConexion($request, $cuenta, $conexion);
+        VeolabWebRegistro::abrir($request, $cuenta, $usuario, $conexion);
         $cuenta->forceFill(['ultimo_acceso' => now()])->save();
 
         return response()->json(VeolabWebUser::datos($cuenta, $usuario));

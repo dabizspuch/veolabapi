@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Models\WebUsuario;
+use App\Support\VeolabAudit;
 use App\Support\VeolabConnections;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
@@ -38,6 +39,7 @@ trait LaboratorioWeb
         VeolabTenant::$conector = fn (string $bd) => null;
         VeolabConnections::reiniciar();
         VeolabWebUser::reiniciar();
+        VeolabAudit::reset();
         VeolabConnections::$licencias = fn (string $bd) => 2;
         VeolabServicioWeb::$comprobador = fn (string $bd) => $this->contratado;
         $this->crearBaseLaboratorio();
@@ -89,6 +91,26 @@ trait LaboratorioWeb
         });
         $esquema->create('ACCPAR', function (Blueprint $t) {
             $t->integer('PAR1COD');
+            $t->integer('PARNAUN')->default(0);
+            $t->string('PARBAUL')->default('F');
+        });
+        // Registro de cambios (Auditoría del sistema)
+        $esquema->create('ACCSES', function (Blueprint $t) {
+            $t->string('DEL3COD');
+            $t->integer('SES1COD');
+            $t->dateTime('SESTINI')->nullable();
+            $t->dateTime('SESTFIN')->nullable();
+            foreach (['SESBERR', 'SESBWIN', 'SESBCON', 'SESCOBS', 'USU2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+        });
+        $esquema->create('ACCAUD', function (Blueprint $t) {
+            $t->increments('AUD1COD');
+            $t->dateTime('AUDTFEC')->nullable();
+            foreach (['AUDCTIP', 'AUDCTAB', 'AUDCFIL', 'AUDCCAM', 'AUDCVAM', 'AUDCVAA', 'AUDCHAS', 'DEL2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('SES2COD')->nullable();
         });
         $esquema->create('ACCCLT', function (Blueprint $t) {
             $t->string('DEL3COD');

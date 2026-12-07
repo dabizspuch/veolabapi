@@ -842,6 +842,14 @@ class VeolabWebInformes
         return rtrim(strtr(base64_encode(json_encode(array_values($clave))), '+/', '-_'), '=');
     }
 
+    /** Código formateado del informe con ese id (como en Veolab), o '' si el id no es válido. */
+    public static function codigoInforme(string $id): string
+    {
+        $clave = self::claveDeId($id);
+
+        return $clave === null ? '' : VeolabCodes::format('LABINF', (string) $clave[2], $clave[0], $clave[1]);
+    }
+
     /** Clave [delegación, serie, código] de un identificador, o null si no es válido. */
     public static function claveDeId(string $id): ?array
     {

@@ -24,9 +24,11 @@ class VeolabAudit
     public const MODIFICACION_CAMPO = 'C';
     public const MODIFICACION = 'M'; // de fila y de campo a la vez
     public const VERIFACTU = 'V';
+    public const LECTURA = 'L'; // solo Veolab Web (VeolabWebRegistro)
 
     private static array $levels = [];
     private static array $billing = [];
+    private static array $reads = [];
     private static array $sessions = [];
 
     /** Nivel de auditoría del laboratorio (ACCPAR.PARNAUN). */
@@ -44,8 +46,23 @@ class VeolabAudit
             self::MODIFICACION_FILA  => self::level() === 2,
             self::MODIFICACION_CAMPO => self::level() === 3,
             self::VERIFACTU          => self::billingAudited(),
+            self::LECTURA            => self::readsAudited(),
             default                  => self::level() >= 2,
         };
+    }
+
+    /** ¿Audita lecturas el laboratorio? (ACCPAR.PARBAUL, «Auditar lecturas» en Veolab). */
+    private static function readsAudited(): bool
+    {
+        $db = DB::connection('dynamic')->getDatabaseName();
+
+        return self::$reads[$db] ??= DB::connection('dynamic')->table('ACCPAR')->value('PARBAUL') === 'T';
+    }
+
+    /** Olvida la configuración leída de cada BD (tests). */
+    public static function reset(): void
+    {
+        self::$levels = self::$billing = self::$reads = self::$sessions = [];
     }
 
     /** Registra un suceso si el nivel configurado lo requiere. */

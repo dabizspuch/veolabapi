@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\VeolabAudit;
 use App\Support\VeolabWebInformes;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -292,6 +293,37 @@ class WebInformesTest extends TestCase
 
         // Exportar no es abrir el informe
         $this->assertSame('F', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
+    }
+
+    public function test_con_auditoria_de_lecturas_anota_ficha_pdf_y_exportacion_una_vez_por_sesion(): void
+    {
+        $ficha = '/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]);
+        $informe = VeolabWebInformes::id(['', '', 11]);
+        $lecturas = fn () => DB::connection('dynamic')->table('ACCAUD')->orderBy('AUD1COD')->get();
+
+        // Sin «Auditar lecturas», nada
+        $this->web()->getJson($ficha)->assertOk();
+        $this->assertCount(0, $lecturas());
+
+        DB::connection('dynamic')->table('ACCPAR')->update(['PARBAUL' => 'T']);
+        VeolabAudit::reset();
+        $this->web()->getJson($ficha)->assertOk();
+        $this->web()->getJson($ficha)->assertOk();
+        $this->web()->get("/api/web/informes/$informe/pdf")->assertOk();
+        $this->web()->get("/api/web/informes/$informe/pdf?descargar=1")->assertOk();
+        $this->web()->get('/api/web/informes/pdfs')->assertOk();
+        $this->web()->getJson('/api/web/informes/exportar')->assertOk();
+        $this->web()->getJson('/api/web/informes/exportar')->assertOk();
+
+        $this->assertSame([
+            ['L', 'LABOPE', 'A-1'],
+            ['L', 'LABINF', VeolabWebInformes::codigoInforme($informe)],
+            ['L', 'LABOPE', 'Exportación: 2 análisis'],
+            ['L', 'LABOPE', 'Exportación: 2 análisis'],
+        ], $lecturas()->map(fn ($l) => [$l->AUDCTIP, $l->AUDCTAB, $l->AUDCFIL])->all());
+        // Todas de la misma sesión del usuario (sin auditar accesos no hay fila en ACCSES)
+        $this->assertSame([[1, '']], $lecturas()->map(fn ($l) => [(int) $l->SES2COD, $l->DEL2COD])->unique()->values()->all());
+        $this->assertSame(0, DB::connection('dynamic')->table('ACCSES')->count());
     }
 
     public function test_la_ficha_trae_los_resultados_del_informe_y_marca_el_informe_como_visto(): void

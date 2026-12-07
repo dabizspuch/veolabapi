@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 use App\Models\WebUsuario;
 use App\Support\ServerError;
 use App\Support\VeolabConnections;
+use App\Support\VeolabWebRegistro;
 use App\Support\VeolabWebUser;
 use Closure;
 use Illuminate\Http\Request;
@@ -19,6 +20,9 @@ use Illuminate\Support\Facades\Auth;
  * si la sesión no la tiene (por ejemplo, al volver con «Mantener la sesión
  * iniciada»), anota el latido como mucho una vez por minuto y cierra la
  * sesión si un administrador la ha liberado o si no quedan licencias.
+ *
+ * Con la conexión abre también, si falta, su sesión en el registro de cambios
+ * de Veolab (VeolabWebRegistro).
  *
  * Deja en la petición:
  *  - web_cuenta:  la cuenta (WebUsuario)
@@ -47,6 +51,7 @@ class WebSesion
 
         if ($error !== null) {
             if ($usuario) {
+                VeolabWebRegistro::cerrar($request, $cuenta->laboratorio->name);
                 self::cerrarConexion($request, $cuenta->laboratorio->name);
             }
             $guard->logout();
@@ -60,6 +65,7 @@ class WebSesion
 
         $request->attributes->set('web_cuenta', $cuenta);
         $request->attributes->set('web_usuario', $usuario);
+        VeolabWebRegistro::abrir($request, $cuenta, $usuario, self::conexionGuardada($request));
 
         return $next($request);
     }
@@ -105,6 +111,14 @@ class WebSesion
         $request->session()->put(self::CLAVE, [
             'bd' => $cuenta->laboratorio->name, 'id' => $id, 'latido' => VeolabConnections::ahora(),
         ]);
+    }
+
+    /** Fila de ACCCNX de esta sesión (o null). */
+    private static function conexionGuardada(Request $request): ?int
+    {
+        $guardada = $request->session()->get(self::CLAVE);
+
+        return is_array($guardada) && isset($guardada['id']) ? (int) $guardada['id'] : null;
     }
 
     /**

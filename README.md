@@ -115,6 +115,14 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   o campo); sin licencias libres, el login responde `403` con `"codigo": "sin_licencias"`. El latido se
   anota como mucho una vez por minuto y la conexión deja de contar a los 10 minutos sin él. Si un
   administrador la libera en Gestión de licencias, la sesión se cierra (`401`).
+- **Registro de cambios (Auditoría del sistema):** si el laboratorio audita accesos (nivel de
+  auditoría distinto de «Desactivado»), cada sesión web es una sesión de Veolab (`ACCSES`) de su usuario,
+  con observaciones `Veolab Web · <navegador> · <IP>` y la hora de salida; la conexión de `ACCCNX` apunta
+  a ella. Una contraseña incorrecta de una cuenta que existe se anota como acceso fallido (después de
+  responder, para no delatar la cuenta). Con «Auditar lecturas», son sucesos «Lectura» de esa sesión
+  abrir la ficha de un análisis (`LABOPE`), ver o descargar el PDF de un informe, también en el ZIP
+  (`LABINF`), cada uno una vez por sesión, y cada exportación del listado. Si el registro falla, la web
+  sigue funcionando (el error queda en el log).
 - **Alta automática (bases 3.0):** si se pide un enlace con un email que no tiene cuenta, la API lo
   busca en `ACCUSU.USUCEMA` de los laboratorios con el módulo `WEB` y Veolab Web contratado. Si es de un único usuario sin
   baja, crea su cuenta (sin contraseña) y le envía el enlace; si ese usuario tenía cuenta con otro

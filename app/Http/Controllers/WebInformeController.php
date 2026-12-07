@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebInformes;
+use App\Support\VeolabWebRegistro;
 use App\Support\VeolabWebVista;
 use Illuminate\Http\Request;
 
@@ -40,8 +41,11 @@ class WebInformeController extends Controller
     public function exportar(Request $request)
     {
         $ctx = $this->contexto($request);
+        $exportacion = VeolabWebInformes::exportacion($ctx, $request->validate($this->reglasFiltros()));
+        // En el registro de cambios, una lectura por exportación (no una por análisis)
+        VeolabWebRegistro::lectura($request, 'LABOPE', 'Exportación: '.count($exportacion['data']).' análisis', false);
 
-        return response()->json(VeolabWebInformes::exportacion($ctx, $request->validate($this->reglasFiltros())));
+        return response()->json($exportacion);
     }
 
     /**
@@ -96,6 +100,9 @@ class WebInformeController extends Controller
         $ids = array_column($pdfs, 'id');
         VeolabWebInformes::informesDescargados($ctx, $ids);
         $this->avisosLeidos($request, $ids);
+        foreach ($pdfs as $pdf) {
+            VeolabWebRegistro::lectura($request, 'LABINF', $pdf['codigo']);
+        }
 
         $respuesta = response()->download($zipPath, 'informes.zip', ['Content-Type' => 'application/zip'])
             ->deleteFileAfterSend();
@@ -127,6 +134,7 @@ class WebInformeController extends Controller
         $ficha = VeolabWebInformes::ficha($this->contexto($request), $id);
         if ($ficha !== null) {
             $this->avisosLeidos($request, array_column($ficha['informes'], 'id'), $id);
+            VeolabWebRegistro::lectura($request, 'LABOPE', $ficha['codigo']);
         }
 
         return $ficha === null
@@ -155,6 +163,7 @@ class WebInformeController extends Controller
             return response()->json(['message' => 'No encontrado'], 404);
         }
         $this->avisosLeidos($request, [$id]);
+        VeolabWebRegistro::lectura($request, 'LABINF', VeolabWebInformes::codigoInforme($id));
 
         $respuesta = VeolabDocuments::download($documento, (int) $documento->VER2COD, $documento->FATBZIP === 'T',
             ! $request->boolean('descargar'));

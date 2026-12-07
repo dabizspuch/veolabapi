@@ -9,6 +9,7 @@ use App\Models\WebUsuario;
 use App\Support\VeolabConnections;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
+use App\Support\VeolabWebRegistro;
 use App\Support\VeolabWebUser;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -211,6 +212,68 @@ class WebAuthTest extends TestCase
     private function conexionesWeb(string $usuario)
     {
         return DB::connection('dynamic')->table('ACCCNX')->where('USU2COD', $usuario)->where('CNXCORI', 'W')->get();
+    }
+
+    public function test_con_auditoria_de_accesos_entrar_y_salir_quedan_en_el_registro_de_cambios(): void
+    {
+        DB::connection('dynamic')->table('ACCPAR')->update(['PARNAUN' => 1]);
+
+        $this->withHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')->entrarTecnico()->assertOk();
+        $sesion = DB::connection('dynamic')->table('ACCSES')->sole();
+        $this->assertSame(['', 1, 'tecnico1', 'F', 'F', 'F'],
+            [$sesion->DEL3COD, (int) $sesion->SES1COD, $sesion->USU2COD, $sesion->SESBERR, $sesion->SESBWIN, $sesion->SESBCON]);
+        $this->assertSame('Veolab Web · Chrome en Windows · 127.0.0.1', $sesion->SESCOBS);
+        $this->assertNotNull($sesion->SESTINI);
+        $this->assertNull($sesion->SESTFIN);
+        // Como Veolab 3, Gestión de licencias enlaza la conexión con su sesión
+        $this->assertSame(1, (int) $this->conexionesWeb('tecnico1')->sole()->SES2COD);
+
+        // Las peticiones siguientes son de la misma sesión
+        $this->web()->getJson('/api/web/me')->assertOk();
+        $this->assertSame(1, DB::connection('dynamic')->table('ACCSES')->count());
+
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->assertNotNull(DB::connection('dynamic')->table('ACCSES')->value('SESTFIN'));
+    }
+
+    public function test_con_auditoria_de_accesos_una_contrasena_incorrecta_es_un_acceso_fallido(): void
+    {
+        DB::connection('dynamic')->table('ACCPAR')->update(['PARNAUN' => 1]);
+        // Se anota después de responder (defer); aquí, en el momento
+        $this->withoutDefer();
+
+        $this->entrar('clave-incorrecta-1')->assertUnauthorized();
+        $sesion = DB::connection('dynamic')->table('ACCSES')->sole();
+        $this->assertSame(['cliente1', 'T'], [$sesion->USU2COD, $sesion->SESBERR]);
+        $this->assertNotNull($sesion->SESTFIN);
+
+        // Un email sin cuenta no es de ningún usuario de Veolab
+        $this->web()->postJson('/api/web/login', ['email' => 'nadie@ejemplo.com', 'password' => 'clave-incorrecta-1'])->assertUnauthorized();
+        $this->assertSame(1, DB::connection('dynamic')->table('ACCSES')->count());
+    }
+
+    public function test_sin_auditoria_de_accesos_no_se_anotan_sesiones(): void
+    {
+        $this->withoutDefer();
+        $this->entrar()->assertOk();
+        $this->entrar('clave-incorrecta-1');
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+
+        $this->assertSame(0, DB::connection('dynamic')->table('ACCSES')->count());
+        // Ni se gastan números de sesión
+        $this->assertSame(0, DB::connection('dynamic')->table('ACCCLT')->where('CLTCTAB', 'ACCSES')->count());
+    }
+
+    public function test_reconoce_navegador_y_sistema(): void
+    {
+        $this->assertSame('Safari en iPhone', VeolabWebRegistro::navegador(
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'));
+        $this->assertSame('Edge en Windows', VeolabWebRegistro::navegador(
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'));
+        $this->assertSame('Firefox en Linux', VeolabWebRegistro::navegador('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'));
+        $this->assertSame('Chrome en Android', VeolabWebRegistro::navegador(
+            'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'));
+        $this->assertSame('', VeolabWebRegistro::navegador('curl/8.0'));
     }
 
     public function test_entrar_registra_la_conexion_web_y_salir_la_borra(): void
