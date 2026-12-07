@@ -652,6 +652,9 @@ class VeolabWebSolicitudes
             'codigo'           => (string) $s->SER1COD,
             'nombre'           => self::nombreServicio($s),
             'texto'            => (string) ($s->SERCDEW ?? ''),
+            // Su categoría (id de catalogo().matrices), para el icono de la tarjeta
+            'matriz'           => (string) ($s->MAT2COD ?? '') === '' ? self::SIN_MATRIZ
+                : VeolabWebInformes::id([(string) $s->MAT2DEL, (string) $s->MAT2COD]),
             'toma_laboratorio' => ($s->SERBTOM ?? '') === 'F',
             'campos'           => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, (string) $s->DEL3COD, (string) $s->SER1COD))),
         ];
@@ -692,7 +695,7 @@ class VeolabWebSolicitudes
         return in_array($clave, $ctx['clientes'], true) ? $clave : null;
     }
 
-    private const COLUMNAS_SERVICIO = ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM'];
+    private const COLUMNAS_SERVICIO = ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM', 'MAT2DEL', 'MAT2COD'];
 
     /** Servicios del catálogo para el cliente (ServiciosSel con booSoloVisiblesCliente). */
     private static function consultaServicios(string $delegacion, array $cliente): Builder

@@ -298,6 +298,7 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['pagina' => 1, 'hay_mas' => false, 'total' => 3], $todos->json('meta'));
         $this->assertSame(80.0, (float) $todos->json('data.0.precio'));
         $this->assertSame(30.0, (float) $todos->json('data.1.precio'));
+        $this->assertSame([$this->id(['', 'AG']), 'sin'], [$todos->json('data.0.matriz'), $todos->json('data.1.matriz')]);
 
         $this->assertSame(['Legionella'], $nombres('?q=legio'));
         $this->assertSame(['Agua de consumo'], $nombres('?q=analítico'));   // descripción web
