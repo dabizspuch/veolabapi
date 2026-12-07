@@ -239,8 +239,7 @@ class WebAuthTest extends TestCase
     public function test_con_auditoria_de_accesos_una_contrasena_incorrecta_es_un_acceso_fallido(): void
     {
         DB::connection('dynamic')->table('ACCPAR')->update(['PARNAUN' => 1]);
-        // Se anota después de responder (defer); aquí, en el momento
-        $this->withoutDefer();
+        // Se anota después de responder (defer), también siendo un 401
 
         $this->entrar('clave-incorrecta-1')->assertUnauthorized();
         $sesion = DB::connection('dynamic')->table('ACCSES')->sole();
@@ -254,7 +253,6 @@ class WebAuthTest extends TestCase
 
     public function test_sin_auditoria_de_accesos_no_se_anotan_sesiones(): void
     {
-        $this->withoutDefer();
         $this->entrar()->assertOk();
         $this->entrar('clave-incorrecta-1');
         $this->web()->postJson('/api/web/logout')->assertNoContent();

@@ -97,7 +97,7 @@ class VeolabWebRegistro
             } catch (\Exception $e) {
                 ServerError::log('web registro acceso fallido '.$cuenta->laboratorio?->name, $e);
             }
-        });
+        })->always(); // Sin always, Laravel no lo ejecuta en respuestas de error (el 401)
     }
 
     /**
