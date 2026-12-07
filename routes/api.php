@@ -48,14 +48,14 @@ Route::prefix('web')->group(function () {
         Route::get('/avisos', [WebAvisoController::class, 'index']);
         Route::post('/avisos/leidos', [WebAvisoController::class, 'leidos']);
         Route::put('/avisos/preferencias', [WebAvisoController::class, 'preferencias']);
-        Route::post('/avisos/push', [WebAvisoController::class, 'suscribir'])->middleware('throttle:30,1');
+        Route::post('/avisos/push', [WebAvisoController::class, 'suscribir'])->middleware('throttle:web-push');
         Route::delete('/avisos/push', [WebAvisoController::class, 'desuscribir']);
 
         // Informes (LAB_INF): operaciones del usuario, su ficha y el PDF de sus informes
         Route::get('/informes', [WebInformeController::class, 'index']);
         Route::get('/informes/filtros', [WebInformeController::class, 'filtros']);
-        Route::get('/informes/exportar', [WebInformeController::class, 'exportar'])->middleware('throttle:10,1');
-        Route::get('/informes/pdfs', [WebInformeController::class, 'pdfs'])->middleware('throttle:5,1');
+        Route::get('/informes/exportar', [WebInformeController::class, 'exportar'])->middleware('throttle:web-exportar');
+        Route::get('/informes/pdfs', [WebInformeController::class, 'pdfs'])->middleware('throttle:web-pdfs');
         Route::get('/informes/vista', [WebInformeController::class, 'vista']);
         Route::put('/informes/vista', [WebInformeController::class, 'guardarVista']);
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);

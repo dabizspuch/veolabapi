@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Support\ApiValidator;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\ServiceProvider;
@@ -42,6 +43,14 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinutes(15, 10)->by('ip|'.$request->ip()),
         ]);
         RateLimiter::for('web-enlace-verificar', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));
+
+        // Con sesión de Veolab Web, por cuenta: el throttle:n,m de Laravel cuenta por IP cuando
+        // $request->user() está vacío (lo está: la sesión web es de otro guard), y en una oficina
+        // todos salen por la misma IP.
+        $cuentaWeb = fn (Request $request) => 'cuenta|'.(Auth::guard('web_usuario')->id() ?? $request->ip());
+        RateLimiter::for('web-exportar', fn (Request $request) => Limit::perMinute(10)->by($cuentaWeb($request)));
+        RateLimiter::for('web-pdfs', fn (Request $request) => Limit::perMinute(5)->by($cuentaWeb($request)));
+        RateLimiter::for('web-push', fn (Request $request) => Limit::perMinute(30)->by($cuentaWeb($request)));
 
         // Mensajes de validación con el nombre del campo tal como se envía.
         Validator::resolver(fn ($translator, $data, $rules, $messages, $attributes) =>

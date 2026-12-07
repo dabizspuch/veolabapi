@@ -80,6 +80,11 @@ class WebInformeController extends Controller
                 throw new \RuntimeException('No se ha podido crear el ZIP');
             }
         } catch (\Throwable $e) {
+            // Sin esto, al destruirse el objeto se intentaría escribir el ZIP a medias
+            if (isset($zip)) {
+                $zip->unchangeAll();
+                @$zip->close();
+            }
             @unlink($zipPath);
             throw $e;
         } finally {

@@ -399,6 +399,19 @@ class WebInformesTest extends TestCase
         }
     }
 
+    public function test_el_limite_de_descargas_es_por_cuenta_y_no_por_ip(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->web()->get('/api/web/informes/pdfs')->assertOk();
+        }
+        $this->web()->get('/api/web/informes/pdfs')->assertStatus(429);
+
+        // Otra persona desde la misma IP (la misma oficina) sigue pudiendo
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+        $this->web()->get('/api/web/informes/pdfs')->assertOk();
+    }
+
     public function test_el_usuario_interno_ve_todos_los_clientes_y_los_informes_no_visibles(): void
     {
         $this->web()->postJson('/api/web/logout')->assertNoContent();
