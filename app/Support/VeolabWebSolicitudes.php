@@ -442,10 +442,17 @@ class VeolabWebSolicitudes
     // ------------------------------------------------------------------
     // Catálogo, campos y puntos
 
+    /** Servicios por página en el catálogo de la web. */
+    public const SERVICIOS_POR_PAGINA = 24;
+
+    /** Servicios habituales que se proponen al cliente. */
+    private const HABITUALES = 8;
+
     /**
-     * Lo necesario para pedir: servicios del catálogo con su precio (si los ve), campos de las
-     * muestras, puntos de muestreo y contacto propuesto del cliente. $clienteId: uno de sus
-     * clientes (por defecto, el suyo).
+     * Lo necesario para pedir, salvo la lista de servicios (que va por páginas en serviciosPagina,
+     * para que valga igual con diez servicios que con miles): cuántos hay, sus categorías (matrices)
+     * con cuántos tiene cada una, los habituales del cliente, los campos de las muestras, los puntos
+     * de muestreo y el contacto propuesto. $clienteId: uno de sus clientes (por defecto, el suyo).
      */
     public static function catalogo(array $ctx, ?string $clienteId, int $idioma): ?array
     {
@@ -457,49 +464,214 @@ class VeolabWebSolicitudes
         $campos = self::campos($delegacion, $idioma);
         $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
 
-        $servicios = [];
-        foreach (self::servicios($delegacion, $cliente) as $s) {
-            $id = VeolabWebInformes::id([(string) $s->DEL3COD, (string) $s->SER1COD]);
-            $servicio = [
-                'id'                => $id,
-                'codigo'            => (string) $s->SER1COD,
-                'nombre'            => self::nombreServicio($s),
-                'texto'             => (string) ($s->SERCDEW ?? ''),
-                'toma_laboratorio'  => ($s->SERBTOM ?? '') === 'F',
-                'campos'            => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, (string) $s->DEL3COD, (string) $s->SER1COD))),
-            ];
-            if ($precios) {
-                [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
-                $servicio['precio'] = (float) $precio;
-                $servicio['descuento'] = (string) $descuento;
+        // Categorías: las matrices de los servicios, con cuántos hay en cada una (sin matriz, al final)
+        $porMatriz = self::consultaServicios($delegacion, $cliente)
+            ->selectRaw('MAT2DEL, MAT2COD, COUNT(*) AS TOTAL')->groupBy('MAT2DEL', 'MAT2COD')->get();
+        $nombres = DB::connection('dynamic')->table('LABMAT')->where(function ($w) use ($porMatriz) {
+            foreach ($porMatriz as $m) {
+                if ((string) ($m->MAT2COD ?? '') !== '') {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', (string) $m->MAT2DEL)->where('MAT1COD', $m->MAT2COD));
+                }
             }
-            $servicios[] = $servicio;
+        })->get(['DEL3COD', 'MAT1COD', 'MATCDES'])->keyBy(fn ($m) => $m->DEL3COD."\x1B".$m->MAT1COD);
+        $matrices = [];
+        $sinMatriz = 0;
+        foreach ($porMatriz as $m) {
+            $nombre = trim((string) ($nombres[(string) $m->MAT2DEL."\x1B".$m->MAT2COD]->MATCDES ?? ''));
+            if ((string) ($m->MAT2COD ?? '') === '' || $nombre === '') {
+                $sinMatriz += (int) $m->TOTAL;
+                continue;
+            }
+            $matrices[] = [
+                'id'     => VeolabWebInformes::id([(string) $m->MAT2DEL, (string) $m->MAT2COD]),
+                'nombre' => self::nombreCategoria($nombre),
+                'total'  => (int) $m->TOTAL,
+            ];
+        }
+        usort($matrices, fn ($a, $b) => strcoll($a['nombre'], $b['nombre']));
+        if ($sinMatriz > 0) {
+            $matrices[] = ['id' => self::SIN_MATRIZ, 'nombre' => '', 'total' => $sinMatriz];
         }
 
         $clientes = null;
         if (count($ctx['clientes'] ?? []) > 1) {
-            $nombres = DB::connection('dynamic')->table('SINCLI')->where(function ($w) use ($ctx) {
+            $nombresClientes = DB::connection('dynamic')->table('SINCLI')->where(function ($w) use ($ctx) {
                 foreach ($ctx['clientes'] as [$del, $cod]) {
                     $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('CLI1COD', $cod));
                 }
             })->get(['DEL3COD', 'CLI1COD', 'CLICNOM'])->keyBy(fn ($c) => $c->DEL3COD."\x1B".$c->CLI1COD);
             $clientes = array_map(fn ($c) => [
                 'id'     => VeolabWebInformes::id($c),
-                'nombre' => trim((string) ($nombres[$c[0]."\x1B".$c[1]]->CLICNOM ?? '')) ?: $c[1],
+                'nombre' => trim((string) ($nombresClientes[$c[0]."\x1B".$c[1]]->CLICNOM ?? '')) ?: $c[1],
             ], $ctx['clientes']);
         }
 
         return [
-            'cliente'   => VeolabWebInformes::id($cliente),
-            'clientes'  => $clientes,
-            'servicios' => $servicios,
-            'campos'    => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
-            'puntos'    => collect(self::nombresPuntos($cliente[0], $cliente[1]))
+            'cliente'    => VeolabWebInformes::id($cliente),
+            'clientes'   => $clientes,
+            'total'      => array_sum(array_column($matrices, 'total')),
+            'matrices'   => $matrices,
+            'habituales' => array_map(fn ($s) => self::servicioParaWeb($s, $campos, $precios),
+                self::habituales($delegacion, $cliente)),
+            'campos'     => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
+            'puntos'     => collect(self::nombresPuntos($cliente[0], $cliente[1]))
                 ->map(fn ($nombre, $cod) => ['id' => self::idPunto($cliente[0], $cliente[1], (int) $cod), 'nombre' => $nombre])
                 ->values()->all(),
-            'contacto'  => self::contactoCliente($cliente),
-            'precios'   => $ctx['precios'],
+            'contacto'   => self::contactoCliente($cliente),
+            'precios'    => $ctx['precios'],
         ];
+    }
+
+    /** Identificador de la categoría de los servicios sin matriz. */
+    public const SIN_MATRIZ = 'sin';
+
+    /**
+     * Servicios del catálogo por páginas: con texto `q` (nombre para el cliente, nombre, código o
+     * descripción web), de una `matriz` (id de catalogo().matrices) o, con `ids`, esos en concreto
+     * (los ya elegidos de una solicitud que se modifica o repite). Null si el cliente no es de los suyos.
+     */
+    public static function serviciosPagina(array $ctx, ?string $clienteId, array $filtros, int $pagina, int $idioma): ?array
+    {
+        $cliente = self::clienteElegido($ctx, $clienteId);
+        if ($cliente === null) {
+            return null;
+        }
+        $delegacion = $ctx['delegacion'];
+        $q = self::consultaServicios($delegacion, $cliente);
+
+        if (isset($filtros['ids'])) {
+            $claves = array_values(array_filter(array_map(
+                fn ($id) => VeolabWebInformes::claveDe((string) $id, 2), $filtros['ids'])));
+            if ($claves === []) {
+                return ['data' => [], 'meta' => ['pagina' => 1, 'hay_mas' => false, 'total' => 0]];
+            }
+            $q->where(function ($w) use ($claves) {
+                foreach ($claves as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', (string) $del)->where('SER1COD', (string) $cod));
+                }
+            });
+        }
+        $texto = trim((string) ($filtros['q'] ?? ''));
+        if ($texto !== '') {
+            $like = '%'.addcslashes($texto, '%_\\').'%';
+            $q->where(fn ($w) => $w->where('SERCNOI', 'like', $like)->orWhere('SERCNOM', 'like', $like)
+                ->orWhere('SER1COD', 'like', $like)->orWhere('SERCDEW', 'like', $like));
+        }
+        $matriz = (string) ($filtros['matriz'] ?? '');
+        if ($matriz === self::SIN_MATRIZ) {
+            // Sin matriz o con una que ya no existe o no tiene nombre (como en catalogo())
+            $q->where(fn ($w) => $w->whereNull('MAT2COD')->orWhere('MAT2COD', '')
+                ->orWhereNotExists(fn ($e) => $e->selectRaw('1')->from('LABMAT')
+                    ->whereColumn('LABMAT.DEL3COD', 'LABSER.MAT2DEL')->whereColumn('LABMAT.MAT1COD', 'LABSER.MAT2COD')
+                    ->where('LABMAT.MATCDES', '<>', '')));
+        } elseif ($matriz !== '') {
+            $clave = VeolabWebInformes::claveDe($matriz, 2);
+            if ($clave === null) {
+                return ['data' => [], 'meta' => ['pagina' => 1, 'hay_mas' => false, 'total' => 0]];
+            }
+            $q->where('MAT2DEL', (string) $clave[0])->where('MAT2COD', (string) $clave[1]);
+        }
+
+        $total = (clone $q)->count();
+        $filas = $q->orderByRaw("COALESCE(NULLIF(SERCNOI, ''), SERCNOM)")->orderBy('SER1COD')
+            ->offset(($pagina - 1) * self::SERVICIOS_POR_PAGINA)->limit(self::SERVICIOS_POR_PAGINA)
+            ->get(self::COLUMNAS_SERVICIO)->all();
+        $campos = self::campos($delegacion, $idioma);
+        $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
+
+        return [
+            'data' => array_map(fn ($s) => self::servicioParaWeb($s, $campos, $precios), $filas),
+            'meta' => ['pagina' => $pagina, 'hay_mas' => $pagina * self::SERVICIOS_POR_PAGINA < $total, 'total' => $total],
+        ];
+    }
+
+    /**
+     * Los que más pide el cliente (en sus operaciones y solicitudes) y, para completar, los que
+     * tiene con precio propio (LABSYC): casi siempre lo que tiene contratado. Solo del catálogo web.
+     */
+    private static function habituales(string $delegacion, array $cliente): array
+    {
+        $db = DB::connection('dynamic');
+        $cuenta = [];
+        $sumar = function ($filas) use (&$cuenta) {
+            foreach ($filas as $f) {
+                $clave = $f->DEL."\x1B".$f->COD;
+                $cuenta[$clave] = ($cuenta[$clave] ?? 0) + (int) $f->N;
+            }
+        };
+        $sumar($db->table('LABOYS as Y')
+            ->join('LABOPE as O', fn ($j) => $j->on('O.DEL3COD', '=', 'Y.OPE3DEL')->on('O.OPE1SER', '=', 'Y.OPE3SER')
+                ->on('O.OPE1COD', '=', 'Y.OPE3COD'))
+            ->where('O.CLI2DEL', $cliente[0])->where('O.CLI2COD', $cliente[1])
+            ->groupBy('Y.SER3DEL', 'Y.SER3COD')->orderByRaw('COUNT(*) DESC')->limit(50)
+            ->selectRaw('Y.SER3DEL AS DEL, Y.SER3COD AS COD, COUNT(*) AS N')->get());
+        $sumar($db->table('LABLSO as L')
+            ->join('LABSOL as S', fn ($j) => $j->on('S.DEL3COD', '=', 'L.SOL3DEL')->on('S.SOL1SER', '=', 'L.SOL3SER')
+                ->on('S.SOL1COD', '=', 'L.SOL3COD'))
+            ->where('S.CLI2DEL', $cliente[0])->where('S.CLI2COD', $cliente[1])->whereNotNull('L.SER2COD')
+            ->groupBy('L.SER2DEL', 'L.SER2COD')->orderByRaw('COUNT(*) DESC')->limit(50)
+            ->selectRaw('L.SER2DEL AS DEL, L.SER2COD AS COD, COUNT(*) AS N')->get());
+        arsort($cuenta);
+        $orden = array_keys($cuenta);
+        foreach ($db->table('LABSYC')->where('CLI3DEL', $cliente[0])->where('CLI3COD', $cliente[1])->limit(50)
+            ->get(['SER3DEL', 'SER3COD']) as $f) {
+            $clave = $f->SER3DEL."\x1B".$f->SER3COD;
+            if (! in_array($clave, $orden, true)) {
+                $orden[] = $clave;
+            }
+        }
+        if ($orden === []) {
+            return [];
+        }
+
+        $claves = array_map(fn ($c) => explode("\x1B", $c, 2), $orden);
+        $visibles = self::consultaServicios($delegacion, $cliente)->where(function ($w) use ($claves) {
+            foreach ($claves as [$del, $cod]) {
+                $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
+            }
+        })->get(self::COLUMNAS_SERVICIO)->keyBy(fn ($s) => $s->DEL3COD."\x1B".$s->SER1COD);
+
+        $resultado = [];
+        foreach ($orden as $clave) {
+            if (isset($visibles[$clave])) {
+                $resultado[] = $visibles[$clave];
+                if (count($resultado) === self::HABITUALES) {
+                    break;
+                }
+            }
+        }
+
+        return $resultado;
+    }
+
+    /** Un servicio del catálogo como lo usa la web. */
+    private static function servicioParaWeb(object $s, array $campos, ?object $precios): array
+    {
+        $servicio = [
+            'id'               => VeolabWebInformes::id([(string) $s->DEL3COD, (string) $s->SER1COD]),
+            'codigo'           => (string) $s->SER1COD,
+            'nombre'           => self::nombreServicio($s),
+            'texto'            => (string) ($s->SERCDEW ?? ''),
+            'toma_laboratorio' => ($s->SERBTOM ?? '') === 'F',
+            'campos'           => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, (string) $s->DEL3COD, (string) $s->SER1COD))),
+        ];
+        if ($precios) {
+            [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
+            $servicio['precio'] = (float) $precio;
+            $servicio['descuento'] = (string) $descuento;
+        }
+
+        return $servicio;
+    }
+
+    /** «AGUAS DE PISCINA» → «Aguas de piscina»: las matrices suelen estar en mayúsculas. */
+    private static function nombreCategoria(string $nombre): string
+    {
+        if (mb_strtoupper($nombre) !== $nombre) {
+            return $nombre;
+        }
+
+        return mb_strtoupper(mb_substr($nombre, 0, 1)).mb_strtolower(mb_substr($nombre, 1));
     }
 
     /** El cliente elegido entre los suyos (por defecto, el suyo), o null si no es de los suyos. */
@@ -520,8 +692,10 @@ class VeolabWebSolicitudes
         return in_array($clave, $ctx['clientes'], true) ? $clave : null;
     }
 
+    private const COLUMNAS_SERVICIO = ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM'];
+
     /** Servicios del catálogo para el cliente (ServiciosSel con booSoloVisiblesCliente). */
-    private static function servicios(string $delegacion, array $cliente, ?array $solo = null): array
+    private static function consultaServicios(string $delegacion, array $cliente): Builder
     {
         $q = DB::connection('dynamic')->table('LABSER')
             ->where(fn ($w) => $w->whereNull('SERBBAJ')->orWhere('SERBBAJ', '<>', 'T'))
@@ -531,16 +705,22 @@ class VeolabWebSolicitudes
         if ($delegacion !== '') {
             $q->whereIn('DEL3COD', ['', $delegacion]);
         }
-        if ($solo !== null) {
-            $q->where(function ($w) use ($solo) {
-                foreach ($solo as [$del, $cod]) {
-                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
-                }
-            });
+
+        return $q;
+    }
+
+    /** Los servicios $solo del catálogo del cliente (los que no estén en él, fuera). */
+    private static function servicios(string $delegacion, array $cliente, array $solo): array
+    {
+        if ($solo === []) {
+            return [];
         }
 
-        return $q->orderByRaw("COALESCE(NULLIF(SERCNOI, ''), SERCNOM)")
-            ->get(['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM'])->all();
+        return self::consultaServicios($delegacion, $cliente)->where(function ($w) use ($solo) {
+            foreach ($solo as [$del, $cod]) {
+                $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
+            }
+        })->get(self::COLUMNAS_SERVICIO)->all();
     }
 
     /** Nombre para el cliente (SERCNOI) o, si no lo tiene, el interno. */

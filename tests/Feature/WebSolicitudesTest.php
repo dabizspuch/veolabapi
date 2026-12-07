@@ -58,7 +58,8 @@ class WebSolicitudesTest extends TestCase
             ],
             'LABSMA' => ['s' => ['SOL3DEL', 'SOL3SER', 'AUT3DEL', 'SMACVAL'], 'i' => ['SOL3COD', 'SOM3COD', 'AUT3COD']],
             'LABSER' => [
-                's' => ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBWEB', 'SERBTOM', 'SERBBAJ', 'SERCDTO', 'CLI2DEL', 'CLI2COD'],
+                's' => ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBWEB', 'SERBTOM', 'SERBBAJ', 'SERCDTO', 'CLI2DEL', 'CLI2COD',
+                    'MAT2DEL', 'MAT2COD'],
                 'i' => [], 'f' => ['SERNPRE'],
             ],
             'LABSYC' => ['s' => ['SER3DEL', 'SER3COD', 'CLI3DEL', 'CLI3COD', 'SYCCDTO'], 'i' => [], 'f' => ['SYCNPRE']],
@@ -77,7 +78,9 @@ class WebSolicitudesTest extends TestCase
             'LABAYS' => ['s' => ['AUT3DEL', 'SER3DEL', 'SER3COD'], 'i' => ['AUT3COD']],
             'LABCON' => ['s' => ['CONBTAR', 'CONCSOW', 'CONBSOL'], 'i' => ['CON1COD']],
             'ACCPER' => ['s' => ['DEL3COD', 'PERBPRE'], 'i' => ['PER1COD']],
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPEBANU'], 'i' => ['OPE1COD', 'OPENEST']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST']],
+            'LABOYS' => ['s' => ['OPE3DEL', 'OPE3SER', 'SER3DEL', 'SER3COD'], 'i' => ['OPE3COD']],
+            'LABMAT' => ['s' => ['DEL3COD', 'MAT1COD', 'MATCDES'], 'i' => []],
             'LABTEM' => ['s' => ['TEMCVAL'], 'i' => []],
             'IDICAD' => ['s' => ['CAD1COD', 'CADCDES'], 'i' => ['IDI3COD']],
             'ACCCFC' => ['s' => ['CFCCNOM'], 'i' => []],
@@ -121,15 +124,17 @@ class WebSolicitudesTest extends TestCase
         $servicio = fn (string $cod, string $nombre, array $mas = []) => $mas + [
             'DEL3COD' => '', 'SER1COD' => $cod, 'SERCNOM' => $nombre, 'SERCNOI' => null, 'SERCDEW' => null, 'SERBWEB' => 'T',
             'SERBTOM' => null, 'SERBBAJ' => 'F', 'SERCDTO' => null, 'CLI2DEL' => null, 'CLI2COD' => null, 'SERNPRE' => 100,
+            'MAT2DEL' => '', 'MAT2COD' => 'AG',
         ];
         $db->table('LABSER')->insert([
             $servicio('S1', 'AGUA-CONS', ['SERCNOI' => 'Agua de consumo', 'SERCDEW' => 'Control analítico completo']),
             $servicio('S2', 'Legionella', ['SERBTOM' => 'F', 'SERNPRE' => 50]),
             $servicio('S3', 'Interno', ['SERBWEB' => 'F']),
             $servicio('S4', 'De otro', ['CLI2DEL' => '', 'CLI2COD' => 'C00009']),
-            $servicio('S5', 'Exclusivo', ['CLI2DEL' => '', 'CLI2COD' => 'C00001', 'SERNPRE' => 30]),
+            $servicio('S5', 'Exclusivo', ['CLI2DEL' => '', 'CLI2COD' => 'C00001', 'SERNPRE' => 30, 'MAT2COD' => null]),
             $servicio('S6', 'Antiguo', ['SERBBAJ' => 'T']),
         ]);
+        $db->table('LABMAT')->insert(['DEL3COD' => '', 'MAT1COD' => 'AG', 'MATCDES' => 'AGUAS DE CONSUMO']);
         $db->table('LABSYC')->insert(['SER3DEL' => '', 'SER3COD' => 'S1', 'CLI3DEL' => '', 'CLI3COD' => 'C00001', 'SYCNPRE' => 80, 'SYCCDTO' => '10%']);
         $db->table('LABPUM')->insert([
             ['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 1, 'PUMCDES' => 'Pozo 1', 'PUMBBAJ' => 'F'],
@@ -242,15 +247,31 @@ class WebSolicitudesTest extends TestCase
         $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 4]))->assertNotFound();
     }
 
-    public function test_el_catalogo_trae_los_servicios_visibles_con_el_precio_del_cliente_y_los_campos_de_las_muestras(): void
+    public function test_el_catalogo_trae_categorias_habituales_y_los_campos_de_las_muestras(): void
     {
+        // Habituales: lo que más pide en operaciones y solicitudes (S2 en dos operaciones, S1 en sus solicitudes)
+        $db = DB::connection('dynamic');
+        $db->table('LABOPE')->insert([
+            ['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 8, 'OPENEST' => 6, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => 'C00001'],
+            ['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 9, 'OPENEST' => 6, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => 'C00001'],
+        ]);
+        foreach ([8, 9] as $ope) {
+            $db->table('LABOYS')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'SER3DEL' => '', 'SER3COD' => 'S2']);
+            $db->table('LABOYS')->insert(['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope, 'SER3DEL' => '', 'SER3COD' => 'S3']);
+        }
+
         $c = $this->web()->getJson('/api/web/solicitudes/catalogo')->assertOk();
-        $this->assertSame(['Agua de consumo', 'Exclusivo', 'Legionella'], array_column($c->json('servicios'), 'nombre'));
+        $this->assertSame(3, $c->json('total'));
+        $this->assertSame([
+            ['id' => $this->id(['', 'AG']), 'nombre' => 'Aguas de consumo', 'total' => 2],
+            ['id' => 'sin', 'nombre' => '', 'total' => 1],
+        ], $c->json('matrices'));
+        // S3 no es visible en la web: no se propone aunque lo pida
+        $this->assertSame(['Legionella', 'Agua de consumo'], array_column($c->json('habituales'), 'nombre'));
         $this->assertSame(['precio' => 80.0, 'descuento' => '10%'],
-            ['precio' => (float) $c->json('servicios.0.precio'), 'descuento' => $c->json('servicios.0.descuento')]);
-        $this->assertSame(30.0, (float) $c->json('servicios.1.precio'));
-        $this->assertTrue($c->json('servicios.2.toma_laboratorio'));
-        $this->assertSame('Control analítico completo', $c->json('servicios.0.texto'));
+            ['precio' => (float) $c->json('habituales.1.precio'), 'descuento' => $c->json('habituales.1.descuento')]);
+        $this->assertTrue($c->json('habituales.0.toma_laboratorio'));
+        $this->assertSame('Control analítico completo', $c->json('habituales.1.texto'));
 
         // Campos: fijos marcados (con su nombre de Veolab) y autodefinibles web; «Origen» solo para S1
         $campos = collect($c->json('campos'))->keyBy('id');
@@ -259,19 +280,38 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame('fecha', $campos[$this->id(['', 4])]['tipo']);
         $this->assertTrue($campos[$this->id(['', 2])]['obligatorio']);
         $this->assertSame('', $campos[$this->id(['', 5])]['predeterminado']);   // fórmula: se deja a la operación
-        $this->assertContains($this->id(['', 2]), $c->json('servicios.0.campos'));
-        $this->assertNotContains($this->id(['', 2]), $c->json('servicios.2.campos'));
+        $this->assertContains($this->id(['', 2]), $c->json('habituales.1.campos'));
+        $this->assertNotContains($this->id(['', 2]), $c->json('habituales.0.campos'));
 
         $this->assertSame([['id' => $this->id(['', 'C00001', 1]), 'nombre' => 'Pozo 1']], $c->json('puntos'));
         $this->assertSame(['contacto' => 'Ana Pérez', 'email' => 'ana@aguas.es', 'telefono' => '600 000 001',
             'direccion' => 'Calle Mayor 1, 30001 Murcia'], $c->json('contacto'));
     }
 
+    public function test_los_servicios_se_buscan_por_texto_categoria_o_id_y_van_por_paginas(): void
+    {
+        $nombres = fn (string $consulta) => array_column(
+            $this->web()->getJson('/api/web/solicitudes/servicios'.$consulta)->assertOk()->json('data'), 'nombre');
+
+        $todos = $this->web()->getJson('/api/web/solicitudes/servicios')->assertOk();
+        $this->assertSame(['Agua de consumo', 'Exclusivo', 'Legionella'], array_column($todos->json('data'), 'nombre'));
+        $this->assertSame(['pagina' => 1, 'hay_mas' => false, 'total' => 3], $todos->json('meta'));
+        $this->assertSame(80.0, (float) $todos->json('data.0.precio'));
+        $this->assertSame(30.0, (float) $todos->json('data.1.precio'));
+
+        $this->assertSame(['Legionella'], $nombres('?q=legio'));
+        $this->assertSame(['Agua de consumo'], $nombres('?q=analítico'));   // descripción web
+        $this->assertSame(['Agua de consumo', 'Legionella'], $nombres('?matriz='.$this->id(['', 'AG'])));
+        $this->assertSame(['Exclusivo'], $nombres('?matriz=sin'));
+        $this->assertSame(['Legionella'], $nombres('?ids='.$this->id(['', 'S2']).','.$this->id(['', 'S3'])));
+        $this->assertSame([], $nombres('?pagina=2'));
+    }
+
     public function test_el_perfil_que_restringe_precios_no_los_ve_pero_se_guardan(): void
     {
         DB::connection('dynamic')->table('ACCPER')->update(['PERBPRE' => 'T']);
 
-        $this->assertArrayNotHasKey('precio', $this->web()->getJson('/api/web/solicitudes/catalogo')->json('servicios.0'));
+        $this->assertArrayNotHasKey('precio', $this->web()->getJson('/api/web/solicitudes/servicios')->json('data.0'));
         $this->assertArrayNotHasKey('importe', $this->web()->getJson('/api/web/solicitudes')->json('data.0'));
         $this->assertStringNotContainsString('precio', $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->getContent());
 
@@ -365,9 +405,10 @@ class WebSolicitudesTest extends TestCase
 
         $c = $this->web()->getJson('/api/web/solicitudes/catalogo?cliente='.$this->id(['', 'C00002']))->assertOk();
         $this->assertSame(['Aguas del Norte', 'Bodegas Sur'], array_column($c->json('clientes'), 'nombre'));
-        $this->assertSame(100.0, (float) $c->json('servicios.0.precio'));     // sin precio especial para el subcliente
-        $this->assertSame(['Agua de consumo', 'Legionella'], array_column($c->json('servicios'), 'nombre'));
         $this->assertSame([], $c->json('puntos'));
+        $s = $this->web()->getJson('/api/web/solicitudes/servicios?cliente='.$this->id(['', 'C00002']))->assertOk();
+        $this->assertSame(100.0, (float) $s->json('data.0.precio'));     // sin precio especial para el subcliente
+        $this->assertSame(['Agua de consumo', 'Legionella'], array_column($s->json('data'), 'nombre'));
 
         $this->web()->getJson('/api/web/solicitudes/catalogo?cliente='.$this->id(['', 'C00009']))->assertNotFound();
     }
@@ -382,6 +423,7 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame('Bodegas Sur', $r->json('data.0.cliente'));
         $this->assertSame(['pedir' => false], $r->json('puede'));
         $this->web()->getJson('/api/web/solicitudes/catalogo')->assertForbidden();
+        $this->web()->getJson('/api/web/solicitudes/servicios')->assertForbidden();
         $this->assertSame(['editar' => false, 'cancelar' => false, 'repetir' => false],
             $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->json('puede'));
 

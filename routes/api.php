@@ -67,6 +67,7 @@ Route::prefix('web')->group(function () {
         // Solicitudes (LAB_SOL): las del usuario, su ficha y, para clientes, pedir, modificar y cancelar
         Route::get('/solicitudes', [WebSolicitudController::class, 'index']);
         Route::get('/solicitudes/catalogo', [WebSolicitudController::class, 'catalogo']);
+        Route::get('/solicitudes/servicios', [WebSolicitudController::class, 'servicios']);
         Route::post('/solicitudes', [WebSolicitudController::class, 'store'])->middleware('throttle:web-solicitudes');
         Route::get('/solicitudes/{id}', [WebSolicitudController::class, 'show']);
         Route::put('/solicitudes/{id}', [WebSolicitudController::class, 'update'])->middleware('throttle:web-solicitudes');

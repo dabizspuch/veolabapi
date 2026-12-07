@@ -35,7 +35,7 @@ class WebSolicitudController extends Controller
                 'ver_cliente' => VeolabWebSolicitudes::verCliente($ctx)]);
     }
 
-    /** GET /api/web/solicitudes/catalogo[?cliente=id]: servicios, campos, puntos y contacto para pedir. */
+    /** GET /api/web/solicitudes/catalogo[?cliente=id]: categorías, habituales, campos, puntos y contacto para pedir. */
     public function catalogo(Request $request)
     {
         $ctx = $this->contexto($request);
@@ -45,6 +45,29 @@ class WebSolicitudController extends Controller
         abort_if($catalogo === null, 404, 'Cliente no encontrado');
 
         return response()->json($catalogo);
+    }
+
+    /** GET /api/web/solicitudes/servicios[?cliente&q&matriz&ids&pagina]: servicios del catálogo por páginas. */
+    public function servicios(Request $request)
+    {
+        $ctx = $this->contexto($request);
+        abort_unless($ctx['escritura'], 403, 'No puedes pedir análisis');
+        $datos = $request->validate([
+            'cliente' => 'nullable|string|max:300',
+            'q'       => 'nullable|string|max:100',
+            'matriz'  => 'nullable|string|max:300',
+            'ids'     => 'nullable|string|max:20000',
+            'pagina'  => 'nullable|integer|min:1|max:1000',
+        ]);
+        $filtros = ['q' => $datos['q'] ?? '', 'matriz' => $datos['matriz'] ?? ''];
+        if (($datos['ids'] ?? '') !== '') {
+            $filtros['ids'] = array_slice(explode(',', $datos['ids']), 0, 100);
+        }
+        $pagina = VeolabWebSolicitudes::serviciosPagina($ctx, $datos['cliente'] ?? null, $filtros,
+            (int) ($datos['pagina'] ?? 1), VeolabLanguage::fromRequest($request));
+        abort_if($pagina === null, 404, 'Cliente no encontrado');
+
+        return response()->json($pagina);
     }
 
     /** GET /api/web/solicitudes/{id}: ficha. */
