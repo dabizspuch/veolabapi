@@ -140,10 +140,16 @@ class WebLegalTest extends TestCase
         $this->assertSame($png, $respuesta->getContent());
 
         // Lo que no es una imagen conocida no se sirve
-        DB::connection('dynamic')->table('ACCLGO')->where('DEL3COD', '')->delete();
+        DB::connection('dynamic')->table('ACCLGO')->delete();
         DB::connection('dynamic')->table('ACCLGO')->insert(['DEL3COD' => '', 'LGO1COD' => 1, 'LGONTAM' => 9, 'LGOLIMA' => '<script>']);
         $this->web()->getJson('/api/web/me')->assertJsonPath('delegacion.logo', null);
         $this->web()->get('/api/web/delegacion/logo')->assertNotFound();
+
+        // El usuario no tiene delegación (ve todas): el de la primera delegación con logotipo
+        DB::connection('dynamic')->table('ACCLGO')->where('DEL3COD', '')->delete();
+        DB::connection('dynamic')->table('ACCLGO')->insert(['DEL3COD' => 'CENTRAL', 'LGO1COD' => 1, 'LGONTAM' => 28, 'LGOLIMA' => $png]);
+        $this->assertSame(substr(md5($png), 0, 12), $this->web()->getJson('/api/web/me')->json('delegacion.logo'));
+        $this->web()->get('/api/web/delegacion/logo')->assertOk()->assertHeader('Content-Type', 'image/png');
     }
 
     public function test_los_avisos_antiguos_se_purgan(): void

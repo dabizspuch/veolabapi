@@ -153,7 +153,7 @@ class VeolabWebUser
             'delegacion'        => [
                 'codigo' => (string) $usuario->DEL3COD,
                 'nombre' => (string) ($delegacion ?? ''),
-                'logo'   => ($logo = self::logo((string) $usuario->DEL3COD)) ? substr(md5($logo['contenido']), 0, 12) : null,
+                'logo'   => ($logo = self::logoDe($usuario)) ? substr(md5($logo['contenido']), 0, 12) : null,
             ],
             'tipo'              => match ((int) $usuario->USUNTIP) {
                 1       => 'cliente',
@@ -250,6 +250,34 @@ class VeolabWebUser
         }
 
         return null;
+    }
+
+    /**
+     * Logotipo que ve el usuario (fila de ACCUSU): el de su delegación. Un usuario sin delegación
+     * (DEL3COD vacío: ve todas, como los clientes) toma el de la delegación de su cliente y, si no
+     * hay, el de la primera delegación que tenga logotipo.
+     *
+     * @return array{contenido: string, tipo: string}|null
+     */
+    public static function logoDe(object $usuario): ?array
+    {
+        $delegacion = (string) $usuario->DEL3COD;
+        if ($delegacion !== '') {
+            return self::logo($delegacion);
+        }
+        foreach (array_unique(['', (string) ($usuario->CLI2DEL ?? '')]) as $candidata) {
+            if ($logo = self::logo($candidata)) {
+                return $logo;
+            }
+        }
+        try {
+            $primera = DB::connection('dynamic')->table('ACCLGO')->where('DEL3COD', '<>', '')
+                ->where('LGO1COD', '>', 0)->orderBy('DEL3COD')->value('DEL3COD');
+        } catch (QueryException) {
+            return null;
+        }
+
+        return $primera === null ? null : self::logo((string) $primera);
     }
 
     /** Olvida las cachés por BD (tests). */

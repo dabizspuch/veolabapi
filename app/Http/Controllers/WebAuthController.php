@@ -85,7 +85,7 @@ class WebAuthController extends Controller
      */
     public function logo(Request $request)
     {
-        $logo = VeolabWebUser::logo((string) $request->attributes->get('web_usuario')->DEL3COD);
+        $logo = VeolabWebUser::logoDe($request->attributes->get('web_usuario'));
         abort_if($logo === null, 404, 'La delegación no tiene logotipo');
 
         return response($logo['contenido'], 200, [
