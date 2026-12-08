@@ -155,6 +155,11 @@ class WebPresupuestosTest extends TestCase
             $linea(7, 'T', 'Plomo', false, 2, 0, 0),
             $linea(8, 'A', 'Gastos adicionales', false, 0, 0, 25),
             $linea(9, 'G', 'Desplazamiento', true, 1, 25, 25),
+            // Presupuesto 2: técnicas sueltas, una repetida
+            $linea(1, 'E', 'Técnicas', false, 0, 0, 30, ['PRE3COD' => 2]),
+            $linea(2, 'T', 'pH', true, 1, 10, 10, ['PRE3COD' => 2]),
+            $linea(3, 'T', 'Conductividad', true, 1, 10, 10, ['PRE3COD' => 2]),
+            $linea(4, 'T', 'pH', true, 1, 10, 10, ['PRE3COD' => 2]),
         ];
         foreach ($filas as $fila) {
             $db->table('FACLIP')->insert($fila);
@@ -197,6 +202,21 @@ class WebPresupuestosTest extends TestCase
         $this->assertSame(['4', '3'], $grupo('cerrados'));
         $this->assertSame(['1'], array_column($this->web()->getJson('/api/web/presupuestos?q=legionella')->json('data'), 'codigo'));
         $this->assertSame(['3'], array_column($this->web()->getJson('/api/web/presupuestos?q=3')->json('data'), 'codigo'));
+    }
+
+    public function test_el_listado_trae_lo_que_se_analiza_y_se_busca_por_ello(): void
+    {
+        $data = $this->web()->getJson('/api/web/presupuestos')->assertOk()->json('data');
+        // Servicios (también el plegado), sin el gasto en línea propia ni los gastos adicionales
+        $this->assertSame(['Legionella', 'Fisicoquímico', 'Metales'], $data[4]['servicios']);
+        // Técnicas sueltas, sin repetir
+        $this->assertSame(['pH', 'Conductividad'], $data[3]['servicios']);
+        $this->assertSame([], $data[0]['servicios']);
+
+        $buscar = fn (string $q) => array_column($this->web()->getJson('/api/web/presupuestos?q='.$q)->json('data'), 'codigo');
+        $this->assertSame(['1'], $buscar('metales'));
+        $this->assertSame(['2'], $buscar('conductividad'));
+        $this->assertSame([], $buscar('desplazamiento'));
     }
 
     public function test_la_ficha_trae_lineas_como_el_documento_totales_pdf_y_solicitud_sin_notas(): void

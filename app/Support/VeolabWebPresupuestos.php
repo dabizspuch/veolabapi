@@ -38,6 +38,9 @@ class VeolabWebPresupuestos
 {
     public const POR_PAGINA = 25;
 
+    /** Servicios de cada presupuesto en el listado (la web los muestra en una línea, cortada) */
+    private const MAX_SERVICIOS = 12;
+
     /** Carpeta especial de presupuestos en la gestión documental (predef.sql). */
     private const CARPETA = 15;
 
@@ -161,7 +164,11 @@ class VeolabWebPresupuestos
         if ($texto !== '') {
             $like = '%'.addcslashes($texto, '%_\\').'%';
             $q->where(function ($w) use ($like, $texto) {
-                $w->where('PRE.PRECDES', 'like', $like)->orWhere('PRE.PRECADI', 'like', $like)->orWhere('PRE.PRECORC', 'like', $like);
+                $w->where('PRE.PRECDES', 'like', $like)->orWhere('PRE.PRECADI', 'like', $like)->orWhere('PRE.PRECORC', 'like', $like)
+                    // También por los servicios y técnicas que incluye
+                    ->orWhereExists(fn ($e) => $e->from('FACLIP')->whereColumn('FACLIP.PRE3DEL', 'PRE.DEL3COD')
+                        ->whereColumn('FACLIP.PRE3SER', 'PRE.PRE1SER')->whereColumn('FACLIP.PRE3COD', 'PRE.PRE1COD')
+                        ->whereIn('FACLIP.LIPCTIP', ['S', 'O', 'T'])->where('FACLIP.LIPCDES', 'like', $like));
                 // «2026/118» o «118»: el número del presupuesto
                 if (preg_match('/^(?:.*\/)?(\d{1,9})$/', $texto, $m)) {
                     $w->orWhere('PRE.PRE1COD', (int) $m[1]);
@@ -174,11 +181,60 @@ class VeolabWebPresupuestos
             ->orderByDesc('PRE.PREDFEC')->orderByDesc('PRE.PRE1COD')
             ->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get();
         $hayMas = $filas->count() > self::POR_PAGINA;
+        $filas = $filas->take(self::POR_PAGINA);
+        $servicios = self::servicios($filas->map(fn ($p) => self::clave($p))->all());
 
         return [
-            'data' => $filas->take(self::POR_PAGINA)->map(fn ($p) => self::resumenFila($ctx, $p))->values()->all(),
+            'data' => $filas->map(fn ($p) => self::resumenFila($ctx, $p)
+                + ['servicios' => $servicios[implode("	", self::clave($p))] ?? []])->values()->all(),
             'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas, 'total' => $total],
         ];
+    }
+
+    /**
+     * Lo que se analiza en cada presupuesto, para el listado: los servicios y operaciones, las
+     * líneas de grupo libres que no son un gasto y las técnicas sueltas (las que no van dentro de
+     * un servicio u operación). Sin gastos ni suplidos; sin repetir y como mucho MAX_SERVICIOS.
+     *
+     * @param  list<array{0: string, 1: string, 2: int}>  $claves
+     * @return array<string, list<string>>  por «delegación	serie	número»
+     */
+    private static function servicios(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $filas = DB::connection('dynamic')->table('FACLIP')
+            ->where(function ($w) use ($claves) {
+                foreach ($claves as $c) {
+                    $w->orWhere(fn ($v) => $v->where('PRE3DEL', $c[0])->where('PRE3SER', $c[1])->where('PRE3COD', $c[2]));
+                }
+            })
+            ->orderBy('PRE3DEL')->orderBy('PRE3SER')->orderBy('PRE3COD')->orderBy('LIP1COD')
+            ->get(['PRE3DEL', 'PRE3SER', 'PRE3COD', 'LIPCTIP', 'LIPCDES', 'ESC2COD']);
+
+        $servicios = [];
+        $enServicio = [];
+        foreach ($filas as $l) {
+            $id = $l->PRE3DEL."	".$l->PRE3SER."	".(int) $l->PRE3COD;
+            $tipo = (string) ($l->LIPCTIP ?: 'D');
+            if (in_array($tipo, self::GRUPOS, true)) {
+                $enServicio[$id] = $tipo === 'S' || $tipo === 'O';
+            }
+            $cuenta = match ($tipo) {
+                'S', 'O' => true,
+                'L'      => (int) ($l->ESC2COD ?? 0) === 0,
+                'T'      => ! ($enServicio[$id] ?? false),
+                default  => false,
+            };
+            $texto = trim((string) ($l->LIPCDES ?? ''));
+            if ($cuenta && $texto !== '' && count($servicios[$id] ?? []) < self::MAX_SERVICIOS
+                && ! in_array($texto, $servicios[$id] ?? [], true)) {
+                $servicios[$id][] = $texto;
+            }
+        }
+
+        return $servicios;
     }
 
     private static function seleccionar(Builder $q): Builder
