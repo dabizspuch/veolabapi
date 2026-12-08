@@ -74,6 +74,10 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-1'], array_column($this->informes(['q' => '1'])->json('data'), 'codigo'));
         // La referencia no se ve: no se puede buscar por ella
         $this->assertSame([], $this->informes(['q' => 'REF-1'])->json('data'));
+        // Por el código tal como se muestra, con su serie
+        $this->assertSame(['A-1'], array_column($this->informes(['q' => 'a-1'])->json('data'), 'codigo'));
+        $this->assertSame(['A-2'], array_column($this->informes(['q' => ' A-2 '])->json('data'), 'codigo'));
+        $this->assertSame([], $this->informes(['q' => 'B-1'])->json('data'));
         $this->assertSame(['A-2'], array_column($this->informes(['desde' => '2026-11-02'])->json('data'), 'codigo'));
         // El estado no se ve: el filtro no se aplica
         $this->assertCount(2, $this->informes(['estado' => 6])->json('data'));
@@ -122,6 +126,9 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-1'], $codigos(['informe' => '11']));
         $this->assertSame([], $codigos(['informe' => '10']));       // sustituido
         $this->assertSame([], $codigos(['informe' => '12']));       // no visible para el cliente
+        $this->assertSame([], $codigos(['informe' => 'X-11']));     // otro código con el mismo número
+        // Un texto largo no hace fallar el listado: solo no encuentra nada
+        $this->assertSame([], $codigos(['informe' => str_repeat('9', 25)]));
         $this->assertSame(['A-1'], $codigos(['nuevos' => 1]));
         $this->assertSame(['A-1'], $codigos(['con_pdf' => 1]));
         $this->assertSame(['A-1'], $codigos(['parametro' => 'coli']));

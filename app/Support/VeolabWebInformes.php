@@ -1062,12 +1062,17 @@ class VeolabWebInformes
         if ($texto !== '') {
             $columnas = array_filter(['LABOPE.OPECREF' => 'OPE.OPECREF', 'LABOPE.OPECDES' => 'OPE.OPECDES'],
                 fn ($campo) => self::permitido($ctx, $campo), ARRAY_FILTER_USE_KEY);
-            if (! ctype_digit($texto) && $columnas === []) {
+            // El código tal como se muestra («2024-000123»), además del número a secas
+            $codigos = ctype_digit($texto) ? [] : self::porCodigoMostrado('LABOPE', 'OPE', $texto);
+            if (! ctype_digit($texto) && $columnas === [] && $codigos === []) {
                 $q->whereRaw('1 = 0');   // nada en lo que buscar: sin resultados, nunca todas
             } else {
-                $q->where(function ($w) use ($texto, $columnas) {
+                $q->where(function ($w) use ($texto, $columnas, $codigos) {
                     if (ctype_digit($texto)) {
                         $w->orWhere('OPE.OPE1COD', (int) $texto);
+                    }
+                    if ($codigos !== []) {
+                        $w->orWhere(fn ($o) => self::whereClaves($o, $codigos, 'OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD'));
                     }
                     foreach ($columnas as $columna) {
                         $w->orWhere($columna, 'like', self::like($texto));
@@ -1182,7 +1187,8 @@ class VeolabWebInformes
         if ($informe !== '') {
             // Primero las operaciones de los informes con ese número (pocas: uno por serie y
             // delegación); comprobarlo operación a operación obligaría a recorrer todas las del cliente
-            $ops = ctype_digit($informe) ? self::operacionesDeInforme($ctx, (int) $informe) : [];
+            $informes = ctype_digit($informe) ? self::informesDeNumero((int) $informe) : self::porCodigoMostrado('LABINF', 'INF', $informe);
+            $ops = $informes === [] ? [] : self::operacionesDeInforme($ctx, $informes);
             if ($ops === []) {
                 $q->whereRaw('1 = 0');
             } else {
@@ -1205,19 +1211,9 @@ class VeolabWebInformes
     }
 
     /** Claves de las operaciones de los informes vigentes con ese número, de cualquier serie. */
-    private static function operacionesDeInforme(array $ctx, int $codigo): array
+    private static function operacionesDeInforme(array $ctx, array $informes): array
     {
-        // En dos pasos. Primero solo las claves, que MySQL saca de la clave primaria sin leer la
-        // tabla (skip scan por serie); con más columnas, o en una sola consulta, la recorre entera.
-        $db = DB::connection('dynamic');
-        $informes = $db->table('LABINF')->where('INF1COD', $codigo)->limit(100)
-            ->get(['DEL3COD', 'INF1SER', 'INF1COD'])
-            ->map(fn ($i) => [(string) $i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD])->all();
-        if ($informes === []) {
-            return [];
-        }
-
-        $q = $db->table('LABINF as INF')
+        $q = DB::connection('dynamic')->table('LABINF as INF')
             ->join('LABIYO as IYO', function ($j) {
                 $j->on('IYO.INF3DEL', '=', 'INF.DEL3COD')->on('IYO.INF3SER', '=', 'INF.INF1SER')->on('IYO.INF3COD', '=', 'INF.INF1COD');
             })
@@ -1226,6 +1222,51 @@ class VeolabWebInformes
 
         return $q->distinct()->limit(500)->get(['IYO.OPE3DEL', 'IYO.OPE3SER', 'IYO.OPE3COD'])
             ->map(fn ($o) => [(string) $o->OPE3DEL, (string) $o->OPE3SER, (int) $o->OPE3COD])->all();
+    }
+
+    /**
+     * Claves de los informes con ese número (pocos: uno por serie y delegación). En dos pasos con
+     * operacionesDeInforme: solo las claves, que MySQL saca de la clave primaria sin leer la tabla
+     * (skip scan por serie); con más columnas, o en una sola consulta, la recorre entera.
+     */
+    private static function informesDeNumero(int $codigo): array
+    {
+        return DB::connection('dynamic')->table('LABINF')->where('INF1COD', $codigo)->limit(100)
+            ->get(['DEL3COD', 'INF1SER', 'INF1COD'])
+            ->map(fn ($i) => [(string) $i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD])->all();
+    }
+
+    /**
+     * Claves de las filas de $tabla (LABOPE, LABINF) cuyo código, tal como se muestra con
+     * VeolabCodes::format (delegación, serie y ceros: «2024-000123»), es $texto. En la base de
+     * datos se buscan los números que trae el texto (por la clave primaria, como informesDeNumero)
+     * y el código entero se compara aquí. [] si el texto no es un código.
+     */
+    private static function porCodigoMostrado(string $tabla, string $prefijo, string $texto): array
+    {
+        preg_match_all('/\d+/', $texto, $m);
+        $numeros = array_values(array_unique(array_map('intval', array_filter($m[0],
+            fn ($n) => strlen(ltrim($n, '0')) <= 9))));
+        if ($numeros === [] || count($numeros) > 4) {
+            return [];
+        }
+
+        $buscado = mb_strtolower(trim($texto));
+        $claves = [];
+        $filas = DB::connection('dynamic')->table($tabla)->whereIn("{$prefijo}1COD", $numeros)->limit(2000)
+            ->get(['DEL3COD', "{$prefijo}1SER", "{$prefijo}1COD"]);
+        foreach ($filas as $f) {
+            [$del, $ser, $cod] = [(string) $f->DEL3COD, (string) $f->{"{$prefijo}1SER"}, (string) $f->{"{$prefijo}1COD"}];
+            // Con el formato de la tabla o sin él (las operaciones marcadas «:SINFORMATO» en OPECINF)
+            foreach (['', ':SINFORMATO'] as $info) {
+                if (mb_strtolower(VeolabCodes::format($tabla, $cod, $del, $ser, $info)) === $buscado) {
+                    $claves[] = [$del, $ser, (int) $cod];
+                    break;
+                }
+            }
+        }
+
+        return $claves;
     }
 
     /** La operación tiene algún informe vigente (y visible, para clientes) que cumple la condición. */

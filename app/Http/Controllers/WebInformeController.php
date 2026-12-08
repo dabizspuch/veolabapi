@@ -254,7 +254,7 @@ class WebInformeController extends Controller
             'desde'       => 'nullable|date_format:Y-m-d',
             'hasta'       => 'nullable|date_format:Y-m-d',
             'estado'      => ['nullable', 'string', 'regex:/^[0-7](,[0-7])*$/'],
-            'informe'     => 'nullable|string|max:20',
+            'informe'     => 'nullable|string|max:100',
             'referencia'  => 'nullable|string|max:100',
             'servicio'    => 'nullable|string|max:300',
             'parametro'   => 'nullable|string|max:100',

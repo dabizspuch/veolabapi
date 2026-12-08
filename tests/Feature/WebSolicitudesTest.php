@@ -513,10 +513,13 @@ class WebSolicitudesTest extends TestCase
         $id = $this->id(['', '', 1]);
         $cuerpo = array_diff_key($this->pedido(), ['uuid' => 1]);
         // Precio puesto a mano por el laboratorio: se conserva; lo nuevo (S2) va a tarifa
-        $db->table('LABLSO')->where('SOL3COD', 1)->update(['LSONPRE' => 60, 'LSOCDTO' => null]);
+        // y el nombre que vio el cliente, aunque el servicio se haya renombrado después (Veolab 3 no lo reescribe)
+        $db->table('LABLSO')->where('SOL3COD', 1)->update(['LSONPRE' => 60, 'LSOCDTO' => null, 'LSOCDES' => 'Nombre que vio el cliente']);
         $this->web()->putJson('/api/web/solicitudes/'.$id, $cuerpo)->assertOk();
         $lineas = $db->table('LABLSO')->where('SOL3SER', '')->where('SOL3COD', 1)->orderBy('LSO1COD')->get();
         $this->assertSame([60.0, 50.0], $lineas->pluck('LSONPRE')->map(fn ($v) => (float) $v)->all());
+        $this->assertSame('Nombre que vio el cliente', $lineas[0]->LSOCDES);
+        $this->assertNotSame('Nombre que vio el cliente', $lineas[1]->LSOCDES);
         $this->assertSame(170.0, (float) $db->table('LABSOL')->where('SOL1COD', 1)->value('SOLNIMP'));
 
         // Con una muestra descartada (o una técnica, o hecha en el laboratorio) ya no: solo cancelar

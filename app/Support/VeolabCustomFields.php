@@ -396,7 +396,7 @@ class VeolabCustomFields
         }
 
         if (! is_string($value) && ! is_int($value) && ! is_float($value)) {
-            throw new BusinessRuleException("El valor del autodefinible '{$name}' no es válido");
+            throw new BusinessRuleException("El valor del autodefinible '{$name}' no es válido", 'valorNoValido', ['campo' => $name]);
         }
 
         $text = match ($def->AUTCTDD) {
@@ -421,7 +421,7 @@ class VeolabCustomFields
             : trim((string) $value);
 
         if (! preg_match('/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/', $text)) {
-            throw new BusinessRuleException("El autodefinible '{$name}' debe ser un número");
+            throw new BusinessRuleException("El autodefinible '{$name}' debe ser un número", 'debeSerNumero', ['campo' => $name]);
         }
 
         $formatted = self::vbNumberFormat((float) str_replace(',', '.', $text), trim((string) $def->AUTCFOR));
@@ -466,7 +466,7 @@ class VeolabCustomFields
     {
         $date = self::parseDate(trim($value));
         if (! $date) {
-            throw new BusinessRuleException("El autodefinible '{$name}' debe ser una fecha");
+            throw new BusinessRuleException("El autodefinible '{$name}' debe ser una fecha", 'debeSerFecha', ['campo' => $name]);
         }
 
         return self::vbDateFormat($date, trim((string) $def->AUTCFOR));
@@ -573,7 +573,7 @@ class VeolabCustomFields
     {
         $table = self::fileTable((string) $def->AUTCFOR);
         if (! $table) {
-            throw new BusinessRuleException("El autodefinible '{$name}' apunta a un fichero no admitido");
+            throw new BusinessRuleException("El autodefinible '{$name}' apunta a un fichero no admitido", 'valorNoValido', ['campo' => $name]);
         }
         if (! is_array($value) || ! isset($value['codigo']) || $value['codigo'] === ''
             || ! is_scalar($value['codigo']) || ! is_scalar($value['delegacion'] ?? '')) {
@@ -591,7 +591,7 @@ class VeolabCustomFields
                 ->first([$nameColumn, $inactiveColumn]);
         }
         if (! $row || $row->{$inactiveColumn} === 'T') {
-            throw new BusinessRuleException("El registro del autodefinible '{$name}' no existe o está de baja");
+            throw new BusinessRuleException("El registro del autodefinible '{$name}' no existe o está de baja", 'valorNoValido', ['campo' => $name]);
         }
 
         $text = (string) $row->{$nameColumn};

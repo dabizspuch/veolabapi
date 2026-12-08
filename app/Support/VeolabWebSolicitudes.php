@@ -1073,7 +1073,8 @@ class VeolabWebSolicitudes
 
         return [
             'contacto'  => mb_substr(trim((string) ($c->CLICPEC ?? '')), 0, 100),
-            'email'     => mb_substr(trim(explode(';', (string) ($c->CLICEMA ?? ''))[0]), 0, 255),
+            // El primero de la lista (Veolab los separa con «;», pero también se ven con «,» o espacios)
+            'email'     => mb_substr(trim(preg_split('/[;,\s]+/', trim((string) ($c->CLICEMA ?? '')))[0]), 0, 255),
             'telefono'  => mb_substr(trim((string) ($c->CLICTEL ?? '')), 0, 40),
             'direccion' => mb_substr($direccion ?: $primera, 0, 200),
         ];
@@ -1154,16 +1155,22 @@ class VeolabWebSolicitudes
                 throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar', 'yaNoModificable');
             }
 
-            // Lo ya pedido conserva su precio (el laboratorio pudo ajustarlo); solo lo nuevo toma el de la tarifa
+            // Lo ya pedido conserva su precio (el laboratorio pudo ajustarlo) y el nombre que vio el cliente
+            // (Veolab 3 no lo reescribe: GrabarServiciosMuestras); solo lo nuevo toma los del catálogo
             $antes = [];
             foreach ($db->table('LABLSO')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
-                ->where('LSOCTIP', 'S')->get(['SER2DEL', 'SER2COD', 'LSONPRE', 'LSOCDTO']) as $l) {
-                $antes[$l->SER2DEL."\x1B".$l->SER2COD] = [(float) $l->LSONPRE, (string) ($l->LSOCDTO ?? '')];
+                ->where('LSOCTIP', 'S')->get(['SER2DEL', 'SER2COD', 'LSONPRE', 'LSOCDTO', 'LSOCDES']) as $l) {
+                $antes[$l->SER2DEL."\x1B".$l->SER2COD] = [(float) $l->LSONPRE, (string) ($l->LSOCDTO ?? ''), (string) ($l->LSOCDES ?? '')];
             }
             $total = 0.0;
             foreach ($preparado['lineas'] as &$linea) {
-                [$linea['precio'], $linea['descuento']] = $antes[$linea['servicio']->DEL3COD."\x1B".$linea['servicio']->SER1COD]
-                    ?? [$linea['precio'], $linea['descuento']];
+                $previa = $antes[$linea['servicio']->DEL3COD."\x1B".$linea['servicio']->SER1COD] ?? null;
+                if ($previa !== null) {
+                    [$linea['precio'], $linea['descuento']] = [$previa[0], $previa[1]];
+                    if (trim($previa[2]) !== '') {
+                        $linea['nombre'] = $previa[2];
+                    }
+                }
                 $total += self::totalLinea($linea['precio'], $linea['descuento'], $linea['cantidad']);
             }
             unset($linea);
@@ -1431,7 +1438,7 @@ class VeolabWebSolicitudes
                 'LSOCTIP' => 'S',
                 'SER2DEL' => (string) $l['servicio']->DEL3COD,
                 'SER2COD' => (string) $l['servicio']->SER1COD,
-                'LSOCDES' => mb_substr(self::nombreServicio($l['servicio']), 0, 255),
+                'LSOCDES' => mb_substr($l['nombre'] ?? self::nombreServicio($l['servicio']), 0, 255),
                 'LSONCAN' => $l['cantidad'],
                 'LSONPRE' => $l['precio'],
                 'LSOCDTO' => mb_substr($l['descuento'], 0, 15) ?: null,
