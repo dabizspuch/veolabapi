@@ -236,6 +236,9 @@ class WebDocumentosTest extends TestCase
         $this->assertArrayNotHasKey('carpeta', $data[0]);
 
         $this->assertSame('aprobada', $this->web()->get('/api/web/documentos/'.$this->id('', 2).'/contenido')->assertOk()->streamedContent());
+        // Aunque FATCEST diga borrador: con edición aprobada, Veolab 3 abre la aprobada (DCT_VersionAAbrir)
+        DB::connection('dynamic')->table('DOCFAT')->where('FAT1COD', 2)->update(['FATCEST' => 'B']);
+        $this->assertSame('aprobada', $this->web()->get('/api/web/documentos/'.$this->id('', 2).'/contenido')->assertOk()->streamedContent());
     }
 
     public function test_el_cliente_no_ve_documentos_de_solicitudes_ni_recogidas_de_otros_clientes(): void

@@ -559,9 +559,20 @@ class VeolabWebInformes
         });
     }
 
+    /**
+     * Clave del resumen del usuario. Lleva la generación de la base de datos: al abrir un informe
+     * cambian los nuevos de todos los usuarios del cliente, no solo los del que lo abre.
+     */
     private static function claveResumen(array $ctx): string
     {
-        return 'veolab.web.inicio.'.DB::connection('dynamic')->getDatabaseName().'.'.md5(serialize($ctx));
+        $bd = DB::connection('dynamic')->getDatabaseName();
+
+        return "veolab.web.inicio.{$bd}.".Cache::get(self::claveGeneracion($bd), 0).'.'.md5(serialize($ctx));
+    }
+
+    private static function claveGeneracion(string $bd): string
+    {
+        return "veolab.web.inicio.generacion.{$bd}";
     }
 
     /**
@@ -1671,7 +1682,9 @@ class VeolabWebInformes
             ->where(fn ($w) => $w->whereNull('INFBVIC')->orWhere('INFBVIC', '<>', 'T'))
             ->update(['INFBVIC' => 'T']);
         if ($vistos > 0) {
-            Cache::forget(self::claveResumen($ctx));   // los nuevos del inicio han cambiado
+            // Los nuevos del inicio han cambiado para todos los que ven esos informes
+            $clave = self::claveGeneracion(DB::connection('dynamic')->getDatabaseName());
+            Cache::forever($clave, (int) Cache::get($clave, 0) + 1);
         }
     }
 

@@ -147,7 +147,9 @@ class VeolabWebFacturas
     public static function listado(array $ctx, array $filtros, int $pagina): array
     {
         $q = self::facturas($ctx);
-        $limites = (clone $q)->selectRaw('MIN(FAC.FACDFAC) as desde, MAX(FAC.FACDFAC) as hasta')->first();
+        // Los años con alguna factura, para el filtro (no todos los del intervalo)
+        $anios = (clone $q)->whereNotNull('FAC.FACDFAC')->selectRaw('DISTINCT SUBSTR(FAC.FACDFAC, 1, 4) as anio')
+            ->pluck('anio')->map(fn ($a) => (int) $a)->filter()->sortDesc()->values()->all();
 
         match ($filtros['grupo'] ?? '') {
             'pendientes' => (function () use ($q) {
@@ -156,7 +158,11 @@ class VeolabWebFacturas
                 // Ni las que sus rectificativas dejan a cero
                 $q->whereRaw('('.self::rectificado().' IS NULL OR FAC.FACNTOT + '.self::rectificado().' >= '.self::SALDADA.')');
             })(),
-            'pagadas'    => $q->where('FAC.FACBCOB', 'T'),
+            // Una rectificativa no es una factura pagada: tiene su propia situación
+            'pagadas'    => (function () use ($q) {
+                $q->where('FAC.FACBCOB', 'T');
+                self::noRectificativa($q);
+            })(),
             default      => null,
         };
 
@@ -189,11 +195,6 @@ class VeolabWebFacturas
         $filas = $filas->take(self::POR_PAGINA);
         $servicios = self::servicios($filas->map(fn ($f) => self::clave($f))->all());
         $pdfs = self::conPdf($filas->map(fn ($f) => self::clave($f))->all());
-
-        $anios = [];
-        if ($limites && $limites->desde !== null) {
-            $anios = range((int) substr((string) $limites->hasta, 0, 4), (int) substr((string) $limites->desde, 0, 4));
-        }
 
         return [
             'data'  => $filas->map(fn ($f) => self::resumenFila($ctx, $f)

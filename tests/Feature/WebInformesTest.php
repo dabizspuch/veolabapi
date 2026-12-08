@@ -211,6 +211,20 @@ class WebInformesTest extends TestCase
         $this->assertNull($inicio());
     }
 
+    public function test_abrir_un_informe_actualiza_el_inicio_de_todos_los_usuarios(): void
+    {
+        $inicio = fn () => $this->web()->getJson('/api/web/inicio')->assertOk()->json('informes.nuevos');
+        $perfil = DB::connection('dynamic')->table('ACCPER')->value('PERCCAO');
+        $this->assertSame(1, $inicio());   // queda en la caché de este perfil
+
+        // Otro usuario (con otro perfil, otra entrada de la caché) abre el informe
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAO' => 'LABOPE.OPENEST;LABOPE.OPECDES']);
+        $this->web()->get('/api/web/informes/'.VeolabWebInformes::id(['', '', 11]).'/pdf')->assertOk();
+
+        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAO' => $perfil]);
+        $this->assertSame(0, $inicio());
+    }
+
     public function test_un_informe_sin_abrir_de_hace_mas_de_60_dias_ya_no_es_nuevo(): void
     {
         $this->assertTrue($this->informes()->json('data.1.informes.0.nuevo'));

@@ -186,6 +186,14 @@ class WebFacturasTest extends TestCase
         $this->assertSame(['F-2', 'F-1'], $this->codigos('?grupo=pendientes'));
         $this->assertSame(['F-3', 'F-5'], $this->codigos('?grupo=pagadas'));
         $this->assertSame(['F-5'], $this->codigos('?anio=2025'));
+
+        // Una rectificativa cobrada no sale entre las pagadas; el filtro solo ofrece años con facturas
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 4)->update(['FACBCOB' => 'T']);
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 5)->update(['FACDFAC' => '2023-06-01 00:00:00']);
+        $this->assertSame(['F-3', 'F-5'], $this->codigos('?grupo=pagadas'));
+        $this->assertSame([2026, 2023], $this->web()->getJson('/api/web/facturas')->json('anios'));
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 4)->update(['FACBCOB' => 'F']);
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 5)->update(['FACDFAC' => '2025-06-01 00:00:00']);
         $this->assertSame(['F-1'], $this->codigos('?q=metales'));
         $this->assertSame(['F-1'], $this->codigos('?q=noviembre'));
         $this->assertSame(['F-2'], $this->codigos('?q=F-2'));

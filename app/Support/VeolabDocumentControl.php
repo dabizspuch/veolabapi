@@ -791,7 +791,8 @@ class VeolabDocumentControl
     public static function versionToOpen(object $document, ?array $user): int
     {
         $principal = (int) $document->VER2COD;
-        if ($user === null || ! self::isPendingApproval($document) || (string) ($document->FATCEST ?? '') === 'B') {
+        // Como DCT_VersionAAbrir, sin mirar FATCEST: con edición aprobada, un «B» es pendiente (DCT_EstadoEfectivo)
+        if ($user === null || ! self::isPendingApproval($document)) {
             return $principal;
         }
         if (self::isElaborator($user, $document) || $user['aprobar'] || $user['todas_versiones']) {
