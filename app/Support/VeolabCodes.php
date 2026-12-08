@@ -30,10 +30,13 @@ class VeolabCodes
         $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
 
         if (! $row) {
+            // Serie nueva. Si otro proceso la crea a la vez, la clave primaria de ACCCLT descarta
+            // esta inserción y se sigue con su fila, ya bloqueada (la espera dura hasta su commit)
             $value = $multiple > 1 ? $multiple + 1 : 1;
-            DB::connection('dynamic')->table('ACCCLT')->insert($where + ['CLTNVAL' => $value]);
-
-            return $value;
+            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $value]) > 0) {
+                return $value;
+            }
+            $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->sole();
         }
 
         $current = (int) $row->CLTNVAL;
@@ -62,9 +65,11 @@ class VeolabCodes
         $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
 
         if (! $row) {
-            DB::connection('dynamic')->table('ACCCLT')->insert($where + ['CLTNVAL' => $count]);
-
-            return $count;
+            // Serie nueva: como en next(), si otro proceso se adelanta se sigue con su fila
+            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $count]) > 0) {
+                return $count;
+            }
+            $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->sole();
         }
 
         $value = (int) $row->CLTNVAL + $count;

@@ -408,7 +408,7 @@ class VeolabWebSolicitudes
 
         $editable = self::editable($ctx, $s);
         $presupuesto = (int) ($s->PRE2COD ?? 0) > 0
-            ? VeolabCodes::format('LABPRE', (string) $s->PRE2COD, (string) ($s->PRE2DEL ?? ''), (string) ($s->PRE2SER ?? '')) : null;
+            ? VeolabCodes::format('FACPRE', (string) $s->PRE2COD, (string) ($s->PRE2DEL ?? ''), (string) ($s->PRE2SER ?? '')) : null;
 
         return $resumen + [
             'cliente_id'    => VeolabWebInformes::id([(string) $s->CLI2DEL, (string) $s->CLI2COD]),
@@ -418,6 +418,7 @@ class VeolabWebSolicitudes
             'destino'       => ($s->SOLCEST ?? '') === 'A' ? ((string) ($s->SOLCDST ?? '') ?: 'O') : null,
             'decision'      => self::fechaHora($s->SOLTDEC),
             'presupuesto_codigo' => $presupuesto,
+            'toma_prevista' => self::tomaPrevista($s),
             // Quién la canceló: el propio cliente (alguno de sus usuarios web) o el laboratorio
             'cancelada_por' => ($s->SOLCEST ?? '') === 'C' ? (self::esDelCliente($s) ? 'cliente' : 'laboratorio') : null,
             'punto'         => $s->PUM2COD !== null ? self::idPunto((string) $s->CLI2DEL, (string) $s->CLI2COD, (int) $s->PUM2COD) : null,
@@ -1013,10 +1014,10 @@ class VeolabWebSolicitudes
     public static function crear(Request $request, array $ctx, array $datos, int $idioma): string
     {
         if (! $ctx['escritura']) {
-            throw new BusinessRuleException('No puedes pedir análisis');
+            throw new BusinessRuleException('No puedes pedir análisis', 'sinPermiso');
         }
         $cliente = self::clienteElegido($ctx, $datos['cliente'] ?? null)
-            ?? throw new BusinessRuleException('El cliente no es válido');
+            ?? throw new BusinessRuleException('El cliente no es válido', 'clienteNoValido');
         $delegacion = $ctx['delegacion'];
         $preparado = self::preparar($ctx, $cliente, $delegacion, $datos, $idioma);
 
@@ -1062,10 +1063,10 @@ class VeolabWebSolicitudes
             return false;
         }
         if (! self::editable($ctx, $s)) {
-            throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
+            throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar', 'yaNoModificable');
         }
         if (! self::sinAjustes($ctx, $s)) {
-            throw new BusinessRuleException('El laboratorio ha ajustado esta solicitud y ya no se puede modificar desde la web. Si necesitas cambiarla, ponte en contacto con él');
+            throw new BusinessRuleException('El laboratorio ha ajustado esta solicitud y ya no se puede modificar desde la web. Si necesitas cambiarla, ponte en contacto con él', 'ajustada');
         }
         $cliente = [(string) $s->CLI2DEL, (string) $s->CLI2COD];
         $preparado = self::preparar($ctx, $cliente, $ctx['delegacion'], $datos, $idioma);
@@ -1078,7 +1079,7 @@ class VeolabWebSolicitudes
             $conOperacion = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
                 ->whereNotNull('OPE2COD')->exists();
             if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
-                throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
+                throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar', 'yaNoModificable');
             }
 
             // Lo ya pedido conserva su precio (el laboratorio pudo ajustarlo); solo lo nuevo toma el de la tarifa
@@ -1127,7 +1128,7 @@ class VeolabWebSolicitudes
             return false;
         }
         if (! self::editable($ctx, $s)) {
-            throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar');
+            throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar', 'yaNoCancelable');
         }
         $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
 
@@ -1138,7 +1139,7 @@ class VeolabWebSolicitudes
             $conOperacion = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
                 ->whereNotNull('OPE2COD')->exists();
             if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
-                throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar');
+                throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar', 'yaNoCancelable');
             }
             $motivo = mb_substr(trim($motivo), 0, 255);
             $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update([
@@ -1170,12 +1171,12 @@ class VeolabWebSolicitudes
         foreach ($lineasPedidas as $i => $linea) {
             $clave = VeolabWebInformes::claveDe((string) $linea['servicio'], 2);
             if ($clave === null) {
-                throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no es válido');
+                throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no es válido', 'servicioNoValido', ['linea' => $i + 1]);
             }
             $claves[$i] = [(string) $clave[0], (string) $clave[1]];
         }
         if (count(array_unique(array_map(fn ($c) => implode("\x1B", $c), $claves))) !== count($claves)) {
-            throw new BusinessRuleException('Hay servicios repetidos');
+            throw new BusinessRuleException('Hay servicios repetidos', 'serviciosRepetidos');
         }
 
         $catalogo = [];
@@ -1185,13 +1186,13 @@ class VeolabWebSolicitudes
         $precios = self::contextoPrecios($cliente);
         $campos = self::campos($delegacion, $idioma);
         $puntos = self::nombresPuntos($cliente[0], $cliente[1]);
-        $punto = fn ($id, $donde) => self::punto($id, $cliente, $puntos, $donde);
+        $punto = fn ($id, ?int $muestra) => self::punto($id, $cliente, $puntos, $muestra);
 
         $lineas = [];
         $tomaLaboratorio = false;
         $total = 0.0;
         foreach ($lineasPedidas as $i => $linea) {
-            $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no está disponible');
+            $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
             [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
             $cantidad = (int) $linea['cantidad'];
             $lineas[] = ['servicio' => $s, 'cantidad' => $cantidad, 'precio' => (float) $precio, 'descuento' => (string) $descuento];
@@ -1201,7 +1202,7 @@ class VeolabWebSolicitudes
 
         $toma = (string) ($datos['toma'] ?? '');
         if ($tomaLaboratorio && in_array($toma, ['C', 'E'], true)) {
-            throw new BusinessRuleException('Alguno de los análisis exige que la muestra la tome el laboratorio');
+            throw new BusinessRuleException('Alguno de los análisis exige que la muestra la tome el laboratorio', 'tomaLaboratorio');
         }
 
         // Muestras: tantas como la cantidad de cada línea, en su orden
@@ -1214,7 +1215,9 @@ class VeolabWebSolicitudes
         foreach ($lineas as $i => $linea) {
             $deLinea = $porLinea[$i] ?? [];
             if (count($deLinea) !== $linea['cantidad']) {
-                throw new BusinessRuleException('El número de muestras de «'.self::nombreServicio($linea['servicio']).'» no coincide con la cantidad pedida');
+                $nombre = self::nombreServicio($linea['servicio']);
+                throw new BusinessRuleException('El número de muestras de «'.$nombre.'» no coincide con la cantidad pedida', 'muestrasNoCoinciden',
+                    ['servicio' => $nombre]);
             }
             foreach ($deLinea as $m) {
                 $valores = [];
@@ -1225,7 +1228,8 @@ class VeolabWebSolicitudes
                     $valor = $m['campos'][$idCampo] ?? null;
                     $texto = self::valorCampo($campo, $valor);
                     if ($texto === '' && $campo['obligatorio']) {
-                        throw new BusinessRuleException('Falta «'.$campo['nombre'].'» en la muestra '.(count($muestras) + 1));
+                        throw new BusinessRuleException('Falta «'.$campo['nombre'].'» en la muestra '.(count($muestras) + 1), 'faltaCampo',
+                            ['campo' => $campo['nombre'], 'muestra' => count($muestras) + 1]);
                     }
                     if ($texto !== '') {
                         $valores[] = ['del' => (string) $campo['def']->DEL3COD, 'cod' => (int) $campo['def']->AUT1COD, 'valor' => $texto];
@@ -1236,33 +1240,36 @@ class VeolabWebSolicitudes
                     'identificacion' => mb_substr(trim((string) ($m['identificacion'] ?? '')), 0, 100),
                     'descripcion'    => mb_substr(trim((string) ($m['descripcion'] ?? '')), 0, 255),
                     'tipo'           => mb_substr(trim((string) ($m['tipo'] ?? '')), 0, 100),
-                    'punto'          => $punto($m['punto'] ?? null, 'la muestra '.(count($muestras) + 1)),
+                    'punto'          => $punto($m['punto'] ?? null, count($muestras) + 1),
                     'fecha_toma'     => self::fechaEntrada($m['fecha_toma'] ?? null),
                     'valores'        => $valores,
                 ];
             }
         }
         if (count($muestras) > self::MAXIMO_MUESTRAS) {
-            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por solicitud');
+            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por solicitud', 'maximoMuestras',
+                ['maximo' => self::MAXIMO_MUESTRAS]);
         }
 
         return [
             'lineas'   => $lineas,
             'muestras' => $muestras,
-            'punto'    => $punto($datos['punto'] ?? null, 'la solicitud'),
+            'punto'    => $punto($datos['punto'] ?? null, null),
             'importe'  => round($total, 2),
         ];
     }
 
-    /** Punto de muestreo del cliente a partir de su id (o null si no se indica). */
-    private static function punto($id, array $cliente, array $puntos, string $donde): ?int
+    /** Punto de muestreo del cliente a partir de su id (o null si no se indica); $muestra: su número, o null para la solicitud. */
+    private static function punto($id, array $cliente, array $puntos, ?int $muestra): ?int
     {
         if ($id === null || $id === '') {
             return null;
         }
         $clave = VeolabWebInformes::claveDeId((string) $id);
         if ($clave === null || count($clave) !== 3 || [(string) $clave[0], (string) $clave[1]] !== $cliente || ! isset($puntos[(int) $clave[2]])) {
-            throw new BusinessRuleException('El punto de muestreo de '.$donde.' no es válido');
+            throw $muestra === null
+                ? new BusinessRuleException('El punto de muestreo de la solicitud no es válido', 'puntoNoValido')
+                : new BusinessRuleException('El punto de muestreo de la muestra '.$muestra.' no es válido', 'puntoMuestraNoValido', ['muestra' => $muestra]);
         }
 
         return (int) $clave[2];
@@ -1275,7 +1282,7 @@ class VeolabWebSolicitudes
             return '';
         }
         if (! is_scalar($valor)) {
-            throw new BusinessRuleException('El valor de «'.$campo['nombre'].'» no es válido');
+            throw new BusinessRuleException('El valor de «'.$campo['nombre'].'» no es válido', 'valorNoValido', ['campo' => $campo['nombre']]);
         }
         $valor = trim((string) $valor);
 
@@ -1287,7 +1294,7 @@ class VeolabWebSolicitudes
             'fecha'  => self::fechaFija($valor, $campo['nombre']),
             'numero' => VeolabFormat::isNumeric(str_replace('.', ',', $valor))
                 ? str_replace('.', ',', $valor)
-                : throw new BusinessRuleException('«'.$campo['nombre'].'» debe ser un número'),
+                : throw new BusinessRuleException('«'.$campo['nombre'].'» debe ser un número', 'debeSerNumero', ['campo' => $campo['nombre']]),
             default  => mb_substr($valor, 0, 255),
         };
     }
@@ -1295,7 +1302,7 @@ class VeolabWebSolicitudes
     /** Fecha de un campo fijo: dd/mm/aaaa, como la escribe Veolab. */
     private static function fechaFija(string $valor, string $nombre): string
     {
-        $iso = VeolabCustomFields::isoDate($valor) ?? throw new BusinessRuleException('«'.$nombre.'» debe ser una fecha');
+        $iso = VeolabCustomFields::isoDate($valor) ?? throw new BusinessRuleException('«'.$nombre.'» debe ser una fecha', 'debeSerFecha', ['campo' => $nombre]);
 
         return substr($iso, 8, 2).'/'.substr($iso, 5, 2).'/'.substr($iso, 0, 4);
     }
@@ -1308,7 +1315,7 @@ class VeolabWebSolicitudes
         }
         $marca = strtotime((string) $valor);
         if ($marca === false) {
-            throw new BusinessRuleException('La fecha «'.$valor.'» no es válida');
+            throw new BusinessRuleException('La fecha «'.$valor.'» no es válida', 'fechaNoValida', ['fecha' => (string) $valor]);
         }
 
         return date('Y-m-d H:i:s', $marca);
@@ -1516,6 +1523,26 @@ class VeolabWebSolicitudes
     // ------------------------------------------------------------------
 
     /** Fecha y hora de la BD en ISO (AAAA-MM-DDTHH:MM:SS), o null. */
+    /**
+     * Próxima fecha de la toma que el laboratorio planificó al aceptar la solicitud
+     * (LABFEP de su planificación): la primera aún sin generar y sin anular.
+     */
+    private static function tomaPrevista(object $s): ?string
+    {
+        if ((int) ($s->PLO2COD ?? 0) <= 0) {
+            return null;
+        }
+        $q = DB::connection('dynamic')->table('LABFEP')
+            ->where('PLO3DEL', (string) ($s->PLO2DEL ?? ''))->where('PLO3COD', (int) $s->PLO2COD)
+            ->whereNotNull('FEPTINI')
+            ->where(fn ($w) => $w->whereNull('FEPBCOM')->orWhere('FEPBCOM', '<>', 'T'));
+        if (VeolabVersion::isV3()) {
+            $q->where(fn ($w) => $w->whereNull('FEPCEST')->orWhere('FEPCEST', '<>', 'N'));
+        }
+
+        return self::fechaHora($q->min('FEPTINI'));
+    }
+
     private static function fechaHora($valor): ?string
     {
         if ($valor === null || $valor === '') {

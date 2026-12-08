@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\VeolabVersion;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -45,8 +46,8 @@ class WebSolicitudesTest extends TestCase
             'LABSOL' => [
                 's' => ['DEL3COD', 'SOL1SER', 'SOLCORI', 'SOLCEST', 'SOLCREF', 'SOLCDES', 'SOLCOBS', 'SOLCNOI', 'SOLCTOM', 'SOLBPRE',
                     'SOLBURG', 'SOLCHOR', 'SOLCLUR', 'SOLCDIR', 'SOLCCON', 'SOLCEMA', 'SOLCTEL', 'SOLCMOT', 'SOLCDST', 'CLI2DEL',
-                    'CLI2COD', 'TAR2DEL', 'USU2DEL', 'USU2COD', 'USR2DEL', 'USR2COD'],
-                'i' => ['SOL1COD', 'PUM2COD', 'TAR2COD'], 'd' => ['SOLTFEC', 'SOLDDES', 'SOLTDEC'], 'f' => ['SOLNIMP'],
+                    'CLI2COD', 'TAR2DEL', 'USU2DEL', 'USU2COD', 'USR2DEL', 'USR2COD', 'PLO2DEL'],
+                'i' => ['SOL1COD', 'PUM2COD', 'TAR2COD', 'PLO2COD'], 'd' => ['SOLTFEC', 'SOLDDES', 'SOLTDEC'], 'f' => ['SOLNIMP'],
             ],
             'LABLSO' => [
                 's' => ['SOL3DEL', 'SOL3SER', 'LSOCTIP', 'SER2DEL', 'SER2COD', 'LSOCDES', 'LSOCDTO'],
@@ -90,6 +91,7 @@ class WebSolicitudesTest extends TestCase
                 'd' => ['NOTTFEC'],
             ],
             'ACCAVI' => ['s' => ['DEL3COD', 'AVICTIP', 'USU2DEL', 'USU2COD', 'NOT2DEL'], 'i' => ['AVI1COD', 'NOT2COD'], 'd' => ['AVITFEC']],
+            'LABFEP' => ['s' => ['PLO3DEL', 'FEPBCOM', 'FEPCEST'], 'i' => ['PLO3COD', 'FEP1COD'], 'd' => ['FEPTINI']],
             // Informes, vacías: la tarea de avisos también busca los informes nuevos
             'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
             'LABINF' => ['s' => ['DEL3COD', 'INF1SER', 'INFBSUS', 'INFBVIS', 'INFBVIC'], 'i' => ['INF1COD'], 'd' => ['INFDENV', 'INFDCRE']],
@@ -371,6 +373,9 @@ class WebSolicitudesTest extends TestCase
         $falla(['lineas' => [['servicio' => $this->id(['', 'S1']), 'cantidad' => 2]], 'muestras' => [['linea' => 0, 'campos' => [$this->id(['', 2]) => 'Red']]]], 'no coincide');
         $falla(['lineas' => [['servicio' => $this->id(['', 'S1']), 'cantidad' => 1]], 'muestras' => [['linea' => 0]]], 'Falta «Origen del agua»');
         $falla(['punto' => $this->id(['', 'C00001', 2])], 'punto de muestreo');
+        // Con código y datos, para que la web lo muestre en su idioma
+        $this->web()->postJson('/api/web/solicitudes', $this->pedido(['lineas' => [['servicio' => $this->id(['', 'S1']), 'cantidad' => 1]], 'muestras' => [['linea' => 0]]]))
+            ->assertStatus(422)->assertJsonPath('codigo', 'faltaCampo')->assertJsonPath('datos', ['campo' => 'Origen del agua', 'muestra' => 1]);
         $falla(['muestras' => [
             ['linea' => 0, 'campos' => [$this->id(['', 2]) => 'Red', $this->id(['', 5]) => 'mucho']],
             ['linea' => 0, 'campos' => [$this->id(['', 2]) => 'Red']], ['linea' => 1],
@@ -398,6 +403,33 @@ class WebSolicitudesTest extends TestCase
         $this->web()->postJson('/api/web/solicitudes/'.$id.'/cancelar')->assertStatus(422);
         $this->web()->putJson('/api/web/solicitudes/'.$this->id(['', '', 2]), array_diff_key($this->pedido(), ['uuid' => 1]))->assertStatus(422);
         $this->web()->postJson('/api/web/solicitudes/'.$this->id(['', '', 4]).'/cancelar')->assertNotFound();
+    }
+
+    public function test_la_ficha_da_la_proxima_toma_planificada(): void
+    {
+        $db = DB::connection('dynamic');
+        $id = $this->id(['', '', 2]);
+        $this->assertNull($this->web()->getJson('/api/web/solicitudes/'.$id)->json('toma_prevista'));
+
+        // Base de Veolab 3, la que tiene fechas anuladas (FEPCEST)
+        if (! Schema::connection('dynamic')->hasColumn('ACCPAR', 'PARCVBD')) {
+            Schema::connection('dynamic')->table('ACCPAR', fn (Blueprint $t) => $t->string('PARCVBD')->nullable());
+        }
+        $db->table('ACCPAR')->update(['PARCVBD' => '3.0']);
+        VeolabVersion::forget();
+        $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'T', 'PLO2DEL' => '', 'PLO2COD' => 7]);
+        $fecha = fn (int $cod, string $dia, ?string $hecha = null, ?string $estado = null) => [
+            'PLO3DEL' => '', 'PLO3COD' => 7, 'FEP1COD' => $cod, 'FEPTINI' => $dia, 'FEPBCOM' => $hecha, 'FEPCEST' => $estado,
+        ];
+        $db->table('LABFEP')->insert([
+            $fecha(1, '2026-12-01 09:00:00', 'T'),          // ya generada
+            $fecha(2, '2026-12-03 09:00:00', null, 'N'),    // anulada
+            $fecha(3, '2026-12-20 10:30:00'),
+            $fecha(4, '2026-12-15 08:00:00', 'F'),
+            ['PLO3DEL' => '', 'PLO3COD' => 8, 'FEP1COD' => 1, 'FEPTINI' => '2026-12-02 08:00:00', 'FEPBCOM' => null, 'FEPCEST' => null],
+        ]);
+        $this->assertSame('2026-12-15T08:00:00', $this->web()->getJson('/api/web/solicitudes/'.$id)->json('toma_prevista'));
+        VeolabVersion::forget();
     }
 
     public function test_un_presupuesto_sigue_el_camino_normal_en_cuanto_tiene_operaciones(): void
@@ -454,6 +486,8 @@ class WebSolicitudesTest extends TestCase
 
     public function test_la_decision_del_laboratorio_llega_a_la_campana_del_cliente(): void
     {
+        // Aunque no tenga Informes: solo Solicitudes
+        DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_INF')->update(['PYFNACC' => 0]);
         $this->artisan('veolab:web-avisos')->assertSuccessful();   // la primera vez solo toma la foto
         DB::connection('dynamic')->table('ACCNOT')->insert(['DEL3COD' => '', 'NOT1COD' => 60, 'NOTCTIP' => 'D',
             'NOTCAVI' => 'Rechazada: No hacemos ese análisis', 'USU2DEL' => '', 'USU2COD' => 'cliente1', 'SOL2DEL' => '', 'SOL2SER' => '',

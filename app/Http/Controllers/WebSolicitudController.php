@@ -173,9 +173,9 @@ class WebSolicitudController extends Controller
         try {
             return $accion();
         } catch (BusinessRuleException $e) {
-            return response()->json(['message' => $e->getMessage()], 422);
+            return response()->json($e->cuerpo(), 422);
         } catch (LockTimeoutException) {
-            return response()->json(['message' => 'La solicitud se está enviando; espera un momento'], 409);
+            return response()->json(['message' => 'La solicitud se está enviando; espera un momento', 'codigo' => 'enviando', 'datos' => (object) []], 409);
         }
     }
 

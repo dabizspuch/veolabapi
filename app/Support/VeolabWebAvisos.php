@@ -61,13 +61,14 @@ class VeolabWebAvisos
      * en silencio. Los guardados en silencio llevan la fecha del informe, para que la campana no
      * los presente como recién llegados.
      */
-    public static function revisar(WebUsuario $cuenta, array $ctx, ?object $usuario = null): int
+    public static function revisar(WebUsuario $cuenta, ?array $ctx, ?object $usuario = null): int
     {
-        $avisables = VeolabWebInformes::avisables($ctx);
+        // Sin Informes ($ctx null) solo se revisan las solicitudes
+        $avisables = $ctx === null ? [] : VeolabWebInformes::avisables($ctx);
         $primera = $cuenta->avisos_iniciados === null;
         $ahora = now();
         $foto = $primera ? null : $cuenta->avisos_iniciados->copy()->setTimezone('Europe/Madrid')->format('Y-m-d');
-        $nuevos = self::revisarVeolab($cuenta, $ctx, $foto, $ahora);
+        $nuevos = $ctx === null ? 0 : self::revisarVeolab($cuenta, $ctx, $foto, $ahora);
         $ctxSolicitudes = $usuario ? VeolabWebSolicitudes::contexto($usuario) : null;
         if ($ctxSolicitudes !== null) {
             $nuevos += self::revisarSolicitudes($cuenta, $ctxSolicitudes, $foto, $ahora);
