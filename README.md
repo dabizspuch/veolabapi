@@ -197,8 +197,11 @@ pago: la solicitud sigue el proceso habitual hasta facturar.
 - **Qué solicitudes:** las de su cliente y sus subclientes si el usuario es cliente; para el
   personal, las de su delegación y las comunes, o solo las de sus clientes asociados (`GRHCLI`) si
   tiene alguno.
-- **Quién pide:** solo clientes con escritura en `LAB_SOL`. Pueden modificar y cancelar mientras la
-  solicitud esté pendiente (`SOLCEST='P'`) y sin operaciones; el personal solo consulta.
+- **Quién pide:** solo clientes con escritura en `LAB_SOL`. Pueden cancelar mientras la solicitud
+  esté pendiente (`SOLCEST='P'`) y sin operaciones; modificar, además, solo si es de la web
+  (`SOLCORI='W'`) y el laboratorio no la ha ajustado con algo que la web no conserva (líneas que no
+  son servicios, servicios fuera del catálogo web o muestras descartadas). Al modificar, lo ya pedido
+  conserva su precio. El personal solo consulta.
 - **Catálogo:** servicios sin baja, de su delegación o comunes, con `SERBWEB='T'` y no exclusivos de
   otro cliente. Los datos de cada muestra son los autodefinibles de operación (`LABAUT`, `AUTCTIP='O'`)
   marcados para la web y los campos fijos elegidos (`AUTCTDD='X'`), aplicados por servicio (`LABAYS`).
@@ -210,15 +213,18 @@ pago: la solicitud sigue el proceso habitual hasta facturar.
   al personal con escritura en `LAB_SOL` (si está activado `CONBSOL`).
 - **Fase** que ve el cliente, según el estado y sus operaciones: `pendiente`, `aceptada`,
   `en_analisis` (alguna muestra recibida), `terminada`, `presupuesto`, `toma_prevista`, `rechazada`,
-  `cancelada`.
+  `cancelada`. `presupuesto` y `toma_prevista` duran hasta la primera operación; después sigue el
+  camino normal.
+- **Al cancelar:** como Veolab, se borran los recordatorios de pendiente (`ACCNOT` tipo `T`) y quien
+  la registró recibe la decisión (`D`) si no es quien cancela.
 
 | Método | Ruta | Uso |
 |---|---|---|
 | `GET` | `/api/web/solicitudes` | Listado, 25 por página: `id`, `codigo`, `fecha`, `referencia`, `descripcion`, `estado`, `fase`, `urgente`, `muestras {total, recibidas, terminadas}`, `cliente` (si ve varios) e `importe` (con precios). `puede {pedir}`, `precios`, `ver_cliente`, `meta {pagina, hay_mas}`. Filtros: `grupo` (`en_curso`, `terminadas`, `cerradas`), `q`, `cliente`, `desde`, `hasta`; `orden`, `sentido`, `pagina`. |
 | `GET` | `/api/web/solicitudes/catalogo` | Para pedir (`403` sin escritura): `cliente`, `clientes` (si pide para varios; `?cliente=` elige), `total` (servicios que puede pedir), `matrices [{id, nombre, total}]` (categorías: las matrices de los servicios; `sin` agrupa los que no tienen), `habituales` (hasta 8 servicios: los que más pide en operaciones y solicitudes y los que tiene con precio propio), `campos [{id, nombre, tipo, opciones, libre, obligatorio, predeterminado}]`, `puntos`, `contacto` y `precios`. La lista de servicios va aparte, por páginas, para que valga igual con diez que con miles. |
-| `GET` | `/api/web/solicitudes/servicios` | Servicios que puede pedir, 24 por página: `[{id, codigo, nombre, texto, matriz, toma_laboratorio, campos, precio?, descuento?}]` (`matriz`: el `id` de su categoría) y `meta {pagina, hay_mas, total}`. Filtros: `cliente`, `q` (nombre para el cliente, nombre, código o descripción web), `matriz` (un `id` de `matrices`) e `ids` (separados por comas, hasta 100: los ya elegidos de una solicitud que se modifica o repite); `pagina`. |
+| `GET` | `/api/web/solicitudes/servicios` | Servicios que puede pedir, 24 por página: `[{id, codigo, nombre, texto, matriz, toma_laboratorio, campos, precio?, descuento?}]` (`matriz`: el `id` de su categoría) y `meta {pagina, hay_mas, total}`. Filtros: `cliente`, `q` (nombre para el cliente, nombre, código o descripción web), `matriz` (un `id` de `matrices`) e `ids` (separados por comas, hasta 100: los ya elegidos de una solicitud que se modifica o repite; con `ids` van todos, sin páginas); `pagina`. |
 | `POST` | `/api/web/solicitudes` | Crea una solicitud: datos de cabecera y entrega (`toma`: `C` la trae, `E` la envía, `R` recogida, `L` toma del laboratorio), `lineas [{servicio, cantidad}]` y `muestras [{linea, identificacion, descripcion, tipo, punto, fecha_toma, campos}]` (`linea`: índice en `lineas`). Hace falta `uuid`: repetir el envío con el mismo no crea otra. Devuelve `201 {id}`. Reglas incumplidas: `422 {message}`. Límite: 20 por minuto y cuenta. |
-| `GET` | `/api/web/solicitudes/{id}` | Ficha: lo del listado más observaciones, presupuesto, motivo, entrega, `lineas`, `muestras_detalle` (con su operación y estado, si ya la tiene), `campos` y `puede {editar, cancelar, repetir}`. |
+| `GET` | `/api/web/solicitudes/{id}` | Ficha: lo del listado más observaciones, presupuesto, motivo, `presupuesto_codigo` (el presupuesto vinculado), `cancelada_por` (`cliente` o `laboratorio`), entrega, `lineas`, `muestras_detalle` (con su operación y estado, si ya la tiene), `campos` y `puede {editar, cancelar, repetir}`. Si la abre un cliente, su aviso de decisión queda leído. |
 | `PUT` | `/api/web/solicitudes/{id}` | Modifica una solicitud pendiente sin operaciones (mismo cuerpo que al crear, sin `uuid`). |
 | `POST` | `/api/web/solicitudes/{id}/cancelar` | La cancela (`SOLCEST='C'`) con un `motivo` opcional, en las mismas condiciones. `204`. |
 
@@ -245,6 +251,10 @@ Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la ca
   push (tipos `recibida` y `marcas`); por email no, porque ya las envía Veolab en modo «Email» o
   «Ambos». Si Veolab vuelve a notificar una operación, el aviso vuelve a quedar sin leer. La de
   informe nuevo (`I`) no se usa: la web avisa de los informes por su cuenta.
+- Decisiones sobre sus solicitudes: la que crea Veolab (`D`, al aceptar, rechazar o cancelar) para
+  quien la registró sale en la campana y por push como tipo `solicitud` (`solicitud`, `codigo`,
+  `estado`, `fase`, `descripcion`), solo con el módulo de solicitudes y `CONBSOL`. Al abrir la
+  solicitud queda leída.
 - Al abrir la ficha o el PDF de un informe, su aviso queda leído en todas las cuentas del
   laboratorio; al abrir la ficha, también las notificaciones de Veolab de esa operación (solo para
   quien la abre). Los avisos se borran a los 90 días. Todo va en tablas de la API, nunca en las de Veolab.

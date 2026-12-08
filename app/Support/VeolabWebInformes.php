@@ -1273,7 +1273,16 @@ class VeolabWebInformes
         $json = base64_decode(strtr($id, '-_', '+/'), true);
         $clave = $json === false ? null : json_decode($json, true);
 
-        return is_array($clave) && count($clave) === $partes ? array_values($clave) : null;
+        if (! is_array($clave) || count($clave) !== $partes) {
+            return null;
+        }
+        foreach ($clave as $parte) {
+            if (! is_string($parte) && ! is_int($parte)) {
+                return null;
+            }
+        }
+
+        return array_values($clave);
     }
 
     private static function like(string $texto): string

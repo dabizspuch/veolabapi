@@ -39,7 +39,7 @@ class WebAvisos extends Command
                 if ($ctx === null) {
                     continue;
                 }
-                $avisos += VeolabWebAvisos::revisar($cuenta, $ctx);
+                $avisos += VeolabWebAvisos::revisar($cuenta, $ctx, $usuario);
                 if (! $resumen) {
                     $push += VeolabWebAvisos::enviarPush($cuenta);
                 }

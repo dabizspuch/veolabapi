@@ -277,7 +277,9 @@ class VeolabWebSolicitudes
             'R'     => 'rechazada',
             'C'     => 'cancelada',
             'A'     => match (true) {
-                ($s->SOLCDST ?? '') === 'P'                                       => 'presupuesto',
+                // Las operaciones que salen del presupuesto o de la planificación se enlazan sin cambiar
+                // el destino (SOL_EnlazarOperacionOrigen): desde la primera, sigue el camino normal
+                ($s->SOLCDST ?? '') === 'P' && (int) $s->CON_OPERACION === 0      => 'presupuesto',
                 ($s->SOLCDST ?? '') === 'T' && (int) $s->CON_OPERACION === 0      => 'toma_prevista',
                 (int) $s->MUESTRAS > 0 && (int) $s->TERMINADAS >= (int) $s->MUESTRAS => 'terminada',
                 (int) $s->RECIBIDAS > 0                                           => 'en_analisis',
@@ -405,6 +407,8 @@ class VeolabWebSolicitudes
         }
 
         $editable = self::editable($ctx, $s);
+        $presupuesto = (int) ($s->PRE2COD ?? 0) > 0
+            ? VeolabCodes::format('LABPRE', (string) $s->PRE2COD, (string) ($s->PRE2DEL ?? ''), (string) ($s->PRE2SER ?? '')) : null;
 
         return $resumen + [
             'cliente_id'    => VeolabWebInformes::id([(string) $s->CLI2DEL, (string) $s->CLI2COD]),
@@ -413,6 +417,9 @@ class VeolabWebSolicitudes
             'motivo'        => (string) ($s->SOLCMOT ?? ''),
             'destino'       => ($s->SOLCEST ?? '') === 'A' ? ((string) ($s->SOLCDST ?? '') ?: 'O') : null,
             'decision'      => self::fechaHora($s->SOLTDEC),
+            'presupuesto_codigo' => $presupuesto,
+            // Quién la canceló: el propio cliente (alguno de sus usuarios web) o el laboratorio
+            'cancelada_por' => ($s->SOLCEST ?? '') === 'C' ? (self::esDelCliente($s) ? 'cliente' : 'laboratorio') : null,
             'punto'         => $s->PUM2COD !== null ? self::idPunto((string) $s->CLI2DEL, (string) $s->CLI2COD, (int) $s->PUM2COD) : null,
             'punto_nombre'  => $s->PUM2COD !== null ? ($puntos[(int) $s->PUM2COD] ?? '') : '',
             'entrega'       => [
@@ -428,7 +435,11 @@ class VeolabWebSolicitudes
             'lineas'        => $listaLineas,
             'muestras_detalle' => $listaMuestras,
             'campos'        => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
-            'puede'         => ['editar' => $editable, 'cancelar' => $editable, 'repetir' => (bool) $ctx['escritura']],
+            'puede'         => [
+                'editar'   => $editable && self::sinAjustes($ctx, $s),
+                'cancelar' => $editable,
+                'repetir'  => (bool) $ctx['escritura'],
+            ],
         ];
     }
 
@@ -437,6 +448,47 @@ class VeolabWebSolicitudes
     {
         return $ctx['escritura'] && ($s->SOLCEST ?? 'P') === 'P' && (int) $s->CON_OPERACION === 0
             && in_array([(string) $s->CLI2DEL, (string) $s->CLI2COD], $ctx['clientes'] ?? [], true);
+    }
+
+    /**
+     * ¿La puede modificar el cliente sin perder nada? Hecha desde la web y sin cambios del laboratorio
+     * que la web no sabe conservar: líneas que no son servicios (técnicas, conceptos), servicios que
+     * no están en el catálogo web ni muestras descartadas. Los precios de lo ya pedido se conservan.
+     */
+    private static function sinAjustes(array $ctx, object $s): bool
+    {
+        if (($s->SOLCORI ?? '') !== 'W') {
+            return false;
+        }
+        $db = DB::connection('dynamic');
+        $donde = fn (Builder $q) => $q->where('SOL3DEL', (string) $s->DEL3COD)->where('SOL3SER', (string) $s->SOL1SER)
+            ->where('SOL3COD', (int) $s->SOL1COD);
+        if ($donde($db->table('LABSOM'))->where('SOMBDES', 'T')->exists()) {
+            return false;
+        }
+        $lineas = $donde($db->table('LABLSO'))->get(['LSOCTIP', 'SER2DEL', 'SER2COD']);
+        $claves = [];
+        foreach ($lineas as $l) {
+            if (($l->LSOCTIP ?? 'S') !== 'S' || $l->SER2COD === null) {
+                return false;
+            }
+            $claves[] = [(string) $l->SER2DEL, (string) $l->SER2COD];
+        }
+
+        return $claves === []
+            || count(self::servicios($ctx['delegacion'], [(string) $s->CLI2DEL, (string) $s->CLI2COD], $claves)) === count($claves);
+    }
+
+    /** ¿La registró un usuario de su cliente? (las web del cliente; si no, el laboratorio). */
+    private static function esDelCliente(object $s): bool
+    {
+        $autor = [(string) ($s->USR2DEL ?? ''), (string) ($s->USR2COD ?? '')];
+        if ($autor[1] === '') {
+            return false;
+        }
+
+        return DB::connection('dynamic')->table('ACCUSU')->where('DEL3COD', $autor[0])->where('USU1COD', $autor[1])
+            ->where('USUNTIP', 1)->exists();
     }
 
     // ------------------------------------------------------------------
@@ -573,9 +625,12 @@ class VeolabWebSolicitudes
         }
 
         $total = (clone $q)->count();
-        $filas = $q->orderByRaw("COALESCE(NULLIF(SERCNOI, ''), SERCNOM)")->orderBy('SER1COD')
-            ->offset(($pagina - 1) * self::SERVICIOS_POR_PAGINA)->limit(self::SERVICIOS_POR_PAGINA)
-            ->get(self::COLUMNAS_SERVICIO)->all();
+        $q->orderByRaw("COALESCE(NULLIF(SERCNOI, ''), SERCNOM)")->orderBy('SER1COD');
+        // Por ids (los de una solicitud que se modifica o repite) van todos de una vez
+        if (! isset($filtros['ids'])) {
+            $q->offset(($pagina - 1) * self::SERVICIOS_POR_PAGINA)->limit(self::SERVICIOS_POR_PAGINA);
+        }
+        $filas = $q->get(self::COLUMNAS_SERVICIO)->all();
         $campos = self::campos($delegacion, $idioma);
         $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
 
@@ -1009,8 +1064,11 @@ class VeolabWebSolicitudes
         if (! self::editable($ctx, $s)) {
             throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
         }
+        if (! self::sinAjustes($ctx, $s)) {
+            throw new BusinessRuleException('El laboratorio ha ajustado esta solicitud y ya no se puede modificar desde la web. Si necesitas cambiarla, ponte en contacto con él');
+        }
         $cliente = [(string) $s->CLI2DEL, (string) $s->CLI2COD];
-        $preparado = self::preparar($ctx, $cliente, (string) $s->DEL3COD, $datos, $idioma);
+        $preparado = self::preparar($ctx, $cliente, $ctx['delegacion'], $datos, $idioma);
         $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
 
         DB::connection('dynamic')->transaction(function () use ($request, $ctx, $s, $clave, $datos, $preparado) {
@@ -1022,6 +1080,21 @@ class VeolabWebSolicitudes
             if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
                 throw new BusinessRuleException('La solicitud ya no se puede modificar: el laboratorio la ha empezado a tramitar');
             }
+
+            // Lo ya pedido conserva su precio (el laboratorio pudo ajustarlo); solo lo nuevo toma el de la tarifa
+            $antes = [];
+            foreach ($db->table('LABLSO')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
+                ->where('LSOCTIP', 'S')->get(['SER2DEL', 'SER2COD', 'LSONPRE', 'LSOCDTO']) as $l) {
+                $antes[$l->SER2DEL."\x1B".$l->SER2COD] = [(float) $l->LSONPRE, (string) ($l->LSOCDTO ?? '')];
+            }
+            $total = 0.0;
+            foreach ($preparado['lineas'] as &$linea) {
+                [$linea['precio'], $linea['descuento']] = $antes[$linea['servicio']->DEL3COD."\x1B".$linea['servicio']->SER1COD]
+                    ?? [$linea['precio'], $linea['descuento']];
+                $total += self::totalLinea($linea['precio'], $linea['descuento'], $linea['cantidad']);
+            }
+            unset($linea);
+            $preparado['importe'] = round($total, 2);
 
             $nuevas = self::columnasCabecera($datos, $preparado);
             $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update($nuevas);
@@ -1078,10 +1151,9 @@ class VeolabWebSolicitudes
 
             $fila = VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]);
             VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_FILA, 'LABSOL', $fila);
-            // Como Veolab: «estado: motivo». La decisión (D) se notifica a quien la registró, que es quien
-            // cancela (un cliente solo cancela las suyas), así que no hay a quién avisar.
             VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL', $fila, 'LABSOLSOLCEST',
                 $motivo === '' ? 'C' : 'C: '.$motivo, 'P');
+            self::notificarDecision($clave, $actual, $motivo, $ctx['usuario']);
         });
 
         return true;
@@ -1353,6 +1425,69 @@ class VeolabWebSolicitudes
             }
             self::notificar('L', $clave, (string) $u->DEL3COD, (string) $u->USU1COD, $texto);
         }
+    }
+
+    /**
+     * Solicitud decidida (COM_CrearNotificacionesSolicitud con booNueva = False): los recordatorios de
+     * pendiente (T) sobran para todos y quien la registró recibe la decisión (D), salvo si es quien la toma.
+     * Texto como Veolab: «Cancelada: motivo» (o la descripción si no hay motivo).
+     */
+    private static function notificarDecision(array $clave, object $solicitud, string $motivo, array $autor): void
+    {
+        if (! self::notificacionesActivas()) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $recordatorios = $db->table('ACCNOT')->where('NOTCTIP', 'T')->where('SOL2DEL', $clave[0])->where('SOL2SER', $clave[1])
+            ->where('SOL2COD', $clave[2])->get(['DEL3COD', 'NOT1COD']);
+        foreach ($recordatorios as $n) {
+            $db->table('ACCAVI')->where('AVICTIP', 'N')->where('NOT2DEL', $n->DEL3COD)->where('NOT2COD', $n->NOT1COD)->delete();
+            $db->table('ACCNOT')->where('DEL3COD', $n->DEL3COD)->where('NOT1COD', $n->NOT1COD)->delete();
+        }
+
+        $registro = [(string) ($solicitud->USU2DEL ?? ''), (string) ($solicitud->USU2COD ?? '')];
+        if ($registro[1] === '' || $registro === $autor) {
+            return;
+        }
+        $texto = 'Cancelada: '.($motivo !== '' ? $motivo : (string) ($solicitud->SOLCDES ?? ''));
+        self::notificar('D', $clave, $registro[0], $registro[1], mb_substr($texto, 0, 255));
+    }
+
+    /**
+     * Decisiones sobre sus solicitudes (ACCNOT tipo D) para la campana del usuario: las crea Veolab al
+     * aceptar, rechazar o cancelar. Solo las de solicitudes que ve, las más recientes primero.
+     */
+    public static function decisiones(array $ctx, string $usuDel, string $usuCod, int $dias, int $maximo = 100): array
+    {
+        if (! self::notificacionesActivas()) {
+            return [];
+        }
+        $filas = DB::connection('dynamic')->table('ACCNOT')
+            ->where('USU2DEL', $usuDel)->where('USU2COD', $usuCod)->where('NOTCTIP', 'D')
+            ->where('NOTTFEC', '>=', now('Europe/Madrid')->subDays($dias)->format('Y-m-d'))
+            ->whereNotNull('SOL2COD')->where('SOL2COD', '>', 0)
+            ->orderByDesc('NOTTFEC')->limit($maximo)
+            ->get(['NOTTFEC', 'SOL2DEL', 'SOL2SER', 'SOL2COD']);
+        $out = [];
+        foreach ($filas as $f) {
+            $clave = [(string) $f->SOL2DEL, (string) $f->SOL2SER, (int) $f->SOL2COD];
+            $s = self::seleccionar(self::solicitudes($ctx))
+                ->where('SOL.DEL3COD', $clave[0])->where('SOL.SOL1SER', $clave[1])->where('SOL.SOL1COD', $clave[2])->first();
+            if (! $s) {
+                continue;
+            }
+            $out[] = [
+                'tipo'        => 'solicitud',
+                'solicitud'   => VeolabWebInformes::id($clave),
+                'codigo'      => VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]),
+                'estado'      => (string) ($s->SOLCEST ?? 'P'),
+                'fase'        => self::fase($s),
+                'descripcion' => trim((string) ($s->SOLCDES ?? '')) ?: null,
+                'fecha'       => (string) $f->NOTTFEC,
+            ];
+        }
+
+        return $out;
     }
 
     /** Notificación con su aviso; antes borra la anterior del mismo tipo para ese usuario. */

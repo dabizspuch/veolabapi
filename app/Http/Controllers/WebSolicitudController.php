@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabLanguage;
+use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebSolicitudes;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
@@ -75,6 +77,10 @@ class WebSolicitudController extends Controller
     {
         $ficha = VeolabWebSolicitudes::ficha($this->contexto($request), $id, VeolabLanguage::fromRequest($request));
         abort_if($ficha === null, 404, 'Solicitud no encontrada');
+        // Un cliente que abre la solicitud deja leído su aviso de decisión
+        if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1) {
+            VeolabWebAvisos::solicitudLeida($request->attributes->get('web_cuenta'), $id);
+        }
 
         return response()->json($ficha);
     }
@@ -86,6 +92,7 @@ class WebSolicitudController extends Controller
     public function store(Request $request)
     {
         $ctx = $this->contexto($request);
+        abort_unless($ctx['escritura'], 403, 'No puedes pedir análisis');
         $datos = $request->validate($this->reglas() + ['uuid' => 'required|uuid', 'cliente' => 'nullable|string|max:300']);
 
         $cuenta = $request->attributes->get('web_cuenta');
@@ -167,6 +174,8 @@ class WebSolicitudController extends Controller
             return $accion();
         } catch (BusinessRuleException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
+        } catch (LockTimeoutException) {
+            return response()->json(['message' => 'La solicitud se está enviando; espera un momento'], 409);
         }
     }
 

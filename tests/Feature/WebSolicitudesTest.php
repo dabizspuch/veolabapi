@@ -78,7 +78,7 @@ class WebSolicitudesTest extends TestCase
             'LABAYS' => ['s' => ['AUT3DEL', 'SER3DEL', 'SER3COD'], 'i' => ['AUT3COD']],
             'LABCON' => ['s' => ['CONBTAR', 'CONCSOW', 'CONBSOL'], 'i' => ['CON1COD']],
             'ACCPER' => ['s' => ['DEL3COD', 'PERBPRE'], 'i' => ['PER1COD']],
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPEBANU', 'CLI2DEL', 'CLI2COD', 'OPECINF', 'OPECDES'], 'i' => ['OPE1COD', 'OPENEST']],
             'LABOYS' => ['s' => ['OPE3DEL', 'OPE3SER', 'SER3DEL', 'SER3COD'], 'i' => ['OPE3COD']],
             'LABMAT' => ['s' => ['DEL3COD', 'MAT1COD', 'MATCDES'], 'i' => []],
             'LABTEM' => ['s' => ['TEMCVAL'], 'i' => []],
@@ -90,6 +90,9 @@ class WebSolicitudesTest extends TestCase
                 'd' => ['NOTTFEC'],
             ],
             'ACCAVI' => ['s' => ['DEL3COD', 'AVICTIP', 'USU2DEL', 'USU2COD', 'NOT2DEL'], 'i' => ['AVI1COD', 'NOT2COD'], 'd' => ['AVITFEC']],
+            // Informes, vacías: la tarea de avisos también busca los informes nuevos
+            'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
+            'LABINF' => ['s' => ['DEL3COD', 'INF1SER', 'INFBSUS', 'INFBVIS', 'INFBVIC'], 'i' => ['INF1COD'], 'd' => ['INFDENV', 'INFDCRE']],
         ];
         foreach ($tablas as $tabla => $tipos) {
             Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($tipos) {
@@ -306,6 +309,7 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['Exclusivo'], $nombres('?matriz=sin'));
         $this->assertSame(['Legionella'], $nombres('?ids='.$this->id(['', 'S2']).','.$this->id(['', 'S3'])));
         $this->assertSame([], $nombres('?pagina=2'));
+        $this->assertSame(['Legionella'], $nombres('?pagina=2&ids='.$this->id(['', 'S2'])));   // por ids, todos de una vez
     }
 
     public function test_el_perfil_que_restringe_precios_no_los_ve_pero_se_guardan(): void
@@ -394,6 +398,84 @@ class WebSolicitudesTest extends TestCase
         $this->web()->postJson('/api/web/solicitudes/'.$id.'/cancelar')->assertStatus(422);
         $this->web()->putJson('/api/web/solicitudes/'.$this->id(['', '', 2]), array_diff_key($this->pedido(), ['uuid' => 1]))->assertStatus(422);
         $this->web()->postJson('/api/web/solicitudes/'.$this->id(['', '', 4]).'/cancelar')->assertNotFound();
+    }
+
+    public function test_un_presupuesto_sigue_el_camino_normal_en_cuanto_tiene_operaciones(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'P']);
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['SOLCEST' => 'A', 'SOLCDST' => 'P']);
+
+        $fases = fn () => array_column($this->web()->getJson('/api/web/solicitudes')->json('data'), 'fase', 'codigo');
+        $this->assertSame(['3' => 'rechazada', '2' => 'terminada', '1' => 'presupuesto'], $fases());
+        $this->assertSame(['2'], array_column($this->web()->getJson('/api/web/solicitudes?grupo=terminadas')->json('data'), 'codigo'));
+    }
+
+    public function test_modificar_conserva_los_precios_y_no_se_puede_si_el_laboratorio_la_ajusto(): void
+    {
+        $db = DB::connection('dynamic');
+        $id = $this->id(['', '', 1]);
+        $cuerpo = array_diff_key($this->pedido(), ['uuid' => 1]);
+        // Precio puesto a mano por el laboratorio: se conserva; lo nuevo (S2) va a tarifa
+        $db->table('LABLSO')->where('SOL3COD', 1)->update(['LSONPRE' => 60, 'LSOCDTO' => null]);
+        $this->web()->putJson('/api/web/solicitudes/'.$id, $cuerpo)->assertOk();
+        $lineas = $db->table('LABLSO')->where('SOL3SER', '')->where('SOL3COD', 1)->orderBy('LSO1COD')->get();
+        $this->assertSame([60.0, 50.0], $lineas->pluck('LSONPRE')->map(fn ($v) => (float) $v)->all());
+        $this->assertSame(170.0, (float) $db->table('LABSOL')->where('SOL1COD', 1)->value('SOLNIMP'));
+
+        // Con una muestra descartada (o una técnica, o hecha en el laboratorio) ya no: solo cancelar
+        $db->table('LABSOM')->where('SOL3COD', 1)->where('SOM1COD', 2)->update(['SOMBDES' => 'T']);
+        $this->assertSame(['editar' => false, 'cancelar' => true, 'repetir' => true], $this->web()->getJson('/api/web/solicitudes/'.$id)->json('puede'));
+        $this->assertStringContainsString('ajustado', $this->web()->putJson('/api/web/solicitudes/'.$id, $cuerpo)->assertStatus(422)->json('message'));
+
+        $db->table('LABSOM')->where('SOL3COD', 1)->update(['SOMBDES' => 'F']);
+        $db->table('LABLSO')->insert(['SOL3DEL' => '', 'SOL3SER' => '', 'SOL3COD' => 1, 'LSO1COD' => 3, 'LSOCTIP' => 'T', 'LSOCDES' => 'Desplazamiento', 'LSONCAN' => 1]);
+        $this->assertFalse($this->web()->getJson('/api/web/solicitudes/'.$id)->json('puede.editar'));
+        $db->table('LABLSO')->where('LSOCTIP', 'T')->delete();
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['SOLCORI' => 'M']);
+        $this->assertFalse($this->web()->getJson('/api/web/solicitudes/'.$id)->json('puede.editar'));
+    }
+
+    public function test_al_cancelar_se_borran_los_recordatorios_y_se_avisa_a_quien_la_registro(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['USU2COD' => 'tecnico1']);   // la registró el laboratorio
+        $db->table('ACCNOT')->insert(['DEL3COD' => '', 'NOT1COD' => 50, 'NOTCTIP' => 'T', 'NOTCAVI' => 'Pendiente', 'USU2DEL' => '',
+            'USU2COD' => 'otro1', 'SOL2DEL' => '', 'SOL2SER' => '', 'SOL2COD' => 1, 'NOTTFEC' => '2026-11-10 08:00:00']);
+        $db->table('ACCAVI')->insert(['DEL3COD' => '', 'AVI1COD' => 50, 'AVICTIP' => 'N', 'USU2DEL' => '', 'USU2COD' => 'otro1', 'NOT2DEL' => '', 'NOT2COD' => 50]);
+
+        $this->web()->postJson('/api/web/solicitudes/'.$this->id(['', '', 1]).'/cancelar', ['motivo' => 'Ya no hace falta'])->assertNoContent();
+        $this->assertSame(0, $db->table('ACCNOT')->where('NOTCTIP', 'T')->count());
+        $this->assertSame(0, $db->table('ACCAVI')->where('NOT2COD', 50)->count());
+        $this->assertSame(['tecnico1', 'Cancelada: Ya no hace falta'],
+            [$db->table('ACCNOT')->where('NOTCTIP', 'D')->value('USU2COD'), $db->table('ACCNOT')->where('NOTCTIP', 'D')->value('NOTCAVI')]);
+        $this->assertSame('cliente', $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->json('cancelada_por'));
+    }
+
+    public function test_la_decision_del_laboratorio_llega_a_la_campana_del_cliente(): void
+    {
+        $this->artisan('veolab:web-avisos')->assertSuccessful();   // la primera vez solo toma la foto
+        DB::connection('dynamic')->table('ACCNOT')->insert(['DEL3COD' => '', 'NOT1COD' => 60, 'NOTCTIP' => 'D',
+            'NOTCAVI' => 'Rechazada: No hacemos ese análisis', 'USU2DEL' => '', 'USU2COD' => 'cliente1', 'SOL2DEL' => '', 'SOL2SER' => '',
+            'SOL2COD' => 3, 'NOTTFEC' => now('Europe/Madrid')->format('Y-m-d H:i:s')]);
+        $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 1');
+
+        $campana = $this->web()->getJson('/api/web/avisos')->assertOk()->json();
+        $this->assertSame(1, $campana['pendientes']);
+        $this->assertSame(['solicitud', $this->id(['', '', 3]), '3', 'R', 'rechazada'],
+            [$campana['data'][0]['tipo'], $campana['data'][0]['solicitud'], $campana['data'][0]['codigo'], $campana['data'][0]['estado'],
+                $campana['data'][0]['fase']]);
+
+        // Abrir la solicitud deja el aviso leído
+        $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 3]))->assertOk();
+        $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+    }
+
+    public function test_un_id_manipulado_no_da_error_del_servidor(): void
+    {
+        $raro = rtrim(strtr(base64_encode(json_encode([['x'], 'S1'])), '+/', '-_'), '=');
+        $this->web()->getJson('/api/web/solicitudes/servicios?ids='.$raro)->assertOk()->assertJsonPath('data', []);
+        $this->web()->getJson('/api/web/solicitudes/catalogo?cliente='.$raro)->assertNotFound();
     }
 
     public function test_un_cliente_principal_ve_y_pide_para_sus_subclientes(): void

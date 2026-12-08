@@ -61,13 +61,17 @@ class VeolabWebAvisos
      * en silencio. Los guardados en silencio llevan la fecha del informe, para que la campana no
      * los presente como recién llegados.
      */
-    public static function revisar(WebUsuario $cuenta, array $ctx): int
+    public static function revisar(WebUsuario $cuenta, array $ctx, ?object $usuario = null): int
     {
         $avisables = VeolabWebInformes::avisables($ctx);
         $primera = $cuenta->avisos_iniciados === null;
         $ahora = now();
         $foto = $primera ? null : $cuenta->avisos_iniciados->copy()->setTimezone('Europe/Madrid')->format('Y-m-d');
         $nuevos = self::revisarVeolab($cuenta, $ctx, $foto, $ahora);
+        $ctxSolicitudes = $usuario ? VeolabWebSolicitudes::contexto($usuario) : null;
+        if ($ctxSolicitudes !== null) {
+            $nuevos += self::revisarSolicitudes($cuenta, $ctxSolicitudes, $foto, $ahora);
+        }
 
         $existentes = $avisables === [] ? collect() : $cuenta->avisos()->where('tipo', 'informe')
             ->whereIn('clave', array_column($avisables, 'informe'))->pluck('clave')->flip();
@@ -194,6 +198,12 @@ class VeolabWebAvisos
             ->where('operacion', $operacion)->whereNull('leido')->update(['leido' => now()]);
     }
 
+    /** Al abrir la ficha de una solicitud, su aviso de decisión queda leído para quien la abre. */
+    public static function solicitudLeida(WebUsuario $cuenta, string $solicitud): void
+    {
+        $cuenta->avisos()->where('tipo', 'solicitud')->where('clave', $solicitud)->whereNull('leido')->update(['leido' => now()]);
+    }
+
     /** Clave pública VAPID para suscribirse, o null si el servidor no tiene push configurado. */
     public static function clavePublica(): ?string
     {
@@ -258,6 +268,58 @@ class VeolabWebAvisos
         return $nuevos;
     }
 
+    /**
+     * Decisiones del laboratorio sobre sus solicitudes (aceptada, rechazada o cancelada; ACCNOT tipo D,
+     * ver VeolabWebSolicitudes::decisiones): una por solicitud, como las de Veolab de las operaciones.
+     */
+    private static function revisarSolicitudes(WebUsuario $cuenta, array $ctx, ?string $foto, Carbon $ahora): int
+    {
+        $decisiones = VeolabWebSolicitudes::decisiones($ctx, (string) $cuenta->usuario_delegacion, (string) $cuenta->usuario_codigo,
+            self::DIAS_CAMPANA);
+        if ($decisiones === []) {
+            return 0;
+        }
+        $existentes = $cuenta->avisos()->where('tipo', 'solicitud')
+            ->whereIn('clave', array_unique(array_column($decisiones, 'solicitud')))->get()->keyBy('clave');
+
+        $nuevos = 0;
+        $vistas = [];
+        foreach ($decisiones as $d) {
+            if (isset($vistas[$d['solicitud']])) {
+                continue;
+            }
+            $vistas[$d['solicitud']] = true;
+            $existente = $existentes[$d['solicitud']] ?? null;
+            if ($existente && ($existente->datos['notificada'] ?? null) === $d['fecha']) {
+                continue;
+            }
+            $silencioso = $foto === null || substr($d['fecha'], 0, 10) < $foto;
+            $nuevos += $silencioso ? 0 : 1;
+            $valores = [
+                'datos'         => array_intersect_key($d, array_flip(['solicitud', 'codigo', 'estado', 'fase', 'descripcion']))
+                    + ['notificada' => $d['fecha']],
+                'leido'         => $silencioso ? $ahora : null,
+                // Por email no se envían, como las demás notificaciones de Veolab
+                'email_enviado' => $ahora,
+                'push_enviado'  => $silencioso ? $ahora : null,
+                'created_at'    => $silencioso
+                    ? Carbon::parse($d['fecha'], 'Europe/Madrid')->setTimezone(config('app.timezone')) : $ahora,
+            ];
+            if ($existente) {
+                $existente->forceFill($valores)->save();
+            } else {
+                (new WebAviso)->forceFill($valores + [
+                    'web_usuario_id' => $cuenta->id,
+                    'tipo'           => 'solicitud',
+                    'clave'          => $d['solicitud'],
+                    'operacion'      => null,
+                ])->save();
+            }
+        }
+
+        return $nuevos;
+    }
+
     private static function pendientes(WebUsuario $cuenta, string $columna): Collection
     {
         return $cuenta->avisos()->whereNull($columna)->whereNull('leido')
@@ -287,26 +349,36 @@ class VeolabWebAvisos
             $a = $avisos->first();
             $d = $a->datos ?? [];
             [$titulo, $codigo] = match ($a->tipo) {
-                'recibida' => ['Muestra recibida en el laboratorio', 'Análisis '.($d['analisis'] ?? '')],
-                'marcas'   => ['Resultados con avisos', 'Análisis '.($d['analisis'] ?? '')],
-                default    => ['Nuevo informe disponible', 'Informe '.($d['codigo'] ?? '')],
+                'recibida'  => ['Muestra recibida en el laboratorio', 'Análisis '.($d['analisis'] ?? '')],
+                'marcas'    => ['Resultados con avisos', 'Análisis '.($d['analisis'] ?? '')],
+                'solicitud' => [match ($d['estado'] ?? '') {
+                    'R'     => 'Solicitud rechazada',
+                    'C'     => 'Solicitud cancelada',
+                    default => 'Solicitud aceptada',
+                }, 'Solicitud '.($d['codigo'] ?? '')],
+                default     => ['Nuevo informe disponible', 'Informe '.($d['codigo'] ?? '')],
             };
 
             return [
                 'titulo'   => $titulo,
                 'texto'    => implode(' · ', array_filter([$codigo, $d['descripcion'] ?? null])),
-                'ruta'     => '/informes/'.$a->operacion,
-                'etiqueta' => 'veolab-informes',
+                'ruta'     => $a->tipo === 'solicitud' ? '/solicitudes/'.($d['solicitud'] ?? '') : '/informes/'.$a->operacion,
+                'etiqueta' => $a->tipo === 'solicitud' ? 'veolab-solicitudes' : 'veolab-informes',
             ];
         }
         if (! $avisos->every(fn ($a) => $a->tipo === 'informe')) {
             // Un análisis puede tener varios avisos (recibida, marcas, informe): cada uno, una vez
             $analisis = $avisos->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->unique()->values();
+            $solicitudes = $avisos->where('tipo', 'solicitud')->map(fn ($a) => $a->datos['codigo'] ?? '')->filter()->values();
+            $texto = array_filter([
+                $analisis->isNotEmpty() ? 'Análisis '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : '') : null,
+                $solicitudes->isNotEmpty() ? 'Solicitud '.$solicitudes->take(3)->join(', ').($solicitudes->count() > 3 ? '…' : '') : null,
+            ]);
 
             return [
                 'titulo'   => $avisos->count().' avisos nuevos',
-                'texto'    => 'Análisis '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : ''),
-                'ruta'     => '/informes',
+                'texto'    => implode(' · ', $texto),
+                'ruta'     => $analisis->isEmpty() ? '/solicitudes' : '/informes',
                 'etiqueta' => 'veolab-informes',
             ];
         }
