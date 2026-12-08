@@ -136,6 +136,16 @@ class WebAuthTest extends TestCase
         $this->getJson('/api/web/me')->assertUnauthorized();
     }
 
+    public function test_las_lecturas_no_necesitan_origen_y_las_escrituras_si(): void
+    {
+        // «Ver PDF» en otra pestaña, recargado o desde un marcador llega sin Origin ni Referer.
+        $this->entrar()->assertOk();
+        $this->flushHeaders();
+        $this->getJson('/api/web/me')->assertOk();
+        $this->postJson('/api/web/logout')->assertUnauthorized();
+        $this->web()->getJson('/api/web/me')->assertOk();
+    }
+
     public function test_la_sesion_web_no_da_acceso_a_la_api_v2(): void
     {
         $this->entrar()->assertOk();

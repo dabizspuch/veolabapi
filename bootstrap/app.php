@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\WebEstado;
 use App\Support\ServerError;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
@@ -28,7 +29,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // Veolab Web: sesión por cookie y CSRF solo para las peticiones que llegan
         // de los dominios de SANCTUM_STATEFUL_DOMAINS (las integraciones con token
         // no la usan). La sesión solo autentica en /api/web (sanctum.guard vacío).
-        $middleware->statefulApi();
+        // WebEstado es el middleware de Sanctum (y hereda su prioridad), salvo que las
+        // lecturas de /api/web no necesitan Origin ni Referer (véase la clase).
+        $middleware->api(prepend: [WebEstado::class]);
 
         // veolab.es reenvía /api y /sanctum a esta API desde el propio servidor: sin esto,
         // todas las peticiones de Veolab Web llegarían con la IP del servidor y los límites
