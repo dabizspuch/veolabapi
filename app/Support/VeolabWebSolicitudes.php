@@ -174,16 +174,31 @@ class VeolabWebSolicitudes
         return "(SOL.SOLCEST = 'A' AND ".self::cuentaMuestras().' > 0 AND '.self::terminadas().' >= '.self::cuentaMuestras().')';
     }
 
+    /** Estado del presupuesto al que se destinó la solicitud (FACPRE.PRECEST), como SOL_EstadoDestino. */
+    private static function estadoPresupuesto(): string
+    {
+        return '(SELECT PRE.PRECEST FROM FACPRE PRE WHERE PRE.DEL3COD = SOL.PRE2DEL AND PRE.PRE1SER = SOL.PRE2SER'
+            .' AND PRE.PRE1COD = SOL.PRE2COD)';
+    }
+
+    /** Aceptada como presupuesto, sin operaciones aún, y el presupuesto rechazado o cancelado: ya no sigue. */
+    private static function condicionPresupuestoCerrado(): string
+    {
+        return "(SOL.SOLCEST = 'A' AND SOL.SOLCDST = 'P' AND ".self::cuentaMuestras('1 = 1').' = 0 AND '
+            .self::estadoPresupuesto()." IN ('R', 'C'))";
+    }
+
     /** Página del listado. Filtros: grupo (en_curso, terminadas, cerradas), q, cliente, desde, hasta. */
     public static function listado(array $ctx, array $filtros, int $pagina): array
     {
         $q = self::solicitudes($ctx);
 
         $terminada = self::condicionTerminada();
+        $presupuestoCerrado = self::condicionPresupuestoCerrado();
         match ($filtros['grupo'] ?? '') {
-            'en_curso'   => $q->whereRaw("(SOL.SOLCEST = 'P' OR (SOL.SOLCEST = 'A' AND NOT {$terminada}))"),
+            'en_curso'   => $q->whereRaw("(SOL.SOLCEST = 'P' OR (SOL.SOLCEST = 'A' AND NOT {$terminada} AND NOT {$presupuestoCerrado}))"),
             'terminadas' => $q->whereRaw($terminada),
-            'cerradas'   => $q->whereIn('SOL.SOLCEST', ['R', 'C']),
+            'cerradas'   => $q->whereRaw("(SOL.SOLCEST IN ('R', 'C') OR {$presupuestoCerrado})"),
             default      => null,
         };
 
@@ -246,6 +261,7 @@ class VeolabWebSolicitudes
             DB::raw(self::cuentaMuestras('1 = 1').' as CON_OPERACION'),
             DB::raw(self::recibidas().' as RECIBIDAS'),
             DB::raw(self::terminadas().' as TERMINADAS'),
+            DB::raw(self::estadoPresupuesto().' as PRESUPUESTO_ESTADO'),
         ]);
     }
 
@@ -279,7 +295,8 @@ class VeolabWebSolicitudes
 
     /**
      * Estado que ve el cliente: pendiente, rechazada, cancelada, presupuesto (aceptada como
-     * presupuesto), toma_prevista, aceptada (sin muestras recibidas), en_analisis o terminada.
+     * presupuesto, que espera respuesta), presupuesto_aceptado, presupuesto_rechazado,
+     * presupuesto_cancelado, toma_prevista, aceptada (sin muestras recibidas), en_analisis o terminada.
      */
     private static function fase(object $s): string
     {
@@ -289,7 +306,15 @@ class VeolabWebSolicitudes
             'A'     => match (true) {
                 // Las operaciones que salen del presupuesto o de la planificación se enlazan sin cambiar
                 // el destino (SOL_EnlazarOperacionOrigen): desde la primera, sigue el camino normal
-                ($s->SOLCDST ?? '') === 'P' && (int) $s->CON_OPERACION === 0      => 'presupuesto',
+                // Con el estado del presupuesto, como Veolab 3 junto al destino (SOL_EstadoDestino). Sin
+                // presupuesto (borrado: SOL_LiberarDestino), queda aceptada
+                ($s->SOLCDST ?? '') === 'P' && (int) $s->CON_OPERACION === 0
+                    && ($s->PRESUPUESTO_ESTADO ?? null) !== null                  => match ((string) $s->PRESUPUESTO_ESTADO) {
+                        'A', 'V' => 'presupuesto_aceptado',
+                        'R'      => 'presupuesto_rechazado',
+                        'C'      => 'presupuesto_cancelado',
+                        default  => 'presupuesto',
+                    },
                 ($s->SOLCDST ?? '') === 'T' && (int) $s->CON_OPERACION === 0      => 'toma_prevista',
                 (int) $s->MUESTRAS > 0 && (int) $s->TERMINADAS >= (int) $s->MUESTRAS => 'terminada',
                 (int) $s->RECIBIDAS > 0                                           => 'en_analisis',

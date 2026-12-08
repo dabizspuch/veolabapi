@@ -85,7 +85,7 @@ class WebInformesTest extends TestCase
             // Las de sus resultados
             'marcas'    => [['id' => VeolabWebInformes::id(['', 'X']), 'nombre' => 'Fuera de límite', 'color' => '#ff0000',
                 'fondo' => null, 'estilo' => 'negrita_cursiva']],
-            'disponibles' => ['informe', 'parametro', 'recepcion', 'envio', 'nuevos', 'con_pdf', 'marca'],
+            'disponibles' => ['informe', 'parametro', 'recepcion', 'envio', 'acreditados', 'nuevos', 'con_pdf', 'marca'],
             'ordenes'     => ['codigo', 'descripcion', 'fecha_recepcion', 'fecha_envio'],
             'campos'      => [
                 'operacion' => ['descripcion', 'fecha_recepcion', 'fecha_envio', 'marcas'],
@@ -126,9 +126,8 @@ class WebInformesTest extends TestCase
         $this->assertSame(['A-1'], $codigos(['con_pdf' => 1]));
         $this->assertSame(['A-1'], $codigos(['parametro' => 'coli']));
         $this->assertSame(['A-1'], $codigos(['envio_desde' => '2026-11-10', 'envio_hasta' => '2026-11-10']));
-        // Sin la acreditación en el perfil, el filtro no se aplica
-        $this->assertSame(['A-2', 'A-1'], $codigos(['acreditados' => 1]));
-        DB::connection('dynamic')->table('ACCPER')->update(['PERCCAR' => 'RESCNOM;RESCUNI;RESDACR']);
+        // Informes marcados como acreditados (LABINF.INFBACR, como Veolab 3); el 12 lo está, pero
+        // el cliente no lo ve, y el 10 está sustituido
         $this->assertSame(['A-1'], $codigos(['acreditados' => 1]));
 
         // Abierto el informe, ya no es nuevo
@@ -343,13 +342,13 @@ class WebInformesTest extends TestCase
             [
                 'nombre'   => 'E. coli', 'tecnica' => VeolabWebInformes::id(['', 'T1']), 'unidades' => 'UFC/100 ml',
                 'valores'  => [[
-                    'titulo' => 'Resultado', 'valor' => '12',
+                    'columna' => 1, 'titulo' => 'Resultado', 'valor' => '12',
                     'marca'  => ['nombre' => 'Fuera de límite', 'color' => '#ff0000', 'fondo' => null, 'estilo' => 'negrita_cursiva', 'tamano' => 10],
                 ]],
             ],
             [
                 'nombre'  => 'pH', 'tecnica' => VeolabWebInformes::id(['', 'T2']), 'unidades' => 'ud. pH',
-                'valores' => [['titulo' => 'Resultado', 'valor' => '7,4', 'marca' => null]],
+                'valores' => [['columna' => 1, 'titulo' => 'Resultado', 'valor' => '7,4', 'marca' => null]],
             ],
         ], $ficha['resultados']);
         // Su perfil no ve el punto de muestreo: no hay evolución
@@ -357,6 +356,37 @@ class WebInformesTest extends TestCase
 
         $this->assertSame('T', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
         $this->assertFalse($this->informes()->json('data.1.nuevo'));
+    }
+
+    public function test_con_agrupar_por_seccion_los_parametros_van_en_el_orden_de_su_seccion(): void
+    {
+        // Como la ficha del informe de Veolab 3: SECNORD y después RESNORD, solo si LABCON.CONBDSE
+        $db = DB::connection('dynamic');
+        $db->table('LABSEC')->insert([
+            ['DEL3COD' => '', 'SEC1COD' => 'MIC', 'SECCDES' => 'Microbiología', 'SECNORD' => 2],
+            ['DEL3COD' => '', 'SEC1COD' => 'FQ', 'SECCDES' => 'Fisicoquímica', 'SECNORD' => 1],
+        ]);
+        $db->table('LABRES')->where('TEC3COD', 'T1')->update(['SEC2DEL' => '', 'SEC2COD' => 'MIC']);
+        $db->table('LABRES')->where('TEC3COD', 'T2')->update(['SEC2DEL' => '', 'SEC2COD' => 'FQ']);
+        $ficha = fn () => array_column($this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))
+            ->assertOk()->json('data.resultados'), 'nombre');
+
+        $this->assertSame(['E. coli', 'pH'], $ficha());
+        $db->table('LABCON')->insert(['CON1COD' => 1, 'CONBDSE' => 'T']);
+        $this->assertSame(['pH', 'E. coli'], $ficha());
+    }
+
+    public function test_cada_valor_lleva_el_numero_de_su_columna_y_el_titulo_con_sus_tres_filas(): void
+    {
+        // Dos columnas con el mismo título no se confunden: Veolab 3 las coloca por COR1COD
+        DB::connection('dynamic')->table('LABCOR')->insert([
+            'OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'COR1COD' => 3,
+            'CORCTIT' => 'Resultado', 'CORCTI2' => '', 'CORCTI3' => 'Réplica', 'CORCVAL' => '7,5', 'CORBINF' => 'T', 'CORBACT' => 'T',
+        ]);
+        $ph = collect($this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))
+            ->assertOk()->json('data.resultados'))->firstWhere('nombre', 'pH');
+        $this->assertSame([[1, 'Resultado', '7,4'], [3, 'Resultado Réplica', '7,5']],
+            array_map(fn ($v) => [$v['columna'], $v['titulo'], $v['valor']], $ph['valores']));
     }
 
     public function test_evolucion_de_un_parametro_en_el_punto_de_muestreo(): void
@@ -503,6 +533,9 @@ class WebInformesTest extends TestCase
 
         $datos = $this->informes()->json('data');
         $this->assertSame(['Bodegas Sur', 'Aguas del Norte', 'Aguas del Norte'], array_column($datos, 'cliente'));
+        // «Nuevo» es para el cliente: lo que el personal abre no lo marca como visto
+        $this->assertSame([false, false, false], array_column($datos, 'nuevo'));
+        $this->assertSame([false], array_column($datos[2]['informes'], 'nuevo'));
         $this->assertSame('Aguas del Norte', $this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))
             ->json('data.cliente'));
 
@@ -511,6 +544,7 @@ class WebInformesTest extends TestCase
         $sur = VeolabWebInformes::id(['', 'C00002']);
         $this->assertSame([['id' => $norte, 'nombre' => 'Aguas del Norte'], ['id' => $sur, 'nombre' => 'Bodegas Sur']], $filtros['clientes']);
         $this->assertSame('cliente', $filtros['disponibles'][0]);
+        $this->assertNotContains('nuevos', $filtros['disponibles']);
         $this->assertContains('punto', $filtros['disponibles']);
         $this->assertContains('cliente', $filtros['ordenes']);
         $this->assertSame('cliente', $filtros['campos']['operacion'][0]);

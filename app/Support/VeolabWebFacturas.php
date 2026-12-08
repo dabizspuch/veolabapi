@@ -17,8 +17,13 @@ use Illuminate\Support\Facades\DB;
  *    los borradores (FACBBOR).
  *  - Con importes siempre: quien tiene acceso a Facturas las ve enteras, aunque su perfil oculte los
  *    precios en el resto (ACCPER.PERBPRE).
- *  - Situación: pagada (FACBCOB), vencida (sin cobrar y con FACDPRV anterior a hoy), pendiente o
+ *  - Situación: pagada (FACBCOB), vencida (sin cobrar y con FACDPRV hoy o antes: el mismo día ya está
+ *    vencida, como FAC_FacturaVencida), rectificada (sin cobrar y sus rectificativas la dejan a cero), pendiente o
  *    rectificativa (FACBREC). Lo que queda por pagar (FACNPEN) solo si se ha pagado una parte.
+ *  - Factura rectificada sin cobrar: al emitir la rectificativa, Veolab 3 le pone FACNPEN a 0 sin
+ *    marcarla cobrada (FAC_DesvincularOperaciones), y toda rectificativa es por diferencias. Lo que
+ *    se debe es su total más el de sus rectificativas emitidas: por debajo de una unidad de moneda
+ *    (restos de redondeo al rectificar), «rectificada»; si no, ese resto, como pendiente o vencida.
  *  - Líneas como la plantilla de exportación (VeolabWebLineas), cada una con su análisis (OPE2*).
  *  - PDF: el más reciente de la factura en su carpeta especial de la gestión documental (DOCFAT,
  *    carpeta 16 «Facturas»), si la plantilla lo guardó en la base de datos.
@@ -106,7 +111,7 @@ class VeolabWebFacturas
         return $q;
     }
 
-    /** Hoy en España, a las 00:00: FACDPRV se guarda sin hora y vale hasta ese día incluido. */
+    /** Hoy en España, a las 00:00 (FACDPRV se guarda sin hora). */
     private static function hoy(): string
     {
         return now('Europe/Madrid')->format('Y-m-d').' 00:00:00';
@@ -122,6 +127,22 @@ class VeolabWebFacturas
         $q->where(fn ($w) => $w->whereNull('FAC.FACBREC')->orWhere('FAC.FACBREC', '<>', 'T'));
     }
 
+    /** Suma de las rectificativas emitidas de la factura FAC (negativa si la rebajan), o NULL si no tiene. */
+    private static function rectificado(): string
+    {
+        return "(SELECT SUM(R.FACNTOT) FROM FACFAC R WHERE R.FACBREC = 'T' AND (R.FACBBOR IS NULL OR R.FACBBOR <> 'T')"
+            .' AND R.FAC2DEL = FAC.DEL3COD AND R.FAC2SER = FAC.FAC1SER AND R.FAC2COD = FAC.FAC1COD)';
+    }
+
+    /** Con rectificativas, lo que queda por debajo de esto se da por saldado (restos de redondeo). */
+    private const SALDADA = 1;
+
+    /** Lo que se debe de una factura con rectificativas: su total más el de ellas. */
+    private static function neto(object $f): float
+    {
+        return round((float) $f->FACNTOT + (float) $f->RECTIFICADO, 2);
+    }
+
     /** Página del listado. Filtros: grupo (pendientes, pagadas), anio y q. */
     public static function listado(array $ctx, array $filtros, int $pagina): array
     {
@@ -132,6 +153,8 @@ class VeolabWebFacturas
             'pendientes' => (function () use ($q) {
                 self::noCobrada($q);
                 self::noRectificativa($q);
+                // Ni las que sus rectificativas dejan a cero
+                $q->whereRaw('('.self::rectificado().' IS NULL OR FAC.FACNTOT + '.self::rectificado().' >= '.self::SALDADA.')');
             })(),
             'pagadas'    => $q->where('FAC.FACBCOB', 'T'),
             default      => null,
@@ -203,7 +226,7 @@ class VeolabWebFacturas
     {
         return $q->leftJoin('SINCLI as CLI', function ($j) {
             $j->on('CLI.DEL3COD', '=', 'FAC.CLI2DEL')->on('CLI.CLI1COD', '=', 'FAC.CLI2COD');
-        })->select(['FAC.*', 'CLI.CLICNOM']);
+        })->select(['FAC.*', 'CLI.CLICNOM', DB::raw(self::rectificado().' as RECTIFICADO')]);
     }
 
     private static function clave(object $f): array
@@ -230,8 +253,9 @@ class VeolabWebFacturas
             'fecha_pago'  => $situacion === 'pagada' ? self::fecha($f->FACDPAG) : null,
             'total'       => $total,
         ];
-        // Lo que queda, solo si ya se ha pagado una parte (FichaFactura: el pendiente vacío es todo)
-        $pendiente = round((float) ($f->FACNPEN ?? 0), 2);
+        // Lo que queda, solo si ya se ha pagado una parte (FichaFactura: el pendiente vacío es todo); con
+        // rectificativas, lo que dejan (su FACNPEN ya no vale: Veolab lo pone a 0)
+        $pendiente = ($f->RECTIFICADO ?? null) !== null ? self::neto($f) : round((float) ($f->FACNPEN ?? 0), 2);
         if (in_array($situacion, ['pendiente', 'vencida'], true) && $pendiente > 0 && $pendiente < $total) {
             $fila['pendiente'] = $pendiente;
         }
@@ -242,7 +266,7 @@ class VeolabWebFacturas
         return $fila;
     }
 
-    /** Lo que ve el cliente: rectificativa, pagada, vencida o pendiente. */
+    /** Lo que ve el cliente: rectificativa, pagada, rectificada, vencida o pendiente. */
     private static function situacion(object $f): string
     {
         if (($f->FACBREC ?? '') === 'T') {
@@ -251,9 +275,13 @@ class VeolabWebFacturas
         if (($f->FACBCOB ?? '') === 'T') {
             return 'pagada';
         }
+        if (($f->RECTIFICADO ?? null) !== null && self::neto($f) < self::SALDADA) {
+            return 'rectificada';
+        }
         $vence = self::fecha($f->FACDPRV);
 
-        return $vence !== null && $vence < substr(self::hoy(), 0, 10) ? 'vencida' : 'pendiente';
+        // Veolab 3 (FAC_FacturaVencida) solo la da por no vencida si hoy es anterior a FACDPRV.
+        return $vence !== null && $vence <= substr(self::hoy(), 0, 10) ? 'vencida' : 'pendiente';
     }
 
     /** La factura con ese id si el usuario la ve, o null. */

@@ -4,6 +4,7 @@ namespace App\Support;
 
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Documentos de Veolab Web: las carpetas de la gestión documental que el laboratorio comparte, de
@@ -437,8 +438,13 @@ class VeolabWebDocumentos
             ->whereColumn('LABIYO.INF3COD', 'DOCFAT.INF2COD')
             ->where(fn ($h) => $h->whereNull('LABIYO.IYOBHIS')->orWhere('LABIYO.IYOBHIS', '<>', 'T'))
             ->where(fn ($w2) => $deCliente($w2, 'LABOPE'))));
-        // Sus facturas, contratos y presupuestos
-        foreach ([['FACFAC', 'FAC'], ['FACCON', 'CON'], ['FACPRE', 'PRE']] as [$tabla, $p]) {
+        // Sus facturas, contratos y presupuestos, y sus solicitudes y recogidas (el Explorador de Veolab 3
+        // no filtra estas dos, pero allí no entran clientes; en bases sin esos enlaces, nada que filtrar)
+        $esquema = Schema::connection('dynamic');
+        foreach ([['FACFAC', 'FAC'], ['FACCON', 'CON'], ['FACPRE', 'PRE'], ['LABSOL', 'SOL'], ['LABRCG', 'RCG']] as [$tabla, $p]) {
+            if (in_array($p, ['SOL', 'RCG'], true) && ! $esquema->hasColumn('DOCFAT', "{$p}2COD")) {
+                continue;
+            }
             $q->where(fn ($w) => $vacio($w, "{$p}2COD")->orWhereExists(fn ($e) => $e->from($tabla)
                 ->whereColumn("{$tabla}.DEL3COD", 'DOCFAT.DEL3COD')->whereColumn("{$tabla}.{$p}1SER", "DOCFAT.{$p}2SER")
                 ->whereColumn("{$tabla}.{$p}1COD", "DOCFAT.{$p}2COD")->where(fn ($w2) => $deCliente($w2, $tabla))));

@@ -46,13 +46,14 @@ class WebSolicitudesTest extends TestCase
             'LABSOL' => [
                 's' => ['DEL3COD', 'SOL1SER', 'SOLCORI', 'SOLCEST', 'SOLCREF', 'SOLCDES', 'SOLCOBS', 'SOLCNOI', 'SOLCTOM', 'SOLBPRE',
                     'SOLBURG', 'SOLCHOR', 'SOLCLUR', 'SOLCDIR', 'SOLCCON', 'SOLCEMA', 'SOLCTEL', 'SOLCMOT', 'SOLCDST', 'CLI2DEL',
-                    'CLI2COD', 'TAR2DEL', 'USU2DEL', 'USU2COD', 'USR2DEL', 'USR2COD', 'PLO2DEL'],
-                'i' => ['SOL1COD', 'PUM2COD', 'TAR2COD', 'PLO2COD'], 'd' => ['SOLTFEC', 'SOLDDES', 'SOLTDEC'], 'f' => ['SOLNIMP'],
+                    'CLI2COD', 'TAR2DEL', 'USU2DEL', 'USU2COD', 'USR2DEL', 'USR2COD', 'PLO2DEL', 'PRE2DEL', 'PRE2SER'],
+                'i' => ['SOL1COD', 'PUM2COD', 'TAR2COD', 'PLO2COD', 'PRE2COD'], 'd' => ['SOLTFEC', 'SOLDDES', 'SOLTDEC'], 'f' => ['SOLNIMP'],
             ],
             'LABLSO' => [
                 's' => ['SOL3DEL', 'SOL3SER', 'LSOCTIP', 'SER2DEL', 'SER2COD', 'LSOCDES', 'LSOCDTO'],
                 'i' => ['SOL3COD', 'LSO1COD'], 'f' => ['LSONCAN', 'LSONPRE'],
             ],
+            'FACPRE' => ['s' => ['DEL3COD', 'PRE1SER', 'PRECEST', 'PREBARC', 'CLI2DEL', 'CLI2COD'], 'i' => ['PRE1COD']],
             'LABSOM' => [
                 's' => ['SOL3DEL', 'SOL3SER', 'SOMCIDE', 'SOMCDES', 'SOMCTIM', 'SOMBDES', 'OPE2DEL', 'OPE2SER'],
                 'i' => ['SOL3COD', 'SOM1COD', 'LSO2COD', 'PUM2COD', 'OPE2COD'], 'd' => ['SOMTTOM'],
@@ -252,17 +253,6 @@ class WebSolicitudesTest extends TestCase
     public function test_la_ficha_enlaza_el_presupuesto_si_tiene_acceso_a_presupuestos(): void
     {
         $db = DB::connection('dynamic');
-        Schema::connection('dynamic')->table('LABSOL', function (Blueprint $t) {
-            $t->string('PRE2DEL')->nullable();
-            $t->string('PRE2SER')->nullable();
-            $t->integer('PRE2COD')->nullable();
-        });
-        Schema::connection('dynamic')->create('FACPRE', function (Blueprint $t) {
-            foreach (['DEL3COD', 'PRE1SER', 'PRECEST', 'PREBARC', 'CLI2DEL', 'CLI2COD'] as $c) {
-                $t->string($c)->nullable();
-            }
-            $t->integer('PRE1COD');
-        });
         $db->table('FACPRE')->insert(['DEL3COD' => '', 'PRE1SER' => '', 'PRE1COD' => 3, 'PRECEST' => 'E', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
         $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'P', 'PRE2DEL' => '', 'PRE2SER' => '', 'PRE2COD' => 3]);
         $ficha = fn () => $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 2]))->assertOk();
@@ -483,12 +473,38 @@ class WebSolicitudesTest extends TestCase
     public function test_un_presupuesto_sigue_el_camino_normal_en_cuanto_tiene_operaciones(): void
     {
         $db = DB::connection('dynamic');
-        $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'P']);
-        $db->table('LABSOL')->where('SOL1COD', 1)->update(['SOLCEST' => 'A', 'SOLCDST' => 'P']);
+        $db->table('FACPRE')->insert(['DEL3COD' => '', 'PRE1SER' => '', 'PRE1COD' => 3, 'PRECEST' => 'E', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'P', 'PRE2DEL' => '', 'PRE2SER' => '', 'PRE2COD' => 3]);
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['SOLCEST' => 'A', 'SOLCDST' => 'P', 'PRE2DEL' => '', 'PRE2SER' => '', 'PRE2COD' => 3]);
 
         $fases = fn () => array_column($this->web()->getJson('/api/web/solicitudes')->json('data'), 'fase', 'codigo');
         $this->assertSame(['3' => 'rechazada', '2' => 'terminada', '1' => 'presupuesto'], $fases());
         $this->assertSame(['2'], array_column($this->web()->getJson('/api/web/solicitudes?grupo=terminadas')->json('data'), 'codigo'));
+    }
+
+    public function test_la_fase_sigue_el_estado_del_presupuesto_como_en_veolab(): void
+    {
+        // SOL_EstadoDestino: Veolab 3 enseña el estado del presupuesto junto al destino
+        $db = DB::connection('dynamic');
+        $db->table('FACPRE')->insert(['DEL3COD' => '', 'PRE1SER' => '', 'PRE1COD' => 3, 'PRECEST' => 'E', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['SOLCEST' => 'A', 'SOLCDST' => 'P', 'PRE2DEL' => '', 'PRE2SER' => '', 'PRE2COD' => 3]);
+        $fase = fn () => $this->web()->getJson('/api/web/solicitudes')->json('data.2.fase');
+        $grupo = fn (string $g) => array_column($this->web()->getJson('/api/web/solicitudes?grupo='.$g)->json('data'), 'codigo');
+
+        $this->assertSame('presupuesto', $fase());
+        foreach (['A' => 'presupuesto_aceptado', 'V' => 'presupuesto_aceptado', 'R' => 'presupuesto_rechazado', 'C' => 'presupuesto_cancelado'] as $estado => $esperada) {
+            $db->table('FACPRE')->update(['PRECEST' => $estado]);
+            $this->assertSame($esperada, $fase(), $estado);
+        }
+        // Rechazado o cancelado, la solicitud ya no está en curso
+        $this->assertSame(['3', '1'], $grupo('cerradas'));
+        $this->assertNotContains('1', $grupo('en_curso'));
+        $db->table('FACPRE')->update(['PRECEST' => 'A']);
+        $this->assertContains('1', $grupo('en_curso'));
+
+        // Presupuesto borrado (SOL_LiberarDestino deja la solicitud sin él): aceptada
+        $db->table('LABSOL')->where('SOL1COD', 1)->update(['PRE2DEL' => null, 'PRE2SER' => null, 'PRE2COD' => null]);
+        $this->assertSame('aceptada', $fase());
     }
 
     public function test_modificar_conserva_los_precios_y_no_se_puede_si_el_laboratorio_la_ajusto(): void

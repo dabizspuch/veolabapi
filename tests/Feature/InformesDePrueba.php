@@ -41,7 +41,7 @@ prueba de informe
             'GRHCAR' => ['s' => ['DEL3COD', 'DEP2DEL'], 'i' => ['CAR1COD', 'DEP2COD']],
             'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
             'LABINF' => [
-                's' => ['DEL3COD', 'INF1SER', 'INFCVAL', 'INFBVIS', 'INFBSUS', 'INFBVIC'], 'i' => ['INF1COD'],
+                's' => ['DEL3COD', 'INF1SER', 'INFCVAL', 'INFBVIS', 'INFBSUS', 'INFBVIC', 'INFBACR'], 'i' => ['INF1COD'],
                 'd' => ['INFDCRE', 'INFDENV'],
             ],
             'DOCFAT' => [
@@ -51,11 +51,14 @@ prueba de informe
             'DOCBLO' => ['s' => ['DEL3COD', 'BLOLCON'], 'i' => ['BLO1COD', 'FAT3COD', 'VER3COD', 'BLONTAM']],
             'LABRES' => [
                 's' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCNOI', 'RESCPAR', 'RESCCAS', 'RESCUNI',
-                    'RESCMEA', 'RESCMET', 'RESCNOR', 'RESCLIM', 'RESCINC', 'RESCOBS'],
+                    'RESCMEA', 'RESCMET', 'RESCNOR', 'RESCLIM', 'RESCINC', 'RESCOBS', 'SEC2DEL', 'SEC2COD'],
                 'i' => ['OPE3COD', 'RESNORD'], 'd' => ['RESDACR'],
             ],
+            'LABSEC' => ['s' => ['DEL3COD', 'SEC1COD', 'SECCDES'], 'i' => ['SECNORD']],
+            'LABCON' => ['s' => ['CONBDSE'], 'i' => ['CON1COD']],
             'LABCOR' => [
-                's' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORBINF', 'CORBACT', 'MAR2DEL', 'MAR2COD'],
+                's' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORCTI2', 'CORCTI3', 'CORBINF', 'CORBACT',
+                    'MAR2DEL', 'MAR2COD'],
                 'i' => ['OPE3COD', 'COR1COD'],
             ],
             'LABMAR' => ['s' => ['DEL3COD', 'MAR1COD', 'MARCDES', 'MARCSUS', 'MARCESF'], 'i' => ['MARNTAF', 'MARNCOF', 'MARNCOB']],
@@ -106,14 +109,14 @@ prueba de informe
         }
 
         $db->table('LABINF')->insert([
-            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 11, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'F', 'INFBVIC' => 'F',
+            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 11, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'F', 'INFBVIC' => 'F', 'INFBACR' => 'T',
                 'INFDCRE' => '2026-11-09 00:00:00', 'INFDENV' => '2026-11-10 00:00:00'],
-            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 12, 'INFCVAL' => 'N', 'INFBVIS' => 'F', 'INFBSUS' => 'F', 'INFBVIC' => 'F',
+            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 12, 'INFCVAL' => 'N', 'INFBVIS' => 'F', 'INFBSUS' => 'F', 'INFBVIC' => 'F', 'INFBACR' => 'T',
                 'INFDCRE' => '2026-11-09 00:00:00', 'INFDENV' => null],
-            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 15, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'F', 'INFBVIC' => 'F',
+            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 15, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'F', 'INFBVIC' => 'F', 'INFBACR' => 'F',
                 'INFDCRE' => '2026-11-09 00:00:00', 'INFDENV' => null],
             // Sustituido por el 11
-            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 10, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'T', 'INFBVIC' => 'F',
+            ['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 10, 'INFCVAL' => 'V', 'INFBVIS' => 'T', 'INFBSUS' => 'T', 'INFBVIC' => 'F', 'INFBACR' => 'T',
                 'INFDCRE' => '2026-11-08 00:00:00', 'INFDENV' => null],
         ]);
         $iyo = fn (int $ope, int $inf) => [

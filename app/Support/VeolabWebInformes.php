@@ -118,7 +118,7 @@ class VeolabWebInformes
         'recepcion'  => 'LABOPE.OPETREP',
         'validacion' => 'LABOPE.OPEDVAL',
         'envio'      => 'LABOPE.OPEDENV',
-        'acreditados' => 'RESDACR',
+        'acreditados' => null,
         'nuevos'     => null,
         'con_pdf'    => null,
         // Resultados con alguna marca de Veolab ('cualquiera') o con una concreta (su id)
@@ -767,7 +767,8 @@ class VeolabWebInformes
             'parametro' => self::verParametros($ctx),
             'marca'     => self::verParametros($ctx),
             'cliente'  => self::verCliente($ctx),
-            'nuevos'   => self::conVisto(),
+            // Solo se marcan como vistos los que abre un cliente: al personal no se le dice «Nuevo»
+            'nuevos'   => $ctx['cliente'] !== null && self::conVisto(),
             default    => array_key_exists($filtro, self::FILTROS)
                 && (self::FILTROS[$filtro] === null || self::permitido($ctx, self::FILTROS[$filtro])),
         };
@@ -1172,10 +1173,8 @@ class VeolabWebInformes
             }
         }
         if (! empty($f['acreditados']) && $puede('acreditados')) {
-            $q->whereExists(function ($w) {
-                $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
-                    ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')->whereNotNull('LABRES.RESDACR');
-            });
+            // Como el filtro de Veolab 3 (Informes.frm): informes marcados como acreditados
+            self::conInforme($q, $ctx, fn ($w) => $w->where('INF.INFBACR', 'T'));
         }
 
         // Filtros sobre los informes de la operación (solo los vigentes que el usuario ve)
@@ -1431,7 +1430,7 @@ class VeolabWebInformes
         if ($claves === []) {
             return [];
         }
-        $conVisto = self::conVisto();
+        $conVisto = $ctx['cliente'] !== null && self::conVisto();
         $limite = self::limiteNuevo();
         $q = DB::connection('dynamic')->table('LABIYO as IYO')
             ->join('LABINF as INF', function ($j) {
@@ -1511,9 +1510,13 @@ class VeolabWebInformes
         }
         $db = DB::connection('dynamic');
         $tecnicas = $db->table('LABRES')
-            ->where(fn ($w) => self::whereClaves($w, $claves, 'OPE3DEL', 'OPE3SER', 'OPE3COD'))
-            ->when($tecnica !== null, fn ($w) => $w->where('TEC3DEL', $tecnica[0])->where('TEC3COD', $tecnica[1]))
-            ->orderBy('RESNORD')->get()
+            ->where(fn ($w) => self::whereClaves($w, $claves, 'LABRES.OPE3DEL', 'LABRES.OPE3SER', 'LABRES.OPE3COD'))
+            ->when($tecnica !== null, fn ($w) => $w->where('LABRES.TEC3DEL', $tecnica[0])->where('LABRES.TEC3COD', $tecnica[1]))
+            // Como la ficha del informe de Veolab 3: con «agrupar por sección», primero por el orden de la sección
+            ->when(self::agruparPorSeccion(), fn ($w) => $w->leftJoin('LABSEC as SEC', function ($j) {
+                $j->on('SEC.DEL3COD', '=', 'LABRES.SEC2DEL')->on('SEC.SEC1COD', '=', 'LABRES.SEC2COD');
+            })->orderBy('SEC.SECNORD'))
+            ->orderBy('LABRES.RESNORD')->get(['LABRES.*'])
             ->groupBy(fn ($t) => self::clave([(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD]));
 
         $columnas = $db->table('LABCOR as COR')
@@ -1524,7 +1527,8 @@ class VeolabWebInformes
             ->when($tecnica !== null, fn ($w) => $w->where('COR.TEC3DEL', $tecnica[0])->where('COR.TEC3COD', $tecnica[1]))
             ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T')
             ->orderBy('COR.COR1COD')
-            ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.CORCVAL', 'COR.CORCTIT',
+            ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.COR1COD', 'COR.CORCVAL',
+                'COR.CORCTIT', 'COR.CORCTI2', 'COR.CORCTI3',
                 'MAR.MARCDES', 'MAR.MARCSUS', 'MAR.MARNTAF', 'MAR.MARNCOF', 'MAR.MARNCOB', 'MAR.MARCESF'])
             ->groupBy(fn ($c) => self::clave([(string) $c->OPE3DEL, (string) $c->OPE3SER, (int) $c->OPE3COD])."\x1B".$c->TEC3DEL."\x1B".$c->TEC3COD);
 
@@ -1560,7 +1564,12 @@ class VeolabWebInformes
                 ];
                 $valor = trim((string) ($c->MARCSUS ?? '')) !== '' ? (string) $c->MARCSUS : (string) ($c->CORCVAL ?? '');
 
-                return ['titulo' => (string) ($c->CORCTIT ?? ''), 'valor' => $valor, 'marca' => $marca];
+                // Cada valor va en la columna de su número (COR1COD), como en Veolab 3; el título, con
+                // sus tres filas (CORCTIT, CORCTI2 y CORCTI3) en una
+                $titulo = implode(' ', array_filter(array_map(fn ($t) => trim((string) $t), [$c->CORCTIT, $c->CORCTI2, $c->CORCTI3]),
+                    fn ($t) => $t !== ''));
+
+                return ['columna' => (int) $c->COR1COD, 'titulo' => $titulo, 'valor' => $valor, 'marca' => $marca];
             })->values()->all();
             $out[] = $tecnica;
         }
@@ -1632,6 +1641,16 @@ class VeolabWebInformes
     }
 
     /** ¿Existe LABINF.INFBVIC? (bases anteriores a 2.4 no la tienen) */
+    /** ¿Ordena Veolab los resultados por sección (LABCON.CONBDSE, «Agrupar técnicas por sección»)? */
+    private static function agruparPorSeccion(): bool
+    {
+        static $columna = [];
+        $bd = (string) DB::connection('dynamic')->getDatabaseName();
+
+        return ($columna[$bd] ??= Schema::connection('dynamic')->hasColumn('LABCON', 'CONBDSE'))
+            && DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->value('CONBDSE') === 'T';
+    }
+
     private static function conVisto(): bool
     {
         static $cache = [];

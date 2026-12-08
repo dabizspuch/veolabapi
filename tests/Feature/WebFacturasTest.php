@@ -192,6 +192,50 @@ class WebFacturasTest extends TestCase
         $this->assertSame([], $this->codigos('?q=desplazamiento'));
     }
 
+    public function test_una_factura_rectificada_sin_cobrar_debe_lo_que_dejan_sus_rectificativas(): void
+    {
+        // Al emitir la rectificativa, Veolab 3 pone FACNPEN a 0 en la original sin marcarla cobrada
+        $db = DB::connection('dynamic');
+        $db->table('FACFAC')->where('FAC1COD', 1)->update(['FACNPEN' => 0]);
+        $rectificativa = fn (int $cod, float $total, array $mas = []) => $mas + [
+            'DEL3COD' => '', 'FAC1SER' => 'R', 'FAC1COD' => $cod, 'FACDFAC' => '2026-12-01 00:00:00', 'FACCCON' => 'Rectificación',
+            'FACBREC' => 'T', 'FACBCOB' => 'F', 'FACBBOR' => 'F', 'FACBENV' => 'F', 'FACCTID' => 'S', 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
+            'FACNTOT' => $total, 'FACNPEN' => 0, 'FAC2DEL' => '', 'FAC2SER' => 'F', 'FAC2COD' => 1,
+        ];
+        $f1 = fn () => collect($this->web()->getJson('/api/web/facturas')->assertOk()->json('data'))->firstWhere('codigo', 'F-1');
+
+        // Por diferencias, rebaja una parte: se debe el resto
+        $db->table('FACFAC')->insert($rectificativa(1, -210));
+        $this->assertSame(['pendiente', 1000.0], [$f1()['situacion'], (float) $f1()['pendiente']]);
+        $this->assertContains('F-1', $this->codigos('?grupo=pendientes'));
+        // Un borrador de rectificativa aún no cuenta
+        $db->table('FACFAC')->insert($rectificativa(2, -1000, ['FACBBOR' => 'T']));
+        $this->assertSame(1000.0, (float) $f1()['pendiente']);
+        // Otra emitida la deja a cero: rectificada, ya no está pendiente
+        $db->table('FACFAC')->where('FAC1SER', 'R')->where('FAC1COD', 2)->update(['FACBBOR' => 'F']);
+        $this->assertSame('rectificada', $f1()['situacion']);
+        $this->assertArrayNotHasKey('pendiente', $f1());
+        $this->assertNotContains('F-1', $this->codigos('?grupo=pendientes'));
+        // Un resto de redondeo (menos de una unidad) también la deja saldada
+        $db->table('FACFAC')->where('FAC1SER', 'R')->where('FAC1COD', 2)->update(['FACNTOT' => -999.86]);
+        $this->assertSame('rectificada', $f1()['situacion']);
+        $this->assertNotContains('F-1', $this->codigos('?grupo=pendientes'));
+        $db->table('FACFAC')->where('FAC1SER', 'R')->where('FAC1COD', 2)->update(['FACNTOT' => -999]);
+        $this->assertSame(['pendiente', 1.0], [$f1()['situacion'], (float) $f1()['pendiente']]);
+        $db->table('FACFAC')->where('FAC1SER', 'R')->where('FAC1COD', 2)->update(['FACNTOT' => -1000]);
+        $this->assertSame('rectificada', $this->web()->getJson('/api/web/facturas/'.$this->id(1))
+            ->assertOk()->json('situacion'));
+    }
+
+    public function test_el_dia_del_vencimiento_ya_esta_vencida_como_en_veolab(): void
+    {
+        // FAC_FacturaVencida: solo no vencida si hoy es anterior a FACDPRV
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 1)->update(['FACDPRV' => '2026-12-08 00:00:00']);
+        $this->assertSame('vencida', $this->web()->getJson('/api/web/facturas?grupo=pendientes')->assertOk()->json('data.1.situacion'));
+        DB::connection('dynamic')->table('FACFAC')->where('FAC1COD', 1)->update(['FACDPRV' => '2026-12-09 00:00:00']);
+        $this->assertSame('pendiente', $this->web()->getJson('/api/web/facturas?grupo=pendientes')->assertOk()->json('data.1.situacion'));
+    }
+
     public function test_la_ficha_trae_lineas_con_su_analisis_totales_pdf_y_enlaces(): void
     {
         $f = $this->web()->getJson('/api/web/facturas/'.$this->id(1))->assertOk();

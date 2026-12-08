@@ -238,6 +238,51 @@ class WebDocumentosTest extends TestCase
         $this->assertSame('aprobada', $this->web()->get('/api/web/documentos/'.$this->id('', 2).'/contenido')->assertOk()->streamedContent());
     }
 
+    public function test_el_cliente_no_ve_documentos_de_solicitudes_ni_recogidas_de_otros_clientes(): void
+    {
+        // Bases con los enlaces a solicitudes y recogidas (DOCFAT.SOL2*, RCG2*)
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('DOCFAT', function (Blueprint $t) {
+            $t->string('SOL2SER')->nullable();
+            $t->integer('SOL2COD')->nullable();
+            $t->string('RCG2SER')->nullable();
+            $t->integer('RCG2COD')->nullable();
+        });
+        foreach (['LABSOL' => 'SOL', 'LABRCG' => 'RCG'] as $tabla => $p) {
+            $esquema->create($tabla, function (Blueprint $t) use ($p) {
+                foreach (['DEL3COD', "{$p}1SER", 'CLI2DEL', 'CLI2COD'] as $c) {
+                    $t->string($c)->nullable();
+                }
+                $t->integer("{$p}1COD");
+            });
+        }
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->insert([
+            ['DEL3COD' => '', 'SOL1SER' => '', 'SOL1COD' => 1, 'CLI2DEL' => '', 'CLI2COD' => 'C00001'],
+            ['DEL3COD' => '', 'SOL1SER' => '', 'SOL1COD' => 2, 'CLI2DEL' => '', 'CLI2COD' => 'C00002'],
+        ]);
+        $db->table('LABRCG')->insert(['DEL3COD' => '', 'RCG1SER' => '', 'RCG1COD' => 1, 'CLI2DEL' => '', 'CLI2COD' => 'C00002']);
+        $doc = fn (int $cod, string $nombre, array $enlace) => $enlace + [
+            'DEL3COD' => '', 'FAT1COD' => $cod, 'FATCNOM' => $nombre, 'FATCTIP' => 'pdf', 'FATCDES' => '', 'FATBZIP' => 'F',
+            'FATNTAM' => 100, 'VER2COD' => 1, 'DIR2DEL' => '', 'DIR2COD' => 101, 'FATTMOD' => '2026-10-14 09:00:00',
+        ];
+        foreach ([
+            $doc(20, 'Pliego de mi solicitud', ['SOL2SER' => '', 'SOL2COD' => 1]),
+            $doc(21, 'Pliego de Bodegas', ['SOL2SER' => '', 'SOL2COD' => 2]),
+            $doc(22, 'Albarán de recogida de Bodegas', ['RCG2SER' => '', 'RCG2COD' => 1]),
+        ] as $fila) {
+            $db->table('DOCFAT')->insert($fila);
+        }
+
+        $nombres = $this->nombres('?q=pliego');
+        $this->assertSame(['Pliego de mi solicitud.pdf'], $nombres);
+        $this->assertSame([], $this->nombres('?q=albar'));
+        $this->web()->get('/api/web/documentos/'.$this->id('', 21).'/contenido')->assertNotFound();
+
+        $this->entrarComoTecnico();
+        $this->assertSame(['Pliego de Bodegas.pdf', 'Pliego de mi solicitud.pdf'], $this->nombres('?q=pliego'));
+    }
+
     public function test_el_personal_ve_todos_los_de_la_carpeta(): void
     {
         $this->entrarComoTecnico();
