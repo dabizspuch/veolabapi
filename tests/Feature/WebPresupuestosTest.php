@@ -50,8 +50,8 @@ class WebPresupuestosTest extends TestCase
                 'f' => ['PRENSUB', 'PRENBAS', 'PRENVI1', 'PRENVI2', 'PRENSUP', 'PRENTOT'],
             ],
             'FACLIP' => [
-                's' => ['PRE3DEL', 'PRE3SER', 'LIPCREF', 'LIPCDES', 'LIPCDTO', 'LIPCTIP', 'LIPBVER', 'LIPBDES'],
-                'i' => ['PRE3COD', 'LIP1COD'], 'f' => ['LIPNCAN', 'LIPNPRE', 'LIPNTOT'],
+                's' => ['PRE3DEL', 'PRE3SER', 'LIPCREF', 'LIPCDES', 'LIPCDTO', 'LIPCTIP', 'LIPBVER', 'LIPBDES', 'LIPBAGR'],
+                'i' => ['PRE3COD', 'LIP1COD', 'ESC2COD'], 'f' => ['LIPNCAN', 'LIPNPRE', 'LIPNTOT'],
             ],
             'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLI2DEL', 'CLI2COD'], 'i' => []],
             'ACCPER' => ['s' => ['DEL3COD', 'PERBPRE'], 'i' => ['PER1COD']],
@@ -143,14 +143,18 @@ class WebPresupuestosTest extends TestCase
         }
         $linea = fn (int $n, string $tipo, string $desc, bool $ver, float $can, float $pre, float $tot, array $mas = []) => $mas + [
             'PRE3DEL' => '', 'PRE3SER' => '', 'PRE3COD' => 1, 'LIP1COD' => $n, 'LIPCTIP' => $tipo, 'LIPCDES' => $desc, 'LIPCREF' => '',
-            'LIPBVER' => $ver ? 'T' : 'F', 'LIPNCAN' => $can, 'LIPNPRE' => $pre, 'LIPNTOT' => $tot, 'LIPCDTO' => '', 'LIPBDES' => '',
+            'LIPBVER' => $ver ? 'T' : 'F', 'LIPNCAN' => $can, 'LIPNPRE' => $pre, 'LIPNTOT' => $tot, 'LIPCDTO' => '', 'LIPBDES' => '', 'LIPBAGR' => 'F', 'ESC2COD' => 0,
         ];
         $filas = [
             $linea(1, 'S', 'Legionella', true, 16, 48, 768),
             $linea(2, 'T', 'Recuento de Legionella', false, 16, 0, 0),
             $linea(3, 'T', 'Identificación', false, 16, 0, 0),
             $linea(4, 'S', 'Fisicoquímico', true, 16, 18.5, 266.4, ['LIPCDTO' => '10%']),
-            $linea(5, 'L', 'Toma de muestras', true, 4, 45, 180, ['LIPBDES' => 'T']),
+            $linea(5, 'L', 'Toma de muestras', true, 4, 45, 180, ['LIPBDES' => 'T', 'ESC2COD' => 3]),
+            $linea(6, 'S', 'Metales', true, 2, 60, 120, ['LIPBAGR' => 'T']),
+            $linea(7, 'T', 'Plomo', false, 2, 0, 0),
+            $linea(8, 'A', 'Gastos adicionales', false, 0, 0, 25),
+            $linea(9, 'G', 'Desplazamiento', true, 1, 25, 25),
         ];
         foreach ($filas as $fila) {
             $db->table('FACLIP')->insert($fila);
@@ -207,8 +211,12 @@ class WebPresupuestosTest extends TestCase
         $this->assertArrayNotHasKey('notas', $f->json());
 
         $lineas = $f->json('lineas');
-        $this->assertSame([0, 1, 1, 0, 0], array_column($lineas, 'nivel'));
-        $this->assertSame([true, false, false, false, false], array_column($lineas, 'grupo'));
+        // Las líneas de «Metales» no salen porque está agrupado (plegado) en el escritorio
+        $this->assertSame(['Legionella', 'Recuento de Legionella', 'Identificación', 'Fisicoquímico', 'Toma de muestras', 'Metales',
+            'Gastos adicionales', 'Desplazamiento'], array_column($lineas, 'descripcion'));
+        $this->assertSame([0, 1, 1, 0, 0, 0, 0, 1], array_column($lineas, 'nivel'));
+        $this->assertSame([true, false, false, false, false, false, true, false], array_column($lineas, 'grupo'));
+        $this->assertSame(['S', 'T', 'T', 'S', 'G', 'S', 'A', 'G'], array_column($lineas, 'tipo'));
         $this->assertSame(['cantidad' => 16, 'precio' => 48, 'importe' => 768], array_intersect_key($lineas[0], array_flip(['cantidad', 'precio', 'importe'])));
         // Las técnicas de un desglose por servicio no llevan cantidad ni precio
         $this->assertArrayNotHasKey('precio', $lineas[1]);

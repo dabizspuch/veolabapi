@@ -303,13 +303,25 @@ class VeolabWebPresupuestos
             ->where('PRE3DEL', $clave[0])->where('PRE3SER', $clave[1])->where('PRE3COD', $clave[2])
             ->orderBy('LIP1COD')->get();
 
-        $tipos = $filas->map(fn ($l) => (string) ($l->LIPCTIP ?: 'D'))->all();
+        // Como el informe del escritorio (Presupuestos.frm): las líneas de un grupo agrupado
+        // (LIPBAGR = 'T', plegado en la ficha) no se muestran; solo el grupo con su importe.
+        $visibles = [];
+        $plegado = false;
+        foreach ($filas as $l) {
+            $tipo = (string) ($l->LIPCTIP ?: 'D');
+            if (in_array($tipo, self::GRUPOS, true)) {
+                $plegado = ($l->LIPBAGR ?? '') === 'T';
+            } elseif ($plegado) {
+                continue;
+            }
+            $visibles[] = [$tipo, $l];
+        }
+
         $lineas = [];
         $enGrupo = false;
-        foreach ($filas->values() as $i => $l) {
-            $tipo = $tipos[$i];
+        foreach ($visibles as $i => [$tipo, $l]) {
             $esGrupo = in_array($tipo, self::GRUPOS, true);
-            $siguiente = $tipos[$i + 1] ?? null;
+            $siguiente = $visibles[$i + 1][0] ?? null;
             $conLineas = $esGrupo && $siguiente !== null && ! in_array($siguiente, self::GRUPOS, true);
             if ($esGrupo) {
                 $enGrupo = true;
@@ -320,6 +332,8 @@ class VeolabWebPresupuestos
             $linea = [
                 'nivel'       => ! $esGrupo && $enGrupo ? 1 : 0,
                 'grupo'       => $conLineas,
+                // Para el icono, como la ficha del escritorio: una línea de grupo con gasto es un gasto en línea propia
+                'tipo'        => $tipo === 'L' && (int) ($l->ESC2COD ?? 0) !== 0 ? 'G' : $tipo,
                 'referencia'  => (string) ($l->LIPCREF ?? ''),
                 'descripcion' => (string) ($l->LIPCDES ?? ''),
                 'destacada'   => ($l->LIPBDES ?? '') === 'T',

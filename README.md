@@ -239,7 +239,10 @@ Requieren el módulo VEN activo y `VEN_PRE` con acceso en el perfil (si no, `403
   `PREDVEN` anterior a hoy), `aceptado` (`A` o `V`; validado es interno), `rechazado` y `cancelado`.
 - **Líneas** como las saca la plantilla de exportación: cantidad, precio y descuento solo con
   `LIPBVER='T'` (en un grupo a precio cero, sin precio ni descuento); importe con `LIPBVER` o en los
-  grupos. Precios, importes y totales solo si el perfil no los oculta (`PERBPRE`). Las notas
+  grupos. Las líneas de un grupo agrupado (`LIPBAGR='T'`, plegado en la ficha del escritorio) no
+  salen, como en el informe (`Presupuestos.frm`): solo el grupo con su importe. `tipo` es el de la
+  línea (`LIPCTIP`) para su icono; una línea de grupo con gasto llega como `G`, igual que en la
+  ficha. Precios, importes y totales solo si el perfil no los oculta (`PERBPRE`). Las notas
   (`PRECNOT`) no salen: pueden ser internas.
 - **PDF:** el documento PDF más reciente del presupuesto en su carpeta especial de la gestión
   documental (`DOCFAT`, carpeta 15), si la plantilla lo guardó en la base de datos.
@@ -254,7 +257,7 @@ Requieren el módulo VEN activo y `VEN_PRE` con acceso en el perfil (si no, `403
 | Método | Ruta | Uso |
 |---|---|---|
 | `GET` | `/api/web/presupuestos` | Listado, 25 por página, del más reciente: `id`, `codigo`, `fecha`, `descripcion`, `situacion`, `vencimiento`, `cliente` (si ve varios) y `total` (con precios). `precios`, `ver_cliente`, `meta {pagina, hay_mas, total}`. Filtros: `grupo` (`por_responder`, `aceptados`, `cerrados`: rechazados, cancelados y vencidos), `q` (descripción, información adicional, orden de compra o número); `pagina`. |
-| `GET` | `/api/web/presupuestos/{id}` | Ficha: lo del listado más `estado`, `adicional`, `solicitado_por`, `orden_compra`, `lugar`, `horario`, `recogida`, `facturacion`, `observaciones`, `fecha_envio`, `fecha_aceptacion`, `desglose`, `lineas [{nivel, grupo, referencia, descripcion, cantidad?, precio?, descuento?, importe?, destacada}]`, `totales {subtotal, descuento, base, impuestos [{nombre, valor, importe}], suplidos, total}` (con precios; la retención en negativo), `pdf`, `solicitud {id, codigo}` (la de la que sale, si el usuario ve Solicitudes), `comercial` y `puede {responder}`. |
+| `GET` | `/api/web/presupuestos/{id}` | Ficha: lo del listado más `estado`, `adicional`, `solicitado_por`, `orden_compra`, `lugar`, `horario`, `recogida`, `facturacion`, `observaciones`, `fecha_envio`, `fecha_aceptacion`, `desglose`, `lineas [{nivel, grupo, tipo, referencia, descripcion, cantidad?, precio?, descuento?, importe?, destacada}]`, `totales {subtotal, descuento, base, impuestos [{nombre, valor, importe}], suplidos, total}` (con precios; la retención en negativo), `pdf`, `solicitud {id, codigo}` (la de la que sale, si el usuario ve Solicitudes), `comercial` y `puede {responder}`. |
 | `GET` | `/api/web/presupuestos/{id}/pdf` | El PDF (`?descargar=1` para descargarlo). `404` si no hay. |
 | `POST` | `/api/web/presupuestos/{id}/aceptar` | `{orden_compra?, comentario?}`. `204`. Ya respondido o vencido: `422` con `codigo` `yaRespondido` o `vencido`. |
 | `POST` | `/api/web/presupuestos/{id}/rechazar` | `{motivo?}`. `204`, con los mismos `422`. |
