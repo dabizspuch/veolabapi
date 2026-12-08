@@ -96,7 +96,8 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
 | `POST` | `/api/web/login` | `{"email", "password", "remember"}` → datos del usuario. Cualquier fallo: `401` con el mismo mensaje. 5 intentos por minuto por email e IP. |
 | `POST` | `/api/web/enlace` | `{"email", "remember"}`: envía por correo un enlace de acceso (15 min, un solo uso). Siempre `202`. |
 | `POST` | `/api/web/enlace/verificar` | `{"token"}` → abre la sesión y devuelve los datos del usuario; enlace usado o caducado: `401`. |
-| `GET` | `/api/web/me` | Usuario de la sesión: `email`, `nombre`, `laboratorio`, `delegacion {codigo, nombre}`, `tipo` (`empleado`, `cliente`, `otro`) y `permisos` del perfil (`{"LAB_INF": "L", "LAB_SOL": "E"}`). |
+| `GET` | `/api/web/me` | Usuario de la sesión: `email`, `nombre`, `laboratorio`, `delegacion {codigo, nombre, logo}` (`logo`: versión del logotipo de la delegación o `null`), `tipo` (`empleado`, `cliente`, `otro`) y `permisos` del perfil (`{"LAB_INF": "L", "LAB_SOL": "E"}`). |
+| `GET` | `/api/web/delegacion/logo` | Logotipo de la delegación del usuario (PNG, JPG, GIF o BMP tal cual, de `ACCLGO`, Veolab 3.1), para el menú de la web; 404 si no tiene o la BD no tiene la tabla. La web lo pide con `?v=<logo>` y se guarda en caché un año. |
 | `PUT` | `/api/web/contrasena` | `{"actual", "nueva"}`: la primera vez (cuenta sin contraseña) no hace falta `actual`. Mínimo 10 caracteres con letras y números. |
 | `POST` | `/api/web/logout` | Cierra la sesión. |
 
@@ -143,7 +144,8 @@ sesión va en una cookie httpOnly de Sanctum y solo se abre desde los dominios d
   se sube la versión en `config/veolab.php` y en la web (`src/legal/textos.ts`) y se vuelven a pedir.
 - **Responsable del tratamiento:** `/api/web/me` devuelve `responsable {nombre, nif, direccion,
   email, telefono, privacidad_url}` con los datos de la delegación del usuario (`ACCDEL`) y la
-  política de privacidad del laboratorio, que se indica con
+  política de privacidad: la de la delegación (`ACCDEL.DELCPRI`, Veolab 3.1, si es https) o, si no
+  la tiene, la del laboratorio, que se indica con
   `php artisan veolab:web-privacidad <bd> <https://...>` (sin dirección, la quita).
 - **Conservación:** cada día se borran los avisos de más de 12 meses
   (`veolab.web.avisos_meses`), los enlaces de acceso usados o caducados y los tokens caducados; las

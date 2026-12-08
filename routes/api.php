@@ -37,6 +37,7 @@ Route::prefix('web')->group(function () {
     Route::middleware(WebSesion::class)->group(function () {
         Route::post('/logout', [WebAuthController::class, 'logout']);
         Route::get('/me', [WebAuthController::class, 'me']);
+        Route::get('/delegacion/logo', [WebAuthController::class, 'logo']);
         Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
         Route::post('/condiciones', [WebAuthController::class, 'aceptarCondiciones']);
 

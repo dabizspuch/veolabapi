@@ -4,8 +4,11 @@ namespace Tests\Feature;
 
 use App\Models\WebAviso;
 use App\Models\WebUsuario;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -90,6 +93,57 @@ class WebLegalTest extends TestCase
 
         $this->artisan('veolab:web-privacidad pruebas')->assertExitCode(0);
         $this->web()->getJson('/api/web/me')->assertJsonPath('responsable.privacidad_url', null);
+    }
+
+    public function test_la_politica_de_la_delegacion_manda_sobre_la_del_laboratorio(): void
+    {
+        Schema::connection('dynamic')->table('ACCDEL', fn (Blueprint $t) => $t->string('DELCPRI')->nullable());
+        $this->artisan('veolab:web-privacidad pruebas https://laboratorio.example/privacidad')->assertExitCode(0);
+        $this->entrar()->assertOk();
+
+        // Sin la de la delegación, o si no es https, la del laboratorio
+        DB::connection('dynamic')->table('ACCDEL')->update(['DELCPRI' => 'http://sin-cifrar.example']);
+        $this->web()->getJson('/api/web/me')
+            ->assertJsonPath('responsable.privacidad_url', 'https://laboratorio.example/privacidad');
+
+        DB::connection('dynamic')->table('ACCDEL')->update(['DELCPRI' => ' https://delegacion.example/privacidad ']);
+        $this->web()->getJson('/api/web/me')
+            ->assertJsonPath('responsable.privacidad_url', 'https://delegacion.example/privacidad');
+    }
+
+    public function test_el_logotipo_de_la_delegacion(): void
+    {
+        // Base anterior a Veolab 3.1, sin la tabla: no hay logotipo
+        $this->entrar()->assertOk()->assertJsonPath('delegacion.logo', null);
+        $this->web()->get('/api/web/delegacion/logo')->assertNotFound();
+
+        Schema::connection('dynamic')->create('ACCLGO', function (Blueprint $t) {
+            $t->string('DEL3COD');
+            $t->integer('LGO1COD');
+            $t->integer('LGONTAM')->default(0);
+            $t->binary('LGOLIMA')->nullable();
+        });
+        $this->web()->getJson('/api/web/me')->assertJsonPath('delegacion.logo', null);
+
+        // En trozos, con relleno al final de cada uno; los de otra delegación no cuentan
+        $png = "\x89PNG\r\n\x1A\n".str_repeat('x', 20);
+        DB::connection('dynamic')->table('ACCLGO')->insert([
+            ['DEL3COD' => '', 'LGO1COD' => 2, 'LGONTAM' => 18, 'LGOLIMA' => substr($png, 10).'relleno'],
+            ['DEL3COD' => '', 'LGO1COD' => 1, 'LGONTAM' => 10, 'LGOLIMA' => substr($png, 0, 10).'relleno'],
+            ['DEL3COD' => 'OTRA', 'LGO1COD' => 1, 'LGONTAM' => 4, 'LGOLIMA' => 'GIF8'],
+        ]);
+        $version = $this->web()->getJson('/api/web/me')->json('delegacion.logo');
+        $this->assertSame(substr(md5($png), 0, 12), $version);
+
+        $respuesta = $this->web()->get('/api/web/delegacion/logo?v='.$version)->assertOk()
+            ->assertHeader('Content-Type', 'image/png');
+        $this->assertSame($png, $respuesta->getContent());
+
+        // Lo que no es una imagen conocida no se sirve
+        DB::connection('dynamic')->table('ACCLGO')->where('DEL3COD', '')->delete();
+        DB::connection('dynamic')->table('ACCLGO')->insert(['DEL3COD' => '', 'LGO1COD' => 1, 'LGONTAM' => 9, 'LGOLIMA' => '<script>']);
+        $this->web()->getJson('/api/web/me')->assertJsonPath('delegacion.logo', null);
+        $this->web()->get('/api/web/delegacion/logo')->assertNotFound();
     }
 
     public function test_los_avisos_antiguos_se_purgan(): void

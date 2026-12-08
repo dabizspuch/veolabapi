@@ -78,6 +78,24 @@ class WebAuthController extends Controller
         return response()->json(VeolabWebUser::datos($request->attributes->get('web_cuenta'), $request->attributes->get('web_usuario')));
     }
 
+    /**
+     * GET /web/delegacion/logo: logotipo de la delegación del usuario, para el
+     * menú de la web. La web lo pide con ?v=<versión de /me>, así que se puede
+     * guardar en caché mucho tiempo: si cambia, cambia la dirección.
+     */
+    public function logo(Request $request)
+    {
+        $logo = VeolabWebUser::logo((string) $request->attributes->get('web_usuario')->DEL3COD);
+        abort_if($logo === null, 404, 'La delegación no tiene logotipo');
+
+        return response($logo['contenido'], 200, [
+            'Content-Type'           => $logo['tipo'],
+            'Content-Length'         => strlen($logo['contenido']),
+            'Cache-Control'          => 'private, max-age=31536000, immutable',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     /** POST /web/enlace: envía un enlace de acceso. Responde 202 exista o no la cuenta. */
     public function enlace(Request $request)
     {

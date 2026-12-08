@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\User;
 use App\Models\WebUsuario;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -148,7 +149,12 @@ class VeolabWebUser
             'email'             => $cuenta->email,
             'nombre'            => (string) ($usuario->USUCNOM ?: $usuario->USU1COD),
             'laboratorio'       => $cuenta->laboratorio->name,
-            'delegacion'        => ['codigo' => (string) $usuario->DEL3COD, 'nombre' => (string) ($delegacion ?? '')],
+            // logo: versión del logotipo de la delegación (para la caché de la web) o null si no tiene
+            'delegacion'        => [
+                'codigo' => (string) $usuario->DEL3COD,
+                'nombre' => (string) ($delegacion ?? ''),
+                'logo'   => ($logo = self::logo((string) $usuario->DEL3COD)) ? substr(md5($logo['contenido']), 0, 12) : null,
+            ],
             'tipo'              => match ((int) $usuario->USUNTIP) {
                 1       => 'cliente',
                 2       => 'otro',
@@ -184,7 +190,8 @@ class VeolabWebUser
     /**
      * Datos del laboratorio como responsable del tratamiento: los de la
      * delegación del usuario (ACCDEL, la razón social si la tiene) y la
-     * dirección de su política de privacidad (users.web_privacidad_url).
+     * dirección de su política de privacidad: la de la delegación (DELCPRI,
+     * Veolab 3.1) o, si no la tiene, la del laboratorio (users.web_privacidad_url).
      */
     public static function responsable(WebUsuario $cuenta, string $delegacion): array
     {
@@ -202,8 +209,47 @@ class VeolabWebUser
             'direccion'      => $direccion,
             'email'          => $dato('DELCEMA'),
             'telefono'       => $dato('DELCTEL'),
-            'privacidad_url' => User::whereKey($cuenta->laboratorio_id)->value('web_privacidad_url'),
+            'privacidad_url' => str_starts_with(strtolower($dato('DELCPRI')), 'https://')
+                ? $dato('DELCPRI')
+                : User::whereKey($cuenta->laboratorio_id)->value('web_privacidad_url'),
         ];
+    }
+
+    /** Tipos de imagen del logotipo, por sus primeros bytes. */
+    private const TIPOS_LOGO = [
+        "\x89PNG"      => 'image/png',
+        "\xFF\xD8\xFF" => 'image/jpeg',
+        'GIF8'         => 'image/gif',
+        'BM'           => 'image/bmp',
+    ];
+
+    /**
+     * Logotipo de la delegación para la web (ACCLGO, Veolab 3.1): el fichero
+     * tal cual, en trozos de LGONTAM bytes numerados desde 1, y su tipo. null
+     * si no tiene, si no es una imagen conocida o si la BD aún no tiene la tabla.
+     *
+     * @return array{contenido: string, tipo: string}|null
+     */
+    public static function logo(string $delegacion): ?array
+    {
+        try {
+            $trozos = DB::connection('dynamic')->table('ACCLGO')->where('DEL3COD', $delegacion)
+                ->where('LGO1COD', '>', 0)->orderBy('LGO1COD')->get(['LGONTAM', 'LGOLIMA']);
+        } catch (QueryException) {
+            return null;
+        }
+
+        $contenido = '';
+        foreach ($trozos as $trozo) {
+            $contenido .= substr((string) $trozo->LGOLIMA, 0, (int) $trozo->LGONTAM ?: null);
+        }
+        foreach (self::TIPOS_LOGO as $firma => $tipo) {
+            if (str_starts_with($contenido, $firma)) {
+                return ['contenido' => $contenido, 'tipo' => $tipo];
+            }
+        }
+
+        return null;
     }
 
     /** Olvida las cachés por BD (tests). */

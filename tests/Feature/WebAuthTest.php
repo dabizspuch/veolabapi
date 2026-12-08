@@ -65,7 +65,7 @@ class WebAuthTest extends TestCase
             'email'       => 'cliente@ejemplo.com',
             'nombre'      => 'Cliente Uno',
             'laboratorio' => 'pruebas',
-            'delegacion'  => ['codigo' => '', 'nombre' => 'Central'],
+            'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'logo' => null],
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
             'tiene_contrasena' => true,
