@@ -330,6 +330,9 @@ Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la ca
   y tienen Informes o Solicitudes (con solo Solicitudes, solo las decisiones sobre ellas).
   Busca sus informes «nuevos» (los que marca la web) y guarda un aviso por informe en `web_avisos`.
   La primera vez solo toma la foto: lo que ya tenía queda en la campana como leído y no se avisa.
+  Si la base se ha recargado con los datos de prueba de Veolab 3.1 (`ACCPAR.PARTPRU` posterior a
+  la foto + 30 días), borra los avisos de la cuenta y pone la foto 30 días antes de la carga, para
+  volver a avisar de lo reciente de la demostración.
 - Email: uno por cuenta y ronda, solo con códigos y enlaces (nunca el PDF ni resultados). La
   persona elige `no`, `inmediato` (en la ronda) o `diario` (`veolab:web-avisos --resumen`, a las 8:00
   de Madrid). El laboratorio puede desactivarlo para todas sus cuentas con

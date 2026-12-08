@@ -7,8 +7,10 @@ use App\Models\WebAviso;
 use App\Models\WebPush;
 use App\Models\WebUsuario;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Minishlink\WebPush\Subscription;
 use Minishlink\WebPush\WebPush as ClientePush;
@@ -63,6 +65,7 @@ class VeolabWebAvisos
      */
     public static function revisar(WebUsuario $cuenta, ?array $ctx, ?object $usuario = null): int
     {
+        self::reiniciarSiRecargada($cuenta);
         // Sin Informes ($ctx null) solo se revisan las solicitudes
         $avisables = $ctx === null ? [] : VeolabWebInformes::avisables($ctx);
         $primera = $cuenta->avisos_iniciados === null;
@@ -212,6 +215,35 @@ class VeolabWebAvisos
     }
 
     // --- Interno ----------------------------------------------------------------------------------
+
+    /**
+     * Datos de prueba recargados: Veolab 3.1 anota en ACCPAR.PARTPRU la hora de cada carga (hora de
+     * España, del puesto) y la base es entera nueva, así que los avisos guardados de la cuenta ya no
+     * valen. Se borran y la foto pasa a 30 días antes de la carga, para que esta misma ronda avise de
+     * lo reciente de la demostración. Tras reiniciar, foto = carga - 30 días: no se repite hasta la
+     * carga siguiente. Las cuentas sin foto (aún no han hecho la primera ronda) siguen la regla normal.
+     * Bases anteriores a la 3.1 no tienen la columna. Requiere 'dynamic' conectada.
+     */
+    private static function reiniciarSiRecargada(WebUsuario $cuenta): void
+    {
+        if ($cuenta->avisos_iniciados === null) {
+            return;
+        }
+        try {
+            $carga = DB::connection('dynamic')->table('ACCPAR')->where('PAR1COD', 1)->value('PARTPRU');
+        } catch (QueryException) {
+            return;
+        }
+        if ($carga === null || $carga === '') {
+            return;
+        }
+        $foto = Carbon::parse($carga, 'Europe/Madrid')->setTimezone(config('app.timezone'))->subDays(30);
+        if ($foto->lessThanOrEqualTo($cuenta->avisos_iniciados)) {
+            return;
+        }
+        $cuenta->avisos()->delete();
+        $cuenta->forceFill(['avisos_iniciados' => $foto])->save();
+    }
 
     /**
      * Notificaciones de Veolab para la cuenta (una por operación y tipo). Si Veolab la vuelve a
