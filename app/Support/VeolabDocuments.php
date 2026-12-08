@@ -31,6 +31,13 @@ use Symfony\Component\Mime\MimeTypes;
 class VeolabDocuments
 {
     private static array $shortcuts = [];
+
+    /** Olvida lo leído de cada BD (tests). */
+    public static function reset(): void
+    {
+        self::$shortcuts = [];
+    }
+
     /** Tamaño de trozo de Veolab (Database.bas, DBS_MAX_BUFFER_BLOB). */
     public const BLOCK_SIZE = 65534;
 

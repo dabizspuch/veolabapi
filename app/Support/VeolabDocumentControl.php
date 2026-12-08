@@ -137,6 +137,12 @@ class VeolabDocumentControl
         self::$recipientLines = [];
     }
 
+    /** Olvida todo lo leído de cada BD (tests). */
+    public static function reset(): void
+    {
+        self::$folders = self::$readings = self::$active = self::$distribution = self::$recipientLines = self::$staff = [];
+    }
+
     /** ¿Tiene la base de datos el control de documentos? (Veolab 3 con la tabla de lecturas DOCLEC) */
     public static function available(): bool
     {

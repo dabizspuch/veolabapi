@@ -4,6 +4,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
 use App\Http\Controllers\WebPresupuestoController;
+use App\Http\Controllers\WebDocumentoController;
 use App\Http\Controllers\WebFacturaController;
 use App\Http\Controllers\WebSolicitudController;
 use App\Http\Controllers\WebAvisoController;
@@ -85,6 +86,9 @@ Route::prefix('web')->group(function () {
         Route::get('/facturas', [WebFacturaController::class, 'index']);
         Route::get('/facturas/{id}', [WebFacturaController::class, 'show']);
         Route::get('/facturas/{id}/pdf', [WebFacturaController::class, 'pdf']);
+        Route::get('/documentos/carpetas', [WebDocumentoController::class, 'carpetas']);
+        Route::get('/documentos', [WebDocumentoController::class, 'index']);
+        Route::get('/documentos/{id}/contenido', [WebDocumentoController::class, 'contenido']);
         });
     });
 });

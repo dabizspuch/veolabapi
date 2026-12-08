@@ -289,6 +289,38 @@ Requieren el módulo FAC activo (y una licencia que lo incluya) y `FAC_FAC` con 
 | `GET` | `/api/web/facturas/{id}` | Ficha: lo del listado más `forma_pago`, `cuenta`, `titular {nombre, nif}`, `rectifica {id, codigo}` (la que rectifica), `rectificativas [{id, codigo}]`, `presupuesto {id, codigo}` (si el usuario ve Presupuestos), `verifactu` (registrada y aceptada), `desglose`, `lineas` (como en Presupuestos, con `analisis`), `totales` y `pdf`. |
 | `GET` | `/api/web/facturas/{id}/pdf` | El PDF (`?descargar=1` para descargarlo). `404` si no hay. |
 
+#### Documentos de Veolab Web
+
+Requieren el módulo DOC activo y `DOC_EXP` con acceso en el perfil (si no, `403`). Nunca los `WEB_*`
+del portal antiguo. Solo consulta, con las reglas del Explorador de documentos de Veolab 3:
+
+- **Carpetas** (`DOC_CondicionCarpetasVisibles`): de la delegación del usuario o comunes (todas si
+  no tiene delegación), nunca la de planificación, y las especiales solo con el privilegio de su
+  apartado (y el módulo en las de Calidad, solicitudes y recogidas).
+- **Modo de compartir** (`DIRCCOM`, `DOC_CarpetaCompartida`): `U` todos; `E` empleados; `C`
+  empleados y clientes; `O` empleados y otros; `P` solo los perfiles de `DOCDYP` (también los
+  empleados). En la raíz, una común (`ZZZDIR`) sin modo es solo para empleados y una especial sin
+  modo, de quien tenga el privilegio del apartado. Una subcarpeta sin modo no se comparte, y solo se
+  ve si se ve la carpeta superior (no sube a la raíz).
+- El **especial 3 de `DOC_EXP`** ve todas las carpetas y la versión principal de todo.
+- **Clientes:** no ven los documentos vinculados a fichas de otro cliente (su ficha, operaciones,
+  informes sin los históricos, facturas, contratos y presupuestos tienen que ser suyos o de sus
+  subclientes). El personal y los «otros» ven todo lo de sus carpetas.
+- **Controlados** (módulo Calidad, `DCT_VersionAAbrir`): con otra edición en curso, quien solo
+  consulta recibe la aprobada; quien lo elabora, puede aprobar (especial 1 de `DOC_CTL`) o tiene el
+  especial 3 de `DOC_EXP`, la principal. Uno nunca aprobado (borrador) sale con su versión
+  principal, como en Veolab 3. Los obsoletos no salen.
+- **Accesos directos:** se entrega su destino con las mismas reglas; fuera si está en la papelera.
+- Solo PDF e imágenes se abren en el navegador; el resto se descarga siempre (un HTML o un SVG
+  abierto en el dominio de la web podría ejecutar código). Cada descarga queda en el registro de
+  cambios si se auditan las lecturas (`PARBAUL`).
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/documentos/carpetas` | `data [{id, nombre, descripcion, padre}]` por nombre; `padre` es null en la raíz. |
+| `GET` | `/api/web/documentos` | `?carpeta=` (sus documentos; `404` si no la ve) o `?q=` (nombre o descripción en todas, hasta 200, con `carpeta {id, nombre}` y `truncado`). Cada uno: `id`, `nombre` (con extensión), `tipo`, `descripcion`, `modificado`, `tamano` (bytes), `edicion` (controlados) y `ver` (se puede abrir en el navegador). |
+| `GET` | `/api/web/documentos/{id}/contenido` | El documento (`?descargar=1` para descargarlo). `404` si no lo ve. |
+
 #### Avisos de Veolab Web
 
 Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la campana, por email y como notificación push.
