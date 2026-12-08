@@ -291,7 +291,7 @@ class VeolabWebDocumentos
         $out = [];
         $truncado = false;
         foreach ($consulta->orderBy('FATCNOM')->orderBy('FAT1COD')->cursor() as $fila) {
-            $doc = self::preparar($ctx, $fila);
+            $doc = self::preparar($ctx, $fila, $visibles);
             if ($doc === null) {
                 continue;
             }
@@ -317,10 +317,11 @@ class VeolabWebDocumentos
             return null;
         }
         $fila = self::consulta($ctx)->where('DEL3COD', (string) $clave[0])->where('FAT1COD', $clave[1])->first();
-        if (! $fila || ! isset(self::carpetasVisibles($ctx)[self::clave($fila->DIR2DEL, $fila->DIR2COD)])) {
+        $visibles = self::carpetasVisibles($ctx);
+        if (! $fila || ! isset($visibles[self::clave($fila->DIR2DEL, $fila->DIR2COD)])) {
             return null;
         }
-        $doc = self::preparar($ctx, $fila);
+        $doc = self::preparar($ctx, $fila, $visibles);
         if ($doc === null) {
             return null;
         }
@@ -332,13 +333,18 @@ class VeolabWebDocumentos
     /**
      * Lo que se entrega de una fila de DOCFAT: su destino si es un acceso directo, la versión
      * (la aprobada vigente en un controlado) y si está comprimida. Null si no se ve.
+     *
+     * El acceso directo no se salta la restricción de la carpeta de su destino (DestinoAcceso en
+     * Documentos.bas: ACC_DESTINO_SIN_PERMISO si DCT_CarpetaVisible falla): el destino tiene que
+     * estar en una carpeta que el usuario ve, no basta con la del acceso.
      */
-    private static function preparar(array $ctx, object $fila): ?array
+    private static function preparar(array $ctx, object $fila, array $visibles): ?array
     {
         $doc = $fila;
         if (VeolabDocuments::isShortcut($fila)) {
             $doc = VeolabDocuments::shortcutTarget($fila);
             if (! $doc || (int) $doc->DIR2COD === 0
+                || ! isset($visibles[self::clave($doc->DIR2DEL, $doc->DIR2COD)])
                 || ! self::consulta($ctx)->where('DEL3COD', (string) $doc->DEL3COD)->where('FAT1COD', (int) $doc->FAT1COD)->exists()) {
                 return null;
             }

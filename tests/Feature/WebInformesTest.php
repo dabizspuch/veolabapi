@@ -156,6 +156,12 @@ class WebInformesTest extends TestCase
         $this->assertSame([], $codigos(['parametro' => 'E. coli']));
         $this->assertTrue($ficha()['informes'][0]['validado']);
 
+        // Cursiva parcial del informe (<i>Escherichia</i> coli): fuera de la ficha y de la búsqueda,
+        // como EXP_QuitarCursiva de Veolab
+        $db->table('LABRES')->where('RESCNOM', 'E. coli')->update(['RESCNOI' => '<i>Escherichia</i> coli']);
+        $this->assertSame(['Escherichia coli', 'pH'], array_column($ficha()['resultados'], 'nombre'));
+        $this->assertSame(['A-1'], $codigos(['parametro' => 'Escherichia coli']));
+
         // Sin ningún nombre: ni resultados ni filtro por parámetro
         $db->table('ACCPER')->update(['PERCCAR' => 'RESCUNI']);
         $this->assertSame([], $ficha()['resultados']);

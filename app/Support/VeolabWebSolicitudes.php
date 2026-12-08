@@ -377,8 +377,11 @@ class VeolabWebSolicitudes
             ->first();
     }
 
-    /** Ficha de la solicitud, o null si no existe o no la ve. */
-    public static function ficha(array $ctx, string $id, int $idioma): ?array
+    /**
+     * Ficha de la solicitud, o null si no existe o no la ve. $presupuestos: contexto de Presupuestos
+     * (VEN_PRE) o null; con él, el presupuesto vinculado va con su id para enlazarlo, si lo ve.
+     */
+    public static function ficha(array $ctx, string $id, int $idioma, ?array $presupuestos = null): ?array
     {
         $s = self::buscar($ctx, $id);
         if (! $s) {
@@ -458,6 +461,10 @@ class VeolabWebSolicitudes
             'destino'       => ($s->SOLCEST ?? '') === 'A' ? ((string) ($s->SOLCDST ?? '') ?: 'O') : null,
             'decision'      => self::fechaHora($s->SOLTDEC),
             'presupuesto_codigo' => $presupuesto,
+            // {id, codigo} para abrir el presupuesto en Presupuestos, si tiene acceso y lo ve
+            'presupuesto_enlace' => $presupuesto !== null && $presupuestos !== null
+                ? VeolabWebPresupuestos::enlace($presupuestos, [(string) ($s->PRE2DEL ?? ''), (string) ($s->PRE2SER ?? ''), (int) $s->PRE2COD])
+                : null,
             'toma_prevista' => self::tomaPrevista($s),
             // Quién la canceló: el propio cliente (alguno de sus usuarios web) o el laboratorio
             'cancelada_por' => ($s->SOLCEST ?? '') === 'C' ? (self::esDelCliente($s) ? 'cliente' : 'laboratorio') : null,

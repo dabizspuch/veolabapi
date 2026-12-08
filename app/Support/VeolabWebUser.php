@@ -135,11 +135,14 @@ class VeolabWebUser
 
         $delegacion = $db->table('ACCDEL')->where('DEL1COD', $usuario->DEL3COD)->value('DELCNOM');
 
+        // Las funcionalidades de un módulo desactivado o sin licencia no cuentan: cada módulo de la
+        // API también lo comprueba, y la web no debe ofrecer en el menú lo que luego le niega
         $permisos = [];
         if ($usuario->PER2COD !== null) {
+            $sinModulo = array_flip(VeolabPermissions::withoutActiveModule());
             foreach (VeolabPermissions::values((string) $usuario->PER2DEL, (int) $usuario->PER2COD) as $funcion => $valor) {
                 $acceso = VeolabPermissions::access($valor);
-                if ($acceso !== null) {
+                if ($acceso !== null && ! isset($sinModulo[$funcion])) {
                     $permisos[$funcion] = $acceso;
                 }
             }

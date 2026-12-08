@@ -77,6 +77,11 @@ trait LaboratorioWeb
             $t->string('MOD1COD');
             $t->string('MODBACT')->nullable();
         });
+        // Módulos de cada funcionalidad (vacía: ninguna depende de un módulo salvo que el test la llene)
+        $esquema->create('ACCMYF', function (Blueprint $t) {
+            $t->string('MOD3COD');
+            $t->string('FUN3COD');
+        });
         $esquema->create('ACCDEL', function (Blueprint $t) {
             $t->string('DEL1COD');
             $t->string('DELCNOM')->nullable();

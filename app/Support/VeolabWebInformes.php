@@ -1147,13 +1147,15 @@ class VeolabWebInformes
                 $w->from('LABRES')->whereColumn('LABRES.OPE3DEL', 'OPE.DEL3COD')->whereColumn('LABRES.OPE3SER', 'OPE.OPE1SER')
                     ->whereColumn('LABRES.OPE3COD', 'OPE.OPE1COD')
                     ->where(function ($o) use ($like, $informe, $interno) {
+                        // Se busca sin las etiquetas de cursiva parcial: «Legionella spp» encuentra «<i>Legionella</i> spp.»
+                        $sinCursiva = fn (string $col) => "REPLACE(REPLACE($col, '<i>', ''), '</i>', '') like ?";
                         if ($interno) {
-                            $o->orWhere('LABRES.RESCNOM', 'like', $like);
+                            $o->orWhereRaw($sinCursiva('LABRES.RESCNOM'), [$like]);
                         }
                         if ($informe) {
-                            $o->orWhere('LABRES.RESCNOI', 'like', $like)->orWhere(fn ($v) => $v
+                            $o->orWhereRaw($sinCursiva('LABRES.RESCNOI'), [$like])->orWhere(fn ($v) => $v
                                 ->where(fn ($n) => $n->whereNull('LABRES.RESCNOI')->orWhere('LABRES.RESCNOI', ''))
-                                ->where('LABRES.RESCNOM', 'like', $like));
+                                ->whereRaw($sinCursiva('LABRES.RESCNOM'), [$like]));
                         }
                     });
             });
@@ -1376,11 +1378,13 @@ class VeolabWebInformes
     /**
      * Nombre de un servicio o parámetro según el perfil: el del informe si lo deja ver (o, si está
      * vacío, el interno, como sale en el PDF); si no, el interno. null si no ve ninguno o están vacíos.
+     * Sin las etiquetas <i> de cursiva parcial (<i>Legionella</i> spp.), que solo valen en el informe:
+     * como EXP_QuitarCursiva de Veolab en las rejillas y en Excel.
      */
     private static function nombreSegunPerfil(array $ctx, string $campoInforme, $informe, string $campoInterno, $interno): ?string
     {
-        $informe = trim((string) $informe);
-        $interno = trim((string) $interno);
+        $informe = trim(self::sinCursiva((string) $informe));
+        $interno = trim(self::sinCursiva((string) $interno));
         $nombre = match (true) {
             self::permitido($ctx, $campoInforme) => $informe !== '' ? $informe : $interno,
             self::permitido($ctx, $campoInterno) => $interno,
@@ -1388,6 +1392,12 @@ class VeolabWebInformes
         };
 
         return $nombre === '' ? null : $nombre;
+    }
+
+    /** EXP_QuitarCursiva: el nombre sin las etiquetas de cursiva parcial. */
+    public static function sinCursiva(string $texto): string
+    {
+        return str_ireplace(['<i>', '</i>'], '', $texto);
     }
 
     /** Nombres de los servicios de cada operación. */

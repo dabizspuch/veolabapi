@@ -106,6 +106,33 @@ class VeolabPermissions
         return ['groups' => $groups, 'functions' => $ordered];
     }
 
+    /**
+     * Funcionalidades que no se pueden usar porque ninguno de sus módulos (ACCMYF) está activo en
+     * ACCMOD y licenciado, como hace el árbol de los perfiles (tree) y LIC_ModuloActivo en Veolab.
+     * Las que no son de ningún módulo siempre cuentan.
+     */
+    public static function withoutActiveModule(): array
+    {
+        $db = DB::connection('dynamic');
+        $database = $db->getDatabaseName();
+        $rows = $db->table('ACCMYF')
+            ->leftJoin('ACCMOD', 'ACCMYF.MOD3COD', '=', 'ACCMOD.MOD1COD')
+            ->get(['ACCMYF.FUN3COD', 'ACCMYF.MOD3COD', 'ACCMOD.MODBACT']);
+
+        $licensed = [];
+        $usable = [];
+        foreach ($rows as $row) {
+            $function = (string) $row->FUN3COD;
+            $module = (string) $row->MOD3COD;
+            $usable[$function] ??= false;
+            if ($row->MODBACT === 'T' && ($licensed[$module] ??= VeolabLicense::moduleLicensed('dynamic', $database, $module))) {
+                $usable[$function] = true;
+            }
+        }
+
+        return array_keys(array_filter($usable, fn ($ok) => ! $ok));
+    }
+
     /** Valores PYFNACC del perfil: funcionalidad => máscara. */
     public static function values(string $delegation, int $profile): array
     {

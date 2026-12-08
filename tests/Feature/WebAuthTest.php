@@ -59,6 +59,19 @@ class WebAuthTest extends TestCase
         $this->web()->getJson('/api/web/me')->assertJsonPath('inicio', null);
     }
 
+    public function test_los_permisos_de_un_modulo_desactivado_no_cuentan(): void
+    {
+        // LAB_SOL es del módulo SOL (ACCMYF): desactivado en ACCMOD, el menú no debe ofrecerlo,
+        // porque /api/web/solicitudes lo negaría
+        $db = DB::connection('dynamic');
+        $db->table('ACCMYF')->insert(['MOD3COD' => 'SOL', 'FUN3COD' => 'LAB_SOL']);
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'SOL', 'MODBACT' => 'F']);
+        $this->entrar()->assertOk()->assertJsonPath('permisos', ['LAB_INF' => 'L']);
+
+        $db->table('ACCMOD')->where('MOD1COD', 'SOL')->update(['MODBACT' => 'T']);
+        $this->web()->getJson('/api/web/me')->assertJsonPath('permisos', ['LAB_INF' => 'L', 'LAB_SOL' => 'E']);
+    }
+
     public function test_entra_con_email_y_contrasena_y_devuelve_el_usuario(): void
     {
         $this->entrar()->assertOk()->assertExactJson([

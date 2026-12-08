@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabWebAvisos;
+use App\Support\VeolabWebPresupuestos;
 use App\Support\VeolabWebSolicitudes;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
@@ -75,7 +76,8 @@ class WebSolicitudController extends Controller
     /** GET /api/web/solicitudes/{id}: ficha. */
     public function show(Request $request, string $id)
     {
-        $ficha = VeolabWebSolicitudes::ficha($this->contexto($request), $id, VeolabLanguage::fromRequest($request));
+        $ficha = VeolabWebSolicitudes::ficha($this->contexto($request), $id, VeolabLanguage::fromRequest($request),
+            VeolabWebPresupuestos::contexto($request->attributes->get('web_usuario')));
         abort_if($ficha === null, 404, 'Solicitud no encontrada');
         // Un cliente que abre la solicitud deja leído su aviso de decisión
         if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1) {

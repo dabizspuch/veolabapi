@@ -141,6 +141,8 @@ class WebDocumentosTest extends TestCase
             $doc(13, 0, 'En la papelera', 'pdf'),
             $doc(14, 101, 'En la papelera', 'pdf', ['FAT2DEL' => '', 'FAT2COD' => 13]),
             $doc(15, 109, 'Tarifas antiguas', 'pdf'),
+            $doc(16, 102, 'Guía de muestreo', 'pdf'),
+            $doc(17, 101, 'Guía de muestreo', 'pdf', ['FAT2DEL' => '', 'FAT2COD' => 16]),
         ] as $fila) {
             $db->table('DOCFAT')->insert($fila);
         }
@@ -155,6 +157,7 @@ class WebDocumentosTest extends TestCase
             ['DEL3COD' => '', 'BLO1COD' => 3, 'FAT3COD' => 2, 'VER3COD' => 3, 'BLOLCON' => 'en curso', 'BLONTAM' => 8],
             ['DEL3COD' => '', 'BLO1COD' => 4, 'FAT3COD' => 9, 'VER3COD' => 1, 'BLOLCON' => '<script>', 'BLONTAM' => 8],
             ['DEL3COD' => '', 'BLO1COD' => 5, 'FAT3COD' => 12, 'VER3COD' => 1, 'BLOLCON' => 'destino', 'BLONTAM' => 7],
+            ['DEL3COD' => '', 'BLO1COD' => 6, 'FAT3COD' => 16, 'VER3COD' => 1, 'BLOLCON' => 'destino visible', 'BLONTAM' => 15],
         ]);
         $db->table('LABOPE')->insert([
             ['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => 1, 'CLI2DEL' => '', 'CLI2COD' => 'C00001'],
@@ -221,8 +224,9 @@ class WebDocumentosTest extends TestCase
     public function test_el_cliente_no_ve_documentos_de_otros_clientes_ni_ediciones_sin_aprobar(): void
     {
         $data = $this->web()->getJson('/api/web/documentos?carpeta='.$this->id('', 101))->assertOk()->json('data');
-        // El borrador (nunca aprobado) sí, como en Veolab 3; el obsoleto no
-        $this->assertSame(['Alcance.pdf', 'Borrador sin aprobar.pdf', 'Certificado ENAC.pdf', 'Hoja de campo A-1.pdf', 'Procedimiento de toma.pdf'],
+        // El borrador (nunca aprobado) sí, como en Veolab 3; el obsoleto no. Los accesos directos,
+        // solo si su destino está en una carpeta que ve (el de «Procedimiento de toma» no)
+        $this->assertSame(['Alcance.pdf', 'Borrador sin aprobar.pdf', 'Certificado ENAC.pdf', 'Guía de muestreo.pdf', 'Hoja de campo A-1.pdf'],
             array_column($data, 'nombre'));
 
         // Controlado con otra edición en curso: quien solo consulta ve la aprobada
@@ -238,7 +242,7 @@ class WebDocumentosTest extends TestCase
     {
         $this->entrarComoTecnico();
         $this->assertSame(['Alcance.pdf', 'Borrador sin aprobar.pdf', 'Certificado ENAC.pdf', 'Contrato de Bodegas.pdf', 'Factura de Bodegas.pdf',
-            'Hoja de campo A-1.pdf', 'Hoja de campo A-2.pdf', 'Procedimiento de toma.pdf'], $this->nombres('?carpeta='.$this->id('', 101)));
+            'Guía de muestreo.pdf', 'Hoja de campo A-1.pdf', 'Hoja de campo A-2.pdf', 'Procedimiento de toma.pdf'], $this->nombres('?carpeta='.$this->id('', 101)));
         $this->assertSame(['Procedimiento de toma.pdf'], $this->nombres('?carpeta='.$this->id('', 103)));
         $this->assertSame(['Tarifas 2026.xlsx', 'Tarifas antiguas.pdf'], $this->nombres('?q=tarifas'));
     }
@@ -280,7 +284,19 @@ class WebDocumentosTest extends TestCase
         $html = $this->web()->get('/api/web/documentos/'.$this->id('', 9).'/contenido')->assertOk();
         $this->assertStringStartsWith('attachment', $html->headers->get('Content-Disposition'));
 
-        // El acceso directo entrega su destino, aunque esté en una carpeta que no ve
+        // El acceso directo entrega su destino
+        $this->assertSame('destino visible', $this->web()->get('/api/web/documentos/'.$this->id('', 17).'/contenido')->assertOk()->streamedContent());
+    }
+
+    public function test_un_acceso_directo_no_se_salta_la_carpeta_de_su_destino(): void
+    {
+        // DestinoAcceso (Documentos.bas): el acceso de una carpeta compartida con clientes a un
+        // documento de una carpeta solo de empleados no lo entrega al cliente
+        $this->web()->get('/api/web/documentos/'.$this->id('', 11).'/contenido')->assertNotFound();
+        $this->assertNotContains('Procedimiento de toma.pdf', $this->nombres('?q=procedimiento'));
+
+        // Al personal, que ve las dos carpetas, sí
+        $this->entrarComoTecnico();
         $this->assertSame('destino', $this->web()->get('/api/web/documentos/'.$this->id('', 11).'/contenido')->assertOk()->streamedContent());
     }
 

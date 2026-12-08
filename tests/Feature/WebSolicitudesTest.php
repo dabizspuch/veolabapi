@@ -249,6 +249,38 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['2', '1'], $buscar('consumo'));
     }
 
+    public function test_la_ficha_enlaza_el_presupuesto_si_tiene_acceso_a_presupuestos(): void
+    {
+        $db = DB::connection('dynamic');
+        Schema::connection('dynamic')->table('LABSOL', function (Blueprint $t) {
+            $t->string('PRE2DEL')->nullable();
+            $t->string('PRE2SER')->nullable();
+            $t->integer('PRE2COD')->nullable();
+        });
+        Schema::connection('dynamic')->create('FACPRE', function (Blueprint $t) {
+            foreach (['DEL3COD', 'PRE1SER', 'PRECEST', 'PREBARC', 'CLI2DEL', 'CLI2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('PRE1COD');
+        });
+        $db->table('FACPRE')->insert(['DEL3COD' => '', 'PRE1SER' => '', 'PRE1COD' => 3, 'PRECEST' => 'E', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $db->table('LABSOL')->where('SOL1COD', 2)->update(['SOLCDST' => 'P', 'PRE2DEL' => '', 'PRE2SER' => '', 'PRE2COD' => 3]);
+        $ficha = fn () => $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 2]))->assertOk();
+
+        // Sin Presupuestos (VEN_PRE con el módulo VEN), solo el código
+        $this->assertNotNull($ficha()->json('presupuesto_codigo'));
+        $this->assertNull($ficha()->json('presupuesto_enlace'));
+
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'VEN', 'MODBACT' => 'T']);
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'VEN_PRE', 'PYFNACC' => 1 | 4]);
+        $f = $ficha();
+        $this->assertSame(['id' => $this->id(['', '', 3]), 'codigo' => $f->json('presupuesto_codigo')], $f->json('presupuesto_enlace'));
+
+        // Un presupuesto que no ve (de otro cliente) no se enlaza
+        $db->table('FACPRE')->update(['CLI2COD' => 'C00002']);
+        $this->assertNull($ficha()->json('presupuesto_enlace'));
+    }
+
     public function test_la_ficha_trae_lineas_muestras_y_enlace_al_analisis_sin_notas_internas(): void
     {
         $f = $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->assertOk();
