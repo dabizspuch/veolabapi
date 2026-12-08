@@ -4,6 +4,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
 use App\Http\Controllers\WebPresupuestoController;
+use App\Http\Controllers\WebFacturaController;
 use App\Http\Controllers\WebSolicitudController;
 use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
@@ -81,6 +82,9 @@ Route::prefix('web')->group(function () {
         Route::get('/presupuestos/{id}/pdf', [WebPresupuestoController::class, 'pdf']);
         Route::post('/presupuestos/{id}/aceptar', [WebPresupuestoController::class, 'aceptar'])->middleware('throttle:web-solicitudes');
         Route::post('/presupuestos/{id}/rechazar', [WebPresupuestoController::class, 'rechazar'])->middleware('throttle:web-solicitudes');
+        Route::get('/facturas', [WebFacturaController::class, 'index']);
+        Route::get('/facturas/{id}', [WebFacturaController::class, 'show']);
+        Route::get('/facturas/{id}/pdf', [WebFacturaController::class, 'pdf']);
         });
     });
 });

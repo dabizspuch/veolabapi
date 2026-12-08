@@ -264,6 +264,31 @@ Requieren el módulo VEN activo y `VEN_PRE` con acceso en el perfil (si no, `403
 | `POST` | `/api/web/presupuestos/{id}/aceptar` | `{orden_compra?, comentario?}`. `204`. Ya respondido o vencido: `422` con `codigo` `yaRespondido` o `vencido`. |
 | `POST` | `/api/web/presupuestos/{id}/rechazar` | `{motivo?}`. `204`, con los mismos `422`. |
 
+#### Facturas de Veolab Web
+
+Requieren el módulo FAC activo (y una licencia que lo incluya) y `FAC_FAC` con acceso en el perfil
+(si no, `403`). Solo consulta: no se cambia nada desde la web.
+
+- **Qué facturas:** todas las emitidas de los mismos clientes que en Presupuestos (su cliente y
+  subclientes; para el personal, su delegación y las comunes o sus clientes asociados), aunque no se
+  hayan enviado. Nunca los borradores (`FACBBOR='T'`).
+- **Importes siempre:** quien tiene acceso a Facturas ve los importes aunque el perfil oculte los
+  precios (`PERBPRE`) en el resto.
+- **Situación:** `rectificativa` (`FACBREC`), `pagada` (`FACBCOB`), `vencida` (`FACDPRV` anterior a
+  hoy) o `pendiente`. `pendiente` en el listado es lo que queda (`FACNPEN`) solo si ya se pagó una parte.
+- **Líneas** con las mismas reglas que en Presupuestos (`LIFBVER`, grupos plegados con `LIFBAGR`,
+  `tipo`), cada una con su `analisis {id, codigo}` si factura una operación (`OPE2*`), para ir a su
+  informe; Informes decide si el usuario lo ve. Las notas (`FACCNOT`) no salen.
+- **Cobro:** forma de pago (`FACCFOP`) y solo las cuatro últimas cifras de la cuenta (`FACCNUC`).
+- **PDF:** el documento PDF más reciente de la factura en su carpeta especial (`DOCFAT`, carpeta 16).
+- Abrir una ficha queda en el registro de cambios de Veolab si se auditan las lecturas (`PARBAUL`).
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/facturas` | Listado, 25 por página, de la más reciente: `id`, `codigo`, `fecha`, `concepto`, `servicios` (como en Presupuestos), `situacion`, `vencimiento`, `fecha_pago` (pagadas), `total`, `pendiente` (si se pagó una parte) y `cliente` (si ve varios). `ver_cliente`, `anios` (los años con facturas, del más reciente), `meta {pagina, hay_mas, total}`. Filtros: `grupo` (`pendientes`: sin cobrar y no rectificativas; `pagadas`), `anio`, `q` (concepto, número o un servicio, operación o técnica de sus líneas); `pagina`. |
+| `GET` | `/api/web/facturas/{id}` | Ficha: lo del listado más `forma_pago`, `cuenta`, `titular {nombre, nif}`, `rectifica {id, codigo}` (la que rectifica), `rectificativas [{id, codigo}]`, `presupuesto {id, codigo}` (si el usuario ve Presupuestos), `verifactu` (registrada y aceptada), `desglose`, `lineas` (como en Presupuestos, con `analisis`), `totales` y `pdf`. |
+| `GET` | `/api/web/facturas/{id}/pdf` | El PDF (`?descargar=1` para descargarlo). `404` si no hay. |
+
 #### Avisos de Veolab Web
 
 Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la campana, por email y como notificación push.

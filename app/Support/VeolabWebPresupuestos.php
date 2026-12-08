@@ -44,9 +44,6 @@ class VeolabWebPresupuestos
     /** Carpeta especial de presupuestos en la gestión documental (predef.sql). */
     private const CARPETA = 15;
 
-    /** Tipos de línea que son grupo (Facturacion.bas, FAC_EsLineaGrupo). */
-    private const GRUPOS = ['S', 'O', 'L', 'E', 'A', 'U'];
-
     // ------------------------------------------------------------------
     // Contexto
 
@@ -186,7 +183,7 @@ class VeolabWebPresupuestos
 
         return [
             'data' => $filas->map(fn ($p) => self::resumenFila($ctx, $p)
-                + ['servicios' => $servicios[implode("	", self::clave($p))] ?? []])->values()->all(),
+                + ['servicios' => $servicios[implode("\t", self::clave($p))] ?? []])->values()->all(),
             'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas, 'total' => $total],
         ];
     }
@@ -197,7 +194,7 @@ class VeolabWebPresupuestos
      * un servicio u operación). Sin gastos ni suplidos; sin repetir y como mucho MAX_SERVICIOS.
      *
      * @param  list<array{0: string, 1: string, 2: int}>  $claves
-     * @return array<string, list<string>>  por «delegación	serie	número»
+     * @return array<string, list<string>>  por «delegación TAB serie TAB número»
      */
     private static function servicios(array $claves): array
     {
@@ -213,28 +210,8 @@ class VeolabWebPresupuestos
             ->orderBy('PRE3DEL')->orderBy('PRE3SER')->orderBy('PRE3COD')->orderBy('LIP1COD')
             ->get(['PRE3DEL', 'PRE3SER', 'PRE3COD', 'LIPCTIP', 'LIPCDES', 'ESC2COD']);
 
-        $servicios = [];
-        $enServicio = [];
-        foreach ($filas as $l) {
-            $id = $l->PRE3DEL."	".$l->PRE3SER."	".(int) $l->PRE3COD;
-            $tipo = (string) ($l->LIPCTIP ?: 'D');
-            if (in_array($tipo, self::GRUPOS, true)) {
-                $enServicio[$id] = $tipo === 'S' || $tipo === 'O';
-            }
-            $cuenta = match ($tipo) {
-                'S', 'O' => true,
-                'L'      => (int) ($l->ESC2COD ?? 0) === 0,
-                'T'      => ! ($enServicio[$id] ?? false),
-                default  => false,
-            };
-            $texto = trim((string) ($l->LIPCDES ?? ''));
-            if ($cuenta && $texto !== '' && count($servicios[$id] ?? []) < self::MAX_SERVICIOS
-                && ! in_array($texto, $servicios[$id] ?? [], true)) {
-                $servicios[$id][] = $texto;
-            }
-        }
-
-        return $servicios;
+        return VeolabWebLineas::servicios($filas, 'LIP', fn ($l) => $l->PRE3DEL."\t".$l->PRE3SER."\t".(int) $l->PRE3COD,
+            self::MAX_SERVICIOS);
     }
 
     private static function seleccionar(Builder $q): Builder
@@ -305,6 +282,16 @@ class VeolabWebPresupuestos
             ->first();
     }
 
+    /** Enlace {id, codigo} a un presupuesto, si el usuario lo ve (para la ficha de una factura). */
+    public static function enlace(array $ctx, array $clave): ?array
+    {
+        $existe = self::presupuestos($ctx)
+            ->where('PRE.DEL3COD', $clave[0])->where('PRE.PRE1SER', $clave[1])->where('PRE.PRE1COD', $clave[2])
+            ->exists();
+
+        return $existe ? ['id' => VeolabWebInformes::id($clave), 'codigo' => self::codigo($clave)] : null;
+    }
+
     /** Ficha del presupuesto, o null si no existe o no lo ve. $solicitudes: contexto de Solicitudes o null. */
     public static function ficha(array $ctx, string $id, ?array $solicitudes): ?array
     {
@@ -348,93 +335,20 @@ class VeolabWebPresupuestos
         return $ficha;
     }
 
-    /**
-     * Líneas como las saca la plantilla de exportación (ObtenValorCamposLineasPresupuestos): las de
-     * detalle cuelgan del grupo anterior; cantidad, precio y descuento solo con LIPBVER (y sin precio ni
-     * descuento en un grupo a precio cero); el importe con LIPBVER o en los grupos.
-     */
+    /** Líneas como las saca la plantilla de exportación (VeolabWebLineas). */
     private static function lineas(array $ctx, array $clave): array
     {
         $filas = DB::connection('dynamic')->table('FACLIP')
             ->where('PRE3DEL', $clave[0])->where('PRE3SER', $clave[1])->where('PRE3COD', $clave[2])
             ->orderBy('LIP1COD')->get();
 
-        // Como el informe del escritorio (Presupuestos.frm): las líneas de un grupo agrupado
-        // (LIPBAGR = 'T', plegado en la ficha) no se muestran; solo el grupo con su importe.
-        $visibles = [];
-        $plegado = false;
-        foreach ($filas as $l) {
-            $tipo = (string) ($l->LIPCTIP ?: 'D');
-            if (in_array($tipo, self::GRUPOS, true)) {
-                $plegado = ($l->LIPBAGR ?? '') === 'T';
-            } elseif ($plegado) {
-                continue;
-            }
-            $visibles[] = [$tipo, $l];
-        }
-
-        $lineas = [];
-        $enGrupo = false;
-        foreach ($visibles as $i => [$tipo, $l]) {
-            $esGrupo = in_array($tipo, self::GRUPOS, true);
-            $siguiente = $visibles[$i + 1][0] ?? null;
-            $conLineas = $esGrupo && $siguiente !== null && ! in_array($siguiente, self::GRUPOS, true);
-            if ($esGrupo) {
-                $enGrupo = true;
-            }
-            $ver = ($l->LIPBVER ?? '') === 'T';
-            $precio = (float) $l->LIPNPRE;
-
-            $linea = [
-                'nivel'       => ! $esGrupo && $enGrupo ? 1 : 0,
-                'grupo'       => $conLineas,
-                // Para el icono, como la ficha del escritorio: una línea de grupo con gasto es un gasto en línea propia
-                'tipo'        => $tipo === 'L' && (int) ($l->ESC2COD ?? 0) !== 0 ? 'G' : $tipo,
-                'referencia'  => (string) ($l->LIPCREF ?? ''),
-                'descripcion' => (string) ($l->LIPCDES ?? ''),
-                'destacada'   => ($l->LIPBDES ?? '') === 'T',
-            ];
-            if ($ver) {
-                $linea['cantidad'] = (float) $l->LIPNCAN;
-            }
-            if ($ctx['precios']) {
-                if ($ver && ! ($esGrupo && $precio == 0.0)) {
-                    $linea['precio'] = round($precio, 5);
-                    if (trim((string) $l->LIPCDTO) !== '') {
-                        $linea['descuento'] = trim((string) $l->LIPCDTO);
-                    }
-                }
-                if ($ver || $esGrupo) {
-                    $linea['importe'] = round((float) $l->LIPNTOT, 2);
-                }
-            }
-            $lineas[] = $linea;
-        }
-
-        return $lineas;
+        return VeolabWebLineas::lineas($filas, 'LIP', $ctx['precios']);
     }
 
     /** Totales (CalcularTotalesPresupuesto): el impuesto 2 es una retención y resta. */
     private static function totales(object $p): array
     {
-        $impuestos = [];
-        foreach ([1 => 1, 2 => -1] as $n => $signo) {
-            $nombre = trim((string) ($p->{"PRECTI{$n}"} ?? ''));
-            $valor = trim((string) ($p->{"PRECII{$n}"} ?? ''));
-            $importe = round((float) ($p->{"PRENVI{$n}"} ?? 0), 2);
-            if ($nombre !== '' || $valor !== '' || $importe != 0.0) {
-                $impuestos[] = ['nombre' => $nombre, 'valor' => $valor, 'importe' => $signo * $importe];
-            }
-        }
-
-        return [
-            'subtotal'  => round((float) $p->PRENSUB, 2),
-            'descuento' => trim((string) ($p->PRECDTO ?? '')),
-            'base'      => round((float) $p->PRENBAS, 2),
-            'impuestos' => $impuestos,
-            'suplidos'  => round((float) $p->PRENSUP, 2),
-            'total'     => round((float) $p->PRENTOT, 2),
-        ];
+        return VeolabWebLineas::totales($p, 'PRE');
     }
 
     /** Solicitud de la que sale (LABSOL.PRE2*), si el usuario la puede ver en Solicitudes. */

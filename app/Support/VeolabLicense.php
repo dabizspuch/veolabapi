@@ -25,6 +25,17 @@ class VeolabLicense
     /** Caché por BD durante la petición. */
     private static array $types = [];
 
+    /** Fija el tipo de licencia de una BD sin descifrarla (tests); null lo olvida todo. */
+    public static function fijar(?string $database, ?int $type = null, ?int $users = null): void
+    {
+        if ($database === null) {
+            self::$types = [];
+
+            return;
+        }
+        self::$types[$database] = ['type' => $type, 'users' => $users];
+    }
+
     /** ¿Están configurados los patrones de cifrado? */
     public static function configured(): bool
     {
