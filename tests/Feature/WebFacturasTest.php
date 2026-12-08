@@ -180,6 +180,8 @@ class WebFacturasTest extends TestCase
         $this->assertArrayNotHasKey('pendiente', $data[3]);
         $this->assertSame('2026-11-28', $data[1]['fecha_pago']);
         $this->assertSame(['Legionella', 'Metales'], $data[3]['servicios']);
+        // PDF solo el de su carpeta (la F-1)
+        $this->assertSame([false, false, false, true, false], array_column($data, 'pdf'));
 
         $this->assertSame(['F-2', 'F-1'], $this->codigos('?grupo=pendientes'));
         $this->assertSame(['F-3', 'F-5'], $this->codigos('?grupo=pagadas'));

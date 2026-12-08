@@ -165,6 +165,7 @@ class VeolabWebFacturas
         $hayMas = $filas->count() > self::POR_PAGINA;
         $filas = $filas->take(self::POR_PAGINA);
         $servicios = self::servicios($filas->map(fn ($f) => self::clave($f))->all());
+        $pdfs = self::conPdf($filas->map(fn ($f) => self::clave($f))->all());
 
         $anios = [];
         if ($limites && $limites->desde !== null) {
@@ -173,7 +174,7 @@ class VeolabWebFacturas
 
         return [
             'data'  => $filas->map(fn ($f) => self::resumenFila($ctx, $f)
-                + ['servicios' => $servicios[implode("\t", self::clave($f))] ?? []])->values()->all(),
+                + ['servicios' => $servicios[implode("\t", self::clave($f))] ?? [], 'pdf' => isset($pdfs[implode("\t", self::clave($f))])])->values()->all(),
             'meta'  => ['pagina' => $pagina, 'hay_mas' => $hayMas, 'total' => $total],
             'anios' => $anios,
         ];
@@ -359,6 +360,29 @@ class VeolabWebFacturas
     }
 
     /** El PDF más reciente de la factura en la carpeta de facturas. */
+    /** Las que tienen PDF, para el listado: [«delegación TAB serie TAB número» => true]. */
+    private static function conPdf(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $filas = DB::connection('dynamic')->table('DOCFAT')
+            ->where('DIR2DEL', '')->where('DIR2COD', self::CARPETA)
+            ->whereRaw('LOWER(FATCTIP) = ?', ['pdf'])
+            ->where(function ($w) use ($claves) {
+                foreach ($claves as $c) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $c[0])->where('FAC2SER', $c[1])->where('FAC2COD', $c[2]));
+                }
+            })
+            ->get(['DEL3COD', 'FAC2SER', 'FAC2COD']);
+        $out = [];
+        foreach ($filas as $d) {
+            $out[implode("\t", [(string) $d->DEL3COD, (string) $d->FAC2SER, (int) $d->FAC2COD])] = true;
+        }
+
+        return $out;
+    }
+
     private static function documento(array $clave): ?object
     {
         return DB::connection('dynamic')->table('DOCFAT')

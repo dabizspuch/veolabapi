@@ -180,10 +180,11 @@ class VeolabWebPresupuestos
         $hayMas = $filas->count() > self::POR_PAGINA;
         $filas = $filas->take(self::POR_PAGINA);
         $servicios = self::servicios($filas->map(fn ($p) => self::clave($p))->all());
+        $pdfs = self::conPdf($filas->map(fn ($p) => self::clave($p))->all());
 
         return [
             'data' => $filas->map(fn ($p) => self::resumenFila($ctx, $p)
-                + ['servicios' => $servicios[implode("\t", self::clave($p))] ?? []])->values()->all(),
+                + ['servicios' => $servicios[implode("\t", self::clave($p))] ?? [], 'pdf' => isset($pdfs[implode("\t", self::clave($p))])])->values()->all(),
             'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas, 'total' => $total],
         ];
     }
@@ -385,6 +386,29 @@ class VeolabWebPresupuestos
     }
 
     /** El PDF más reciente del presupuesto en la carpeta de presupuestos. */
+    /** Las que tienen PDF, para el listado: [«delegación TAB serie TAB número» => true]. */
+    private static function conPdf(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $filas = DB::connection('dynamic')->table('DOCFAT')
+            ->where('DIR2DEL', '')->where('DIR2COD', self::CARPETA)
+            ->whereRaw('LOWER(FATCTIP) = ?', ['pdf'])
+            ->where(function ($w) use ($claves) {
+                foreach ($claves as $c) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $c[0])->where('PRE2SER', $c[1])->where('PRE2COD', $c[2]));
+                }
+            })
+            ->get(['DEL3COD', 'PRE2SER', 'PRE2COD']);
+        $out = [];
+        foreach ($filas as $d) {
+            $out[implode("\t", [(string) $d->DEL3COD, (string) $d->PRE2SER, (int) $d->PRE2COD])] = true;
+        }
+
+        return $out;
+    }
+
     private static function documento(array $clave): ?object
     {
         return DB::connection('dynamic')->table('DOCFAT')

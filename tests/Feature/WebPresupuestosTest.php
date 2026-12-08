@@ -195,6 +195,8 @@ class WebPresupuestosTest extends TestCase
         $this->assertSame('2026-12-31', $r->json('data.4.vencimiento'));
         $this->assertArrayNotHasKey('cliente', $r->json('data.0'));
         $this->assertTrue($r->json('precios'));
+        // PDF solo el de su carpeta (el 1)
+        $this->assertSame([false, false, false, false, true], array_column($r->json('data'), 'pdf'));
 
         $grupo = fn (string $g) => array_column($this->web()->getJson('/api/web/presupuestos?grupo='.$g)->json('data'), 'codigo');
         $this->assertSame(['1'], $grupo('por_responder'));
