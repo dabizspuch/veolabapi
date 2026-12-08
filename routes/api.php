@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
+use App\Http\Controllers\WebPresupuestoController;
 use App\Http\Controllers\WebSolicitudController;
 use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
@@ -72,6 +73,13 @@ Route::prefix('web')->group(function () {
         Route::get('/solicitudes/{id}', [WebSolicitudController::class, 'show']);
         Route::put('/solicitudes/{id}', [WebSolicitudController::class, 'update'])->middleware('throttle:web-solicitudes');
         Route::post('/solicitudes/{id}/cancelar', [WebSolicitudController::class, 'cancelar'])->middleware('throttle:web-solicitudes');
+
+        // Presupuestos (VEN_PRE): los enviados al usuario, su ficha, su PDF y, para clientes, aceptar o rechazar
+        Route::get('/presupuestos', [WebPresupuestoController::class, 'index']);
+        Route::get('/presupuestos/{id}', [WebPresupuestoController::class, 'show']);
+        Route::get('/presupuestos/{id}/pdf', [WebPresupuestoController::class, 'pdf']);
+        Route::post('/presupuestos/{id}/aceptar', [WebPresupuestoController::class, 'aceptar'])->middleware('throttle:web-solicitudes');
+        Route::post('/presupuestos/{id}/rechazar', [WebPresupuestoController::class, 'rechazar'])->middleware('throttle:web-solicitudes');
         });
     });
 });

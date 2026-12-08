@@ -40,21 +40,24 @@ class VeolabFollowUp
             ??= VeolabVersion::isV3() && Schema::connection('dynamic')->hasTable('CLISEG');
     }
 
-    /** SEG_RegistrarPresupuesto: cambio de estado de un presupuesto (otros estados no se registran). */
-    public static function budget(string $delegation, string $series, int $code, string $state): void
+    /**
+     * SEG_RegistrarPresupuesto: cambio de estado de un presupuesto (otros estados no se registran).
+     * Desde Veolab Web, con el comentario o motivo del cliente (SEGCCOM) y su nombre como contacto.
+     */
+    public static function budget(string $delegation, string $series, int $code, string $state, string $comment = '', string $contact = ''): void
     {
         if (! isset(self::BUDGET_TYPES[$state])) {
             return;
         }
 
-        self::safely(function () use ($delegation, $series, $code, $state) {
+        self::safely(function () use ($delegation, $series, $code, $state, $comment, $contact) {
             $budget = DB::connection('dynamic')->table('FACPRE')
                 ->where('DEL3COD', $delegation)->where('PRE1SER', $series)->where('PRE1COD', $code)
                 ->first(['CLI2DEL', 'CLI2COD']);
 
             self::register(self::BUDGET_TYPES[$state], $budget,
                 'Presupuesto '.VeolabCodes::format('FACPRE', (string) $code, $delegation, $series).' - '.self::BUDGET_STATES[$state],
-                self::ORIGIN_BUDGET, $delegation, $series, $code);
+                self::ORIGIN_BUDGET, $delegation, $series, $code, $comment, $contact);
         });
     }
 
@@ -82,7 +85,8 @@ class VeolabFollowUp
     }
 
     /** Crea el suceso si el documento tiene cliente y su tipo no está de baja. */
-    private static function register(int $type, ?object $document, string $text, string $origin, string $delegation, string $series, int $code): void
+    private static function register(int $type, ?object $document, string $text, string $origin, string $delegation, string $series, int $code,
+        string $comment = '', string $contact = ''): void
     {
         if (! $document || (string) $document->CLI2COD === '') {
             return;
@@ -99,7 +103,7 @@ class VeolabFollowUp
             'CLI3DEL' => $clientDelegation,
             'CLI3COD' => (string) $document->CLI2COD,
             'SEG1COD' => VeolabCodes::next('CLISEG', '', $clientDelegation),
-            'SEGTFEC' => DB::raw('NOW()'),
+            'SEGTFEC' => DB::raw('CURRENT_TIMESTAMP'),
             'TSE2DEL' => '',
             'TSE2COD' => $type,
             'SEGCDES' => $text,
@@ -109,7 +113,8 @@ class VeolabFollowUp
             'SEG2DEL' => $delegation,
             'SEG2SER' => $series,
             'SEG2COD' => $code,
-        ]);
+        ] + ($comment !== '' ? ['SEGCCOM' => $comment] : [])
+          + ($contact !== '' ? ['SEGCCON' => mb_substr($contact, 0, 100)] : []));
     }
 
     /** Ejecuta el registro sin dejar que un fallo afecte a la operación principal. */

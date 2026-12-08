@@ -6,6 +6,7 @@ use App\Exceptions\BusinessRuleException;
 use App\Support\ServerError;
 use App\Support\VeolabCodes;
 use App\Support\VeolabLicense;
+use App\Support\VeolabMessages;
 use App\Support\VeolabVersion;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -41,9 +42,6 @@ use Illuminate\Support\Facades\Validator;
  */
 class MensajeController extends BaseController
 {
-    /** Bits de PYFNACC de MEN_MEN: privilegio especial 1 (todos) y 2 (propios y de clientes). */
-    private const ACCESO_CLIENTES = 4 | 8;
-
     protected string $table = 'MENMEN';
     protected array $keys = [
         'delegacion' => 'DEL3COD',
@@ -162,27 +160,13 @@ class MensajeController extends BaseController
     protected function updateAdditionalData(array $data, array $keys): array
     {
         if ($data['destino_codigo'] !== '') {
-            $this->notice($data['destino_delegacion'], $data['destino_codigo'], $data['fecha'], $keys);
+            VeolabMessages::notice($data['destino_delegacion'], $data['destino_codigo'], $data['fecha'],
+                (string) $keys['delegacion'], (int) $keys['codigo']);
 
             return $data;
         }
 
-        $origin = $this->user($data['origen_delegacion'], $data['origen_codigo']);
-        $query = DB::connection('dynamic')->table('ACCUSU')
-            ->join('ACCPYF', function ($j) {
-                $j->on('ACCPYF.PER3COD', '=', 'ACCUSU.PER2COD')->on('ACCPYF.DEL3COD', '=', 'ACCUSU.PER2DEL');
-            })
-            ->where('ACCPYF.FUN3COD', 'MEN_MEN')
-            ->whereRaw('(ACCPYF.PYFNACC & ?) <> 0', [self::ACCESO_CLIENTES])
-            ->where(fn ($q) => $q->where('ACCUSU.USUBBAJ', '<>', 'T')->orWhereNull('ACCUSU.USUBBAJ'))
-            ->where(fn ($q) => $q->where('ACCUSU.USUNTIP', '<>', 1)->orWhereNull('ACCUSU.USUNTIP'));
-        // Empleados de la delegación del cliente y los comunes; un cliente común lo ven todos
-        if ((string) $origin->DEL3COD !== '') {
-            $query->where(fn ($q) => $q->where('ACCUSU.DEL3COD', $origin->DEL3COD)->orWhere('ACCUSU.DEL3COD', ''));
-        }
-        foreach ($query->get(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD']) as $employee) {
-            $this->notice((string) $employee->DEL3COD, (string) $employee->USU1COD, $data['fecha'], $keys);
-        }
+        VeolabMessages::notifyCustomerDesk($data['origen_delegacion'], $data['fecha'], (string) $keys['delegacion'], (int) $keys['codigo']);
 
         return $data;
     }
@@ -381,19 +365,5 @@ class MensajeController extends BaseController
     private function isCustomer(?object $user): bool
     {
         return $user && (int) $user->USUNTIP === 1;
-    }
-
-    private function notice(string $delegation, string $code, string $date, array $keys): void
-    {
-        DB::connection('dynamic')->table('ACCAVI')->insert([
-            'DEL3COD' => $delegation,
-            'AVI1COD' => VeolabCodes::next('ACCAVI', '', $delegation),
-            'AVITFEC' => $date,
-            'AVICTIP' => 'M',
-            'USU2DEL' => $delegation,
-            'USU2COD' => $code,
-            'MEN2DEL' => (string) $keys['delegacion'],
-            'MEN2COD' => (int) $keys['codigo'],
-        ]);
     }
 }
