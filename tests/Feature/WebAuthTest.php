@@ -72,13 +72,24 @@ class WebAuthTest extends TestCase
         $this->web()->getJson('/api/web/me')->assertJsonPath('permisos', ['LAB_INF' => 'L', 'LAB_SOL' => 'E']);
     }
 
+    public function test_la_razon_social_de_la_delegacion_es_el_nombre_que_ve_el_cliente(): void
+    {
+        Schema::connection('dynamic')->table('ACCDEL', fn (Blueprint $t) => $t->string('DELCRAS')->nullable());
+        DB::connection('dynamic')->table('ACCDEL')->update(['DELCRAS' => ' Laboratorio Ejemplo, S.L. ']);
+
+        $this->entrar()->assertOk()
+            ->assertJsonPath('delegacion.nombre', 'Central')
+            ->assertJsonPath('delegacion.razon_social', 'Laboratorio Ejemplo, S.L.')
+            ->assertJsonPath('responsable.nombre', 'Laboratorio Ejemplo, S.L.');
+    }
+
     public function test_entra_con_email_y_contrasena_y_devuelve_el_usuario(): void
     {
         $this->entrar()->assertOk()->assertExactJson([
             'email'       => 'cliente@ejemplo.com',
             'nombre'      => 'Cliente Uno',
             'laboratorio' => 'pruebas',
-            'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'logo' => null],
+            'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'razon_social' => '', 'logo' => null],
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
             'tiene_contrasena' => true,

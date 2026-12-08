@@ -133,7 +133,7 @@ class VeolabWebUser
     {
         $db = DB::connection('dynamic');
 
-        $delegacion = $db->table('ACCDEL')->where('DEL1COD', $usuario->DEL3COD)->value('DELCNOM');
+        $delegacion = (array) ($db->table('ACCDEL')->where('DEL1COD', $usuario->DEL3COD)->first() ?? []);
 
         // Las funcionalidades de un módulo desactivado o sin licencia no cuentan: cada módulo de la
         // API también lo comprueba, y la web no debe ofrecer en el menú lo que luego le niega
@@ -152,10 +152,12 @@ class VeolabWebUser
             'email'             => $cuenta->email,
             'nombre'            => (string) ($usuario->USUCNOM ?: $usuario->USU1COD),
             'laboratorio'       => $cuenta->laboratorio->name,
-            // logo: versión del logotipo de la delegación (para la caché de la web) o null si no tiene
+            // nombre: el interno de la delegación; razon_social: el que la web enseña al cliente (vacía
+            // si no la tiene); logo: versión del logotipo (para la caché de la web) o null si no tiene
             'delegacion'        => [
-                'codigo' => (string) $usuario->DEL3COD,
-                'nombre' => (string) ($delegacion ?? ''),
+                'codigo'       => (string) $usuario->DEL3COD,
+                'nombre'       => trim((string) ($delegacion['DELCNOM'] ?? '')),
+                'razon_social' => trim((string) ($delegacion['DELCRAS'] ?? '')),
                 'logo'   => ($logo = self::logoDe($usuario)) ? substr(md5($logo['contenido']), 0, 12) : null,
             ],
             'tipo'              => match ((int) $usuario->USUNTIP) {
