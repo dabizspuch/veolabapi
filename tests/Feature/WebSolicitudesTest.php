@@ -233,6 +233,22 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['1'], array_column($this->web()->getJson('/api/web/solicitudes?q=REF')->json('data'), 'codigo'));
     }
 
+    public function test_el_listado_trae_lo_que_pide_cada_solicitud_y_se_busca_por_ello(): void
+    {
+        $db = DB::connection('dynamic');
+        foreach ([[2, 'T', 'pH'], [3, 'S', 'Agua de consumo'], [4, 'S', 'Legionella']] as [$n, $tipo, $nombre]) {
+            $db->table('LABLSO')->insert(['SOL3DEL' => '', 'SOL3SER' => '', 'SOL3COD' => 1, 'LSO1COD' => $n, 'LSOCTIP' => $tipo,
+                'LSOCDES' => $nombre, 'LSONCAN' => 1, 'LSONPRE' => 0]);
+        }
+        $data = $this->web()->getJson('/api/web/solicitudes')->assertOk()->json('data');
+        $this->assertSame(['Agua de consumo', 'pH', 'Legionella'], $data[2]['servicios']);   // en orden y sin repetir
+        $this->assertSame([], $data[0]['servicios']);
+
+        $buscar = fn (string $q) => array_column($this->web()->getJson('/api/web/solicitudes?q='.$q)->json('data'), 'codigo');
+        $this->assertSame(['1'], $buscar('legionella'));
+        $this->assertSame(['2', '1'], $buscar('consumo'));
+    }
+
     public function test_la_ficha_trae_lineas_muestras_y_enlace_al_analisis_sin_notas_internas(): void
     {
         $f = $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->assertOk();

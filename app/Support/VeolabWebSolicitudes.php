@@ -37,6 +37,9 @@ class VeolabWebSolicitudes
 {
     public const POR_PAGINA = 25;
 
+    /** Servicios de cada solicitud en el listado (la web los muestra en una línea, cortada) */
+    private const MAX_SERVICIOS = 12;
+
     /** Máximo de muestras por solicitud (la web pinta una fila por muestra). */
     public const MAXIMO_MUESTRAS = 300;
 
@@ -188,7 +191,11 @@ class VeolabWebSolicitudes
         if ($texto !== '') {
             $like = '%'.addcslashes($texto, '%_\\').'%';
             $q->where(function ($w) use ($like, $texto) {
-                $w->where('SOL.SOLCREF', 'like', $like)->orWhere('SOL.SOLCDES', 'like', $like);
+                $w->where('SOL.SOLCREF', 'like', $like)->orWhere('SOL.SOLCDES', 'like', $like)
+                    // También por los servicios que pide
+                    ->orWhereExists(fn ($e) => $e->from('LABLSO')->whereColumn('LABLSO.SOL3DEL', 'SOL.DEL3COD')
+                        ->whereColumn('LABLSO.SOL3SER', 'SOL.SOL1SER')->whereColumn('LABLSO.SOL3COD', 'SOL.SOL1COD')
+                        ->where('LABLSO.LSOCDES', 'like', $like));
                 if (ctype_digit($texto)) {
                     $w->orWhere('SOL.SOL1COD', (int) $texto);
                 }
@@ -219,9 +226,12 @@ class VeolabWebSolicitudes
         $filas = $filas->take(self::POR_PAGINA);
 
         $importes = $ctx['precios'] ? self::importes($filas->all()) : [];
+        $pedidos = self::serviciosPedidos($filas->all());
 
         return [
-            'data' => $filas->map(fn ($s) => self::resumenFila($ctx, $s, $importes))->values()->all(),
+            'data' => $filas->map(fn ($s) => self::resumenFila($ctx, $s, $importes)
+                + ['servicios' => $pedidos[implode("", [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD])] ?? []])
+                ->values()->all(),
             'meta' => ['pagina' => $pagina, 'hay_mas' => $hayMas],
         ];
     }
@@ -308,6 +318,36 @@ class VeolabWebSolicitudes
         }
 
         return $total;
+    }
+
+    /**
+     * Lo que pide cada solicitud, para el listado: el nombre de sus líneas (LSOCDES, el que ve el
+     * cliente), en orden, sin repetir y como mucho MAX_SERVICIOS.
+     *
+     * @return array<string, list<string>>  por «delegación ESC serie ESC número»
+     */
+    private static function serviciosPedidos(array $filas): array
+    {
+        if ($filas === []) {
+            return [];
+        }
+        $lineas = DB::connection('dynamic')->table('LABLSO')->where(function ($w) use ($filas) {
+            foreach ($filas as $s) {
+                $w->orWhere(fn ($o) => $o->where('SOL3DEL', $s->DEL3COD)->where('SOL3SER', $s->SOL1SER)->where('SOL3COD', $s->SOL1COD));
+            }
+        })->orderBy('SOL3DEL')->orderBy('SOL3SER')->orderBy('SOL3COD')->orderBy('LSO1COD')
+            ->get(['SOL3DEL', 'SOL3SER', 'SOL3COD', 'LSOCDES']);
+
+        $servicios = [];
+        foreach ($lineas as $l) {
+            $clave = implode("", [(string) $l->SOL3DEL, (string) $l->SOL3SER, (int) $l->SOL3COD]);
+            $nombre = trim((string) ($l->LSOCDES ?? ''));
+            if ($nombre !== '' && count($servicios[$clave] ?? []) < self::MAX_SERVICIOS && ! in_array($nombre, $servicios[$clave] ?? [], true)) {
+                $servicios[$clave][] = $nombre;
+            }
+        }
+
+        return $servicios;
     }
 
     /** FAC_CalcularTotalLinea: precio × cantidad menos el descuento («10%» o importe), a dos decimales. */
