@@ -94,6 +94,7 @@ Route::prefix('web')->group(function () {
         // Muestreo (LAB_MUE): la ruta del día del técnico, sus visitas y las tomas
         Route::get('/muestreo', [WebMuestreoController::class, 'inicio']);
         Route::get('/muestreo/ruta', [WebMuestreoController::class, 'ruta']);
+        Route::get('/muestreo/semana', [WebMuestreoController::class, 'semana']);
         Route::get('/muestreo/campos', [WebMuestreoController::class, 'campos']);
         Route::get('/muestreo/clientes', [WebMuestreoController::class, 'clientes']);
         Route::get('/muestreo/clientes/{id}/puntos', [WebMuestreoController::class, 'puntos']);

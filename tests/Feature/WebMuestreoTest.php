@@ -173,6 +173,35 @@ class WebMuestreoTest extends TestCase
         $this->assertCount(1, $manana);
     }
 
+    public function test_una_toma_suelta_sale_con_su_cliente_ese_dia(): void
+    {
+        // Una nueva toma de Marta (7) para Bodegas Sur, sin recogida ni planificación
+        DB::connection('dynamic')->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 8, 'OPECDES' => 'Depósito nuevo',
+            'OPENEST' => 0, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'EMP2DEL' => '', 'EMP2COD' => 7,
+            'OPETREC' => '2026-12-09 10:15:00']);
+        $this->entrarTecnico()->assertOk();
+
+        $visitas = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->assertOk()->json('visitas');
+        $this->assertCount(2, $visitas);
+        $this->assertSame(['total' => 2, 'tomadas' => 1, 'no_tomadas' => 0], $visitas[1]['resumen']);
+        $muestras = $this->web()->getJson('/api/web/muestreo/visitas/'.$visitas[1]['id'])->assertOk()->json('muestras');
+        $this->assertSame(['Depósito nuevo', 'tomada'], [$muestras[1]['descripcion'], $muestras[1]['estado']]);
+
+        // Otro día no sale
+        $this->assertCount(1, $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-10')->json('visitas'));
+    }
+
+    public function test_la_semana(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $semana = $this->web()->getJson('/api/web/muestreo/semana?fecha=2026-12-08')->assertOk()->json();
+
+        $this->assertCount(7, $semana['dias']);
+        $this->assertSame(['2026-12-08', '2026-12-09', '2026-12-10'], array_column(array_slice($semana['dias'], 0, 3), 'fecha'));
+        $this->assertSame([0, 2, 1], array_map(fn ($d) => count($d['visitas']), array_slice($semana['dias'], 0, 3)));
+        $this->assertArrayNotHasKey('muestras', $semana['dias'][1]['visitas'][0]);
+    }
+
     public function test_una_visita_con_sus_muestras(): void
     {
         $this->entrarTecnico()->assertOk();

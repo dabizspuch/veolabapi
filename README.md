@@ -311,7 +311,8 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
 | Método | Ruta | Uso |
 |---|---|---|
 | `GET` | `/api/web/muestreo` | `empleado {id, nombre}`, `organiza`, `escribe`, `geoposicion` (módulo GEO activo: si no, la web no pide la ubicación), `motivos` (`LABMOT`) y `recolectores` (si organiza). |
-| `GET` | `/api/web/muestreo/ruta?fecha=AAAA-MM-DD[&empleado=id]` | `fecha`, `empleado`, `visitas [{id, tipo (recogida, cliente), codigo, fecha, cliente {id, delegacion, codigo, nombre, direccion}, orden, llegada, salida, firma, observaciones, resumen {total, tomadas, no_tomadas}}]`. |
+| `GET` | `/api/web/muestreo/ruta?fecha=AAAA-MM-DD[&empleado=id]` | `fecha`, `empleado`, `visitas [{id, tipo (recogida, cliente), codigo, fecha, cliente {id, delegacion, codigo, nombre, direccion}, orden, llegada, salida, firma, observaciones, resumen {total, tomadas, no_tomadas}}]`. Las visitas «cliente» juntan las fechas previstas sueltas y las tomas del técnico ese día sin recogida ni planificación (nuevas tomas). |
+| `GET` | `/api/web/muestreo/semana?fecha=AAAA-MM-DD[&empleado=id]` | `desde`, `empleado`, `dias [{fecha, visitas}]`: los siete días desde la fecha, con las visitas como en la ruta. |
 | `GET` | `/api/web/muestreo/visitas/{id}` | La visita y sus `muestras [{id, tipo (prevista, no_programada), descripcion, lugar, prevista, hora, punto {nombre, ubicacion, latitud, longitud}, servicios, estado, motivo, observaciones, operacion}]`. |
 | `PUT` | `/api/web/muestreo/visitas/{id}` | `llegada`, `salida`, `firma`, `latitud`, `longitud` de una recogida. Sin el módulo GEO la posición no se guarda (se ignora). |
 | `GET` | `/api/web/muestreo/campos` | `campos [{id, nombre, tipo (texto, numero, fecha, lista, extenso), opciones, libre, obligatorio, predeterminado}]`. |

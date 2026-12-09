@@ -32,6 +32,19 @@ class WebMuestreoController extends Controller
         return response()->json($ruta);
     }
 
+    /** GET /api/web/muestreo/semana?fecha=&empleado=: las visitas de los siete días desde la fecha. */
+    public function semana(Request $request)
+    {
+        $datos = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+            'empleado' => 'nullable|string|max:200',
+        ]);
+        $semana = VeolabWebMuestreo::semana($this->contexto($request), $datos['fecha'], $datos['empleado'] ?? null);
+        abort_if($semana === null, 404, 'Tu usuario no tiene ficha de empleado');
+
+        return response()->json($semana);
+    }
+
     /** GET /api/web/muestreo/campos: los campos de la toma (pestaña Recolección y autodefinibles). */
     public function campos(Request $request)
     {

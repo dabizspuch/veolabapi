@@ -124,6 +124,26 @@ class VeolabWebMuestreo
         ];
     }
 
+    /**
+     * Los siete días desde $fecha, cada uno con sus visitas (sin las muestras), para ver la semana de
+     * un vistazo. Null si no hay recolector.
+     */
+    public static function semana(array $ctx, string $fecha, ?string $empleadoId): ?array
+    {
+        $empleado = self::recolectorPedido($ctx, $empleadoId);
+        if ($empleado === null) {
+            return null;
+        }
+        $dia = new \DateTimeImmutable($fecha);
+        $dias = [];
+        for ($i = 0; $i < 7; $i++) {
+            $f = $dia->modify("+{$i} days")->format('Y-m-d');
+            $dias[] = ['fecha' => $f, 'visitas' => array_merge(self::visitasRecogidas($empleado, $f), self::visitasSueltas($empleado, $f))];
+        }
+
+        return ['desde' => $fecha, 'empleado' => self::empleado($empleado), 'dias' => $dias];
+    }
+
     /** Una visita con sus muestras, o null si no existe o no es del usuario. */
     public static function visita(array $ctx, string $id): ?array
     {
@@ -706,6 +726,15 @@ class VeolabWebMuestreo
         ], self::MAXIMO_DIA);
         $porCliente = [];
         $filas = self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas));
+        // Y lo que tomó ese día fuera de una recogida y sin planificación (una nueva toma): va con su cliente
+        $ops = VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
+            ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
+            ->where('OPETREC', '>=', $fecha.' 00:00:00')->where('OPETREC', '<=', $fecha.' 23:59:59')
+            ->where(fn ($q) => $q->whereNull('RCG2COD')->orWhere('RCG2COD', 0))
+            ->where(fn ($q) => $q->whereNull('OPEBANU')->orWhere('OPEBANU', '<>', 'T'))
+            ->orderBy('OPETREC')->orderBy('OPE1COD')->limit(self::MAXIMO_DIA)
+            ->get(['DEL3COD', 'OPE1SER', 'OPE1COD']);
+        $filas = array_merge($filas, self::filasOperaciones($ops->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all()));
         foreach ($filas as $m) {
             $k = $m['_cliente'][0]."\x1B".$m['_cliente'][1];
             $porCliente[$k][] = $m;
