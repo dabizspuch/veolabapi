@@ -401,10 +401,14 @@ class WebInformesTest extends TestCase
 
     public function test_cada_valor_lleva_el_numero_de_su_columna_y_el_titulo_con_sus_tres_filas(): void
     {
-        // Dos columnas con el mismo título no se confunden: Veolab 3 las coloca por COR1COD
+        // Dos columnas con el mismo título no se confunden: Veolab 3 las coloca por COR1COD. La 3 está
+        // inactiva (no se edita en la ficha de resultados), pero sale en el informe, como en el PDF;
+        // la 4 no sale en el informe
         DB::connection('dynamic')->table('LABCOR')->insert([
-            'OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'COR1COD' => 3,
-            'CORCTIT' => 'Resultado', 'CORCTI2' => '', 'CORCTI3' => 'Réplica', 'CORCVAL' => '7,5', 'CORBINF' => 'T', 'CORBACT' => 'T',
+            ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'COR1COD' => 3,
+                'CORCTIT' => 'Resultado', 'CORCTI2' => '', 'CORCTI3' => 'Réplica', 'CORCVAL' => '7,5', 'CORBINF' => 'T', 'CORBACT' => 'F'],
+            ['OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'T2', 'COR1COD' => 4,
+                'CORCTIT' => 'Interno', 'CORCTI2' => '', 'CORCTI3' => '', 'CORCVAL' => '9', 'CORBINF' => 'F', 'CORBACT' => 'T'],
         ]);
         $ph = collect($this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))
             ->assertOk()->json('data.resultados'))->firstWhere('nombre', 'pH');

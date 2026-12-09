@@ -1701,7 +1701,9 @@ class VeolabWebInformes
             })
             ->where(fn ($w) => self::whereClaves($w, $claves, 'COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD'))
             ->when($tecnica !== null, fn ($w) => $w->where('COR.TEC3DEL', $tecnica[0])->where('COR.TEC3COD', $tecnica[1]))
-            ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T')
+            // Las que salen en el informe, como el PDF de Veolab 3: también las inactivas (CORBACT),
+            // que solo no se pueden editar en la ficha de resultados
+            ->where('COR.CORBINF', 'T')
             ->orderBy('COR.COR1COD')
             ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.COR1COD', 'COR.CORCVAL',
                 'COR.CORCTIT', 'COR.CORCTI2', 'COR.CORCTI3',
@@ -1766,14 +1768,14 @@ class VeolabWebInformes
 
     /**
      * Solo las celdas de resultados (LABCOR as COR) con marca que se ven en la ficha: las que
-     * salen en el informe, activas y con la marca en LABMAR (alias MAR).
+     * salen en el informe (también las inactivas, como el PDF) y con la marca en LABMAR (alias MAR).
      */
     private static function marcadas(Builder $q): Builder
     {
         return $q->join('LABMAR as MAR', function ($j) {
             $j->on('MAR.DEL3COD', '=', 'COR.MAR2DEL')->on('MAR.MAR1COD', '=', 'COR.MAR2COD');
         })
-            ->where('COR.CORBINF', 'T')->where('COR.CORBACT', 'T');
+            ->where('COR.CORBINF', 'T');
     }
 
     /** Marcas distintas de los resultados de cada operación, por clave de operación. */
