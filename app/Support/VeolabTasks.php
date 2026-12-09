@@ -27,7 +27,11 @@ use Illuminate\Support\Facades\Log;
  * febrero y los de años anteriores sin cerrar. Control de documentos fase 2
  * (14-nov-2026): revisar edición (DE), aprobar solo lo revisado si la
  * carpeta lo exige, leer la edición vigente como destinatario (DL, con
- * plazo) y retirar copias controladas (DC).
+ * plazo) y retirar copias controladas (DC). Muestreo de campo (9-dic-2026,
+ * Veolab 3.1, lo que hace el técnico en Veolab Web): fechas de planificación
+ * no realizadas sin volver a programar (MN, quien modifica el planificador) y
+ * muestras tomadas en la web que siguen sin recibir (MR, quien modifica la
+ * recepción).
  *
  * La API no tiene sesión: el usuario lo indica la petición (como en
  * notificaciones o avisos) y su delegación hace de delegación conectada (la
@@ -49,6 +53,9 @@ class VeolabTasks
     /** Revisión por la dirección anual (TAR_MESES_REVISION). */
     public const REVIEW_MONTHS = 12;
 
+    /** Una muestra tomada en campo debe estar recibida, como tarde, estos días después (TAR_DIAS_RECEPCION_CAMPO). */
+    public const FIELD_RECEPTION_DAYS = 1;
+
     /**
      * Tipos en el orden de TAR_TIPOS, con su texto (ETI01332-01349; OC-MM,
      * ETI01394-01397; ST-FA, ETI01400-01403; OB-OA, ETI01480-01481; DE y
@@ -56,6 +63,7 @@ class VeolabTasks
      * las posiciones de los textos del escritorio; MP, patrones y
      * materiales de referencia caducados o a punto, 14-nov-2026, también al
      * final). VV (valorar la actualización de Veolab) es solo del escritorio.
+     * MN y MR (muestreo de campo, ETI01756-01757, 9-dic-2026), al final.
      */
     public const TYPES = [
         'IC' => 'Clasificar incidencia',
@@ -89,6 +97,8 @@ class VeolabTasks
         'DE' => 'Revisar edición',
         'DC' => 'Retirar copias',
         'MP' => 'Renovar patrón o material de referencia',
+        'MN' => 'Muestras no tomadas',
+        'MR' => 'Muestras de campo sin recibir',
     ];
 
     /**
@@ -256,6 +266,13 @@ class VeolabTasks
         if ($this->has('LAB_OPE') || $this->has('LAB_REC')) {
             $this->run(['OC'], fn () => $this->readCommitments());
         }
+        // Muestreo de campo: quien modifica el planificador y quien modifica la recepción
+        if ($this->has('LAB_PLA', self::WRITE)) {
+            $this->run(['MN'], fn () => $this->readNotTaken());
+        }
+        if ($this->has('LAB_REC', self::WRITE)) {
+            $this->run(['MR'], fn () => $this->readNotReceived());
+        }
         if (VeolabLicense::moduleActive('dynamic', $this->database, 'ALM') && $this->has('ALM_INV', self::WRITE)) {
             $this->run(['MC', 'MV', 'MM'], fn () => $this->readEquipment());
             $this->run(['ST'], fn () => $this->readStock());
@@ -305,7 +322,7 @@ class VeolabTasks
             'DE', 'DA', 'DR', 'DL', 'DC' => 'D',
             'FI'                   => 'I',
             'SO'                   => 'S',
-            'OC'                   => 'O',
+            'OC', 'MN', 'MR'       => 'O',
             'MC', 'MV', 'MM', 'ST', 'MP' => 'M',
             'PS'                   => 'V',
             default                => 'Q',
@@ -1103,6 +1120,75 @@ class VeolabTasks
             }
             $this->add('OC', 'LABOPE', (string) $row->DEL3COD, (string) $row->OPE1SER, (int) $row->OPE1COD,
                 $this->code('LABOPE', $row->OPE1COD, $row->DEL3COD, $row->OPE1SER), $text, $row->OPEDCOM, true, (int) $row->MIA === 0);
+        }
+    }
+
+    /**
+     * Fechas de planificación marcadas como no realizadas (FEPCEST = 'N': el
+     * técnico no pudo tomar la muestra, desde Veolab Web o el planificador)
+     * que nadie ha vuelto a programar, para quien modifica el planificador
+     * (por cargo, desde el día del intento, sin vencimiento). Se vuelve a
+     * programar quitando la marca o generando su operación. Deja de ser tarea
+     * si la planificación ya ha tomado una muestra posterior (una fecha
+     * posterior generada) o si el intento tiene más de DAYS_AHEAD días: una
+     * falta definitiva no se queda en la lista para siempre. Tabla LABFEP:
+     * delegación y código de la planificación, serie = código de la fecha.
+     */
+    private function readNotTaken(): void
+    {
+        $b = [];
+        $from = $this->addDays($this->today, -self::DAYS_AHEAD);
+        $sql = 'SELECT LABFEP.PLO3DEL, LABFEP.PLO3COD, LABFEP.FEP1COD, LABFEP.FEPTINI, LABFEP.FEPTREA, LABFEP.FEPCMOT, '
+            .'LABPLO.PLOCLUR, SINCLI.CLICNOM FROM LABFEP INNER JOIN LABPLO ON (LABPLO.DEL3COD = LABFEP.PLO3DEL AND '
+            .'LABPLO.PLO1COD = LABFEP.PLO3COD) LEFT JOIN SINCLI ON (SINCLI.DEL3COD = LABPLO.CLI2DEL AND SINCLI.CLI1COD = LABPLO.CLI2COD) '
+            ."WHERE LABFEP.FEPCEST = 'N' AND (LABFEP.FEPBCOM IS NULL OR LABFEP.FEPBCOM <> 'T') AND (LABFEP.FEPTREA >= "
+            .$this->bind($from, $b).' OR (LABFEP.FEPTREA IS NULL AND LABFEP.FEPTINI >= '.$this->bind($from, $b).')) '
+            .'AND NOT EXISTS (SELECT 1 FROM LABFEP f WHERE f.PLO3DEL = LABFEP.PLO3DEL AND f.PLO3COD = LABFEP.PLO3COD '
+            ."AND f.FEPTINI > LABFEP.FEPTINI AND f.FEPBCOM = 'T')"
+            .$this->delegationSql('LABFEP.PLO3DEL', $b).' ORDER BY LABFEP.FEPTINI';
+
+        foreach (DB::connection('dynamic')->select($sql, $b) as $row) {
+            $text = trim((string) $row->CLICNOM);
+            foreach ([$row->PLOCLUR, $row->FEPCMOT] as $part) {
+                if (trim((string) $part) !== '') {
+                    $text .= ($text !== '' ? ' - ' : '').trim((string) $part);
+                }
+            }
+            $date = self::day($row->FEPTREA) !== null ? $row->FEPTREA : $row->FEPTINI;
+            $this->add('MN', 'LABFEP', (string) $row->PLO3DEL, (int) $row->FEP1COD, (int) $row->PLO3COD,
+                $this->code('LABPLO', $row->PLO3COD, $row->PLO3DEL), $text, $date, false, true);
+        }
+    }
+
+    /**
+     * Muestras tomadas en campo con Veolab Web (operación con OPECUUI, el
+     * identificador de la toma en el dispositivo) que siguen registradas
+     * (estado 0) FIELD_RECEPTION_DAYS días después de tomarlas (OPETREC o,
+     * sin ella, el registro), para quien modifica la recepción (por cargo).
+     * Vencen ese día; las anuladas no cuentan.
+     */
+    private function readNotReceived(): void
+    {
+        $b = [];
+        $limit = $this->addDays($this->today, -self::FIELD_RECEPTION_DAYS);
+        $sql = 'SELECT LABOPE.DEL3COD, LABOPE.OPE1SER, LABOPE.OPE1COD, LABOPE.OPETREC, LABOPE.OPEDREG, LABOPE.OPECREF, '
+            .'LABOPE.OPECLUR, SINCLI.CLICNOM FROM LABOPE LEFT JOIN SINCLI ON (SINCLI.DEL3COD = LABOPE.CLI2DEL AND '
+            ."SINCLI.CLI1COD = LABOPE.CLI2COD) WHERE LABOPE.OPECUUI IS NOT NULL AND LABOPE.OPECUUI <> '' AND LABOPE.OPENEST = 0 "
+            ."AND (LABOPE.OPEBANU IS NULL OR LABOPE.OPEBANU <> 'T') AND (LABOPE.OPETREC < ".$this->bind($limit, $b)
+            .' OR (LABOPE.OPETREC IS NULL AND LABOPE.OPEDREG < '.$this->bind($limit, $b).'))'
+            .$this->delegationSql('LABOPE.DEL3COD', $b).' ORDER BY LABOPE.OPETREC, LABOPE.OPEDREG';
+
+        foreach (DB::connection('dynamic')->select($sql, $b) as $row) {
+            $text = trim((string) $row->CLICNOM);
+            foreach ([$row->OPECLUR, $row->OPECREF] as $part) {
+                if (trim((string) $part) !== '') {
+                    $text .= ($text !== '' ? ' - ' : '').trim((string) $part);
+                }
+            }
+            $taken = self::day($row->OPETREC) ?? self::day($row->OPEDREG);
+            $this->add('MR', 'LABOPE', (string) $row->DEL3COD, (string) $row->OPE1SER, (int) $row->OPE1COD,
+                $this->code('LABOPE', $row->OPE1COD, $row->DEL3COD, $row->OPE1SER), $text,
+                $taken !== null ? $this->addDays($taken, self::FIELD_RECEPTION_DAYS) : null, true, true);
         }
     }
 

@@ -789,7 +789,7 @@ Agenda de los usuarios, festivos, notificaciones, mensajería y avisos emergente
 | `/avisos` | G D | `ACCAVI` | Avisos emergentes pendientes de un usuario. |
 | `/avisos/vistos` | P | `ACCAVI` | Marca como vistos todos los avisos vencidos de un usuario. Cuerpo `{usuario_*[, tipo]}`. |
 | `/avisos-servicio` | G | — | Avisos de servicio de SPUCH vigentes para el laboratorio (cortes programados, incidencias urgentes y comunicaciones), los mismos que muestra Veolab; urgentes primero. Solo lectura. Si spuch.com no responde, `data` vacío y `meta.disponible = false`, nunca un error. Fechas en hora peninsular española (`meta.zona_horaria`). |
-| `/tareas-pendientes` | G | `—` | Tareas pendientes de un usuario (Veolab 3, módulo COM, funcionalidad `COM_TAR`), calculadas al vuelo: incidencias y acciones, auditorías, ensayos de aptitud, revisión por la dirección y documentos controlados (revisar y aprobar ediciones, revisión periódica, lecturas pendientes y copias por retirar, con el módulo CAL), proveedores, autorizaciones, firmas, solicitudes, fecha de compromiso de las operaciones, calibración, verificación y mantenimiento de equipos, patrones y materiales de referencia caducados o a punto de caducar, stock bajo el mínimo, seguimiento de presupuestos, gráficos de control en error, familias del plan de intercomparaciones y objetivos de calidad sin definir o sin cerrar. `?usuario_*[&tipo=&grupo=&solo_vencidas=T&solo_mias=T]`. Solo lectura. |
+| `/tareas-pendientes` | G | `—` | Tareas pendientes de un usuario (Veolab 3, módulo COM, funcionalidad `COM_TAR`), calculadas al vuelo: incidencias y acciones, auditorías, ensayos de aptitud, revisión por la dirección y documentos controlados (revisar y aprobar ediciones, revisión periódica, lecturas pendientes y copias por retirar, con el módulo CAL), proveedores, autorizaciones, firmas, solicitudes, fecha de compromiso de las operaciones, calibración, verificación y mantenimiento de equipos, patrones y materiales de referencia caducados o a punto de caducar, stock bajo el mínimo, seguimiento de presupuestos, gráficos de control en error, familias del plan de intercomparaciones, objetivos de calidad sin definir o sin cerrar y, del muestreo de campo (Veolab 3.1), muestras no tomadas y muestras de campo sin recibir. `?usuario_*[&tipo=&grupo=&solo_vencidas=T&solo_mias=T]`. Solo lectura. |
 | `/tareas-pendientes/recuento` | G | `—` | Recuento de las tareas pendientes de un usuario: `{total, vencidas, por_tipo}`. Mismos parámetros. |
 
 - La API no tiene sesión de usuario: estas rutas trabajan sobre el usuario que se indique (`usuario_delegacion` + `usuario_codigo`), que la aplicación cliente toma de su usuario conectado.
@@ -1251,6 +1251,12 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 - Veolab 3: `url_qr` en `/configuracion/laboratorio` (dirección web delante del código en los QR).
 - Veolab 3: `/documentos` se vincula también a recogidas (`recogida_serie` + `recogida_codigo`).
 - Veolab 3: `/motivos-anulacion` (`LABMOT`), los motivos que se eligen al anular una fecha.
+- Veolab 3.1: tareas pendientes del muestreo de campo (grupo `O`). `MN` muestras no tomadas: fechas
+  de planificación no realizadas en los últimos 30 días que nadie ha vuelto a programar (sin una
+  fecha posterior generada en la planificación), para quien modifica el planificador (`LAB_PLA`);
+  `tabla` `LABFEP`, `codigo` = planificación y `serie` = código de la fecha. `MR` muestras de campo
+  sin recibir: operaciones tomadas con Veolab Web (`OPECUUI`) que siguen en estado 0 un día después
+  de tomarlas (vencen ese día), para quien modifica la recepción (`LAB_REC`).
 
 ### 2.0.0 — octubre de 2026
 - Reescritura completa con rutas `/api/v2`, claves con nombre, respuesta `{data, meta}`, filtros,
