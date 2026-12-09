@@ -432,6 +432,8 @@ class VeolabWebInformes
 
         $claves = $filas->map(fn ($f) => [(string) $f->DEL3COD, (string) $f->OPE1SER, (int) $f->OPE1COD])->all();
         $resultados = self::resultadosDe($ctx, $claves, $tecnica);
+        // Los límites con el mismo permiso que el valor de referencia (RESCNOR), que es su expresión
+        $limites = self::permitido($ctx, 'RESCNOR') ? self::limitesNormativa($claves, $tecnica) : [];
         $parametro = null;
         $puntos = [];
         foreach ($filas as $i => $f) {
@@ -453,8 +455,10 @@ class VeolabWebInformes
                 'valor'    => $valor['valor'] ?? null,
                 'marca'    => $valor['marca'] ?? null,
                 'unidades' => $r['unidades'] ?? null,
-                // Los límites según normativa (RESCNOR): RESCLIM es el límite de cuantificación
+                // El valor de referencia como lo lee el cliente (RESCNOR; RESCLIM es el límite de
+                // cuantificación) y sus límites, del intervalo de la normativa
                 'referencia' => $r['normativa'] ?? null,
+                'limites'    => $limites[self::clave($claves[$i])] ?? null,
             ];
         }
 
@@ -465,6 +469,126 @@ class VeolabWebInformes
             'data' => ['parametro' => $parametro, 'punto' => $punto === null ? null : (string) $punto, 'resultados' => $puntos],
             'meta' => ['truncado' => $truncado, 'maximo' => self::MAXIMO_EVOLUCION],
         ];
+    }
+
+    /**
+     * Límites de la normativa de cada operación para la técnica, como LAB_LimitesNormativa de
+     * Veolab 3: los del intervalo de la técnica en la normativa (LABTYN.TYNCRAN) del resultado
+     * (LABRES.NOR2*) o, si no tiene, de su servicio (LABSER.NOR2*). Por clave de operación.
+     */
+    private static function limitesNormativa(array $claves, array $tecnica): array
+    {
+        $esquema = Schema::connection('dynamic');
+        if ($claves === [] || ! $esquema->hasTable('LABTYN') || ! $esquema->hasColumn('LABRES', 'SER2COD')
+            || ! $esquema->hasColumn('LABSER', 'NOR2COD')) {
+            return [];
+        }
+        $propia = $esquema->hasColumn('LABRES', 'NOR2COD');
+        $delServicio = fn ($w) => $w->whereColumn('LABSER.NOR2DEL', 'LABTYN.NOR3DEL')->whereColumn('LABSER.NOR2COD', 'LABTYN.NOR3COD');
+
+        $filas = DB::connection('dynamic')->table('LABRES')
+            ->leftJoin('LABSER', function ($j) {
+                $j->on('LABSER.DEL3COD', '=', 'LABRES.SER2DEL')->on('LABSER.SER1COD', '=', 'LABRES.SER2COD');
+            })
+            ->join('LABTYN', function ($j) use ($propia, $delServicio) {
+                $j->on('LABTYN.TEC3DEL', '=', 'LABRES.TEC3DEL')->on('LABTYN.TEC3COD', '=', 'LABRES.TEC3COD');
+                if (! $propia) {
+                    $j->where($delServicio);
+
+                    return;
+                }
+                $j->where(fn ($w) => $w
+                    ->where(fn ($a) => $a->where('LABRES.NOR2COD', '<>', '')
+                        ->whereColumn('LABRES.NOR2DEL', 'LABTYN.NOR3DEL')->whereColumn('LABRES.NOR2COD', 'LABTYN.NOR3COD'))
+                    ->orWhere(fn ($a) => $a->where(fn ($b) => $b->whereNull('LABRES.NOR2COD')->orWhere('LABRES.NOR2COD', ''))
+                        ->where($delServicio)));
+            })
+            ->where('LABRES.TEC3DEL', $tecnica[0])->where('LABRES.TEC3COD', $tecnica[1])
+            ->where(fn ($w) => self::whereClaves($w, $claves, 'LABRES.OPE3DEL', 'LABRES.OPE3SER', 'LABRES.OPE3COD'))
+            ->get(['LABRES.OPE3DEL', 'LABRES.OPE3SER', 'LABRES.OPE3COD', 'LABTYN.TYNCRAN']);
+
+        $out = [];
+        foreach ($filas as $f) {
+            $limites = self::limitesDeIntervalo((string) ($f->TYNCRAN ?? ''));
+            if ($limites !== null) {
+                $out[self::clave([(string) $f->OPE3DEL, (string) $f->OPE3SER, (int) $f->OPE3COD])] ??= $limites;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Límites de un intervalo de Veolab («[6,5;9,5]», «(&;250]», «(0,1;&)»), como LAB_PartesRango y
+     * LAB_LimitesNormativa: los extremos del primer intervalo que son números; vacío o «&» es
+     * infinito (null), y un extremo con cálculos («LS*1,1») tampoco se sabe aquí. null si está mal
+     * escrito o no tiene ningún extremo numérico.
+     *
+     * @return array{minimo: ?float, maximo: ?float}|null
+     */
+    public static function limitesDeIntervalo(string $intervalo): ?array
+    {
+        $texto = str_replace('*', '', $intervalo);   // LAB_SIMBOLO_RANGONORMATIVA
+        $separador = str_contains($texto, ';') ? ';' : ',';
+        $partes = [];
+        $estado = 0;   // 0 fuera de un intervalo, 1 extremo inferior, 2 extremo superior
+        $nivel = 0;
+        $comillas = false;
+        $ini = $fin = '';
+        foreach (mb_str_split($texto) as $car) {
+            if ($estado === 0) {
+                if ($car === '[' || $car === '(') {
+                    [$estado, $nivel, $comillas, $ini, $fin] = [1, 0, false, '', ''];
+                } elseif ($car === ']' || $car === ')') {
+                    return null;
+                }
+
+                continue;
+            }
+            $anadir = true;
+            if ($car === '"') {
+                $comillas = ! $comillas;
+            } elseif ($comillas) {
+                // texto de una función: tal cual
+            } elseif ($car === '(') {
+                $nivel++;
+            } elseif ($car === ')' && $nivel > 0) {
+                $nivel--;
+            } elseif (($car === ')' || $car === ']') && $nivel === 0) {
+                if ($estado !== 2) {
+                    return null;   // falta el separador entre los extremos
+                }
+                $partes[] = [trim($ini), trim($fin)];
+                $estado = 0;
+                $anadir = false;
+            } elseif ($car === $separador && $nivel === 0 && $estado === 1) {
+                $estado = 2;
+                $anadir = false;
+            }
+            if ($anadir) {
+                $estado === 1 ? $ini .= $car : $fin .= $car;
+            }
+        }
+        if ($estado !== 0 || $partes === []) {
+            return null;
+        }
+        [$minimo, $maximo] = array_map(fn ($e) => self::numeroDeExtremo($e), $partes[0]);
+
+        return $minimo === null && $maximo === null ? null : ['minimo' => $minimo, 'maximo' => $maximo];
+    }
+
+    /** Un extremo numérico de un intervalo (coma decimal; «1.000» son mil), o null. */
+    private static function numeroDeExtremo(string $extremo): ?float
+    {
+        $v = str_replace(' ', '', $extremo);
+        if (preg_match('/^[-+]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/', $v)) {
+            return (float) str_replace(['.', ','], ['', '.'], $v);
+        }
+        if (preg_match('/^[-+]?\d+([.,]\d+)?$/', $v)) {
+            return (float) str_replace(',', '.', $v);
+        }
+
+        return null;
     }
 
     /** ¿Puede ver la evolución? Hace falta ver el punto, el nombre de los parámetros y una fecha. */

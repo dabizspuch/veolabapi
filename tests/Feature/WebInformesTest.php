@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Support\VeolabAudit;
 use App\Support\VeolabWebInformes;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -449,7 +451,41 @@ class WebInformesTest extends TestCase
         $this->assertSame(['2026-10-15T09:30:00', '2026-11-02T10:00:00'], array_column($r['data']['resultados'], 'fecha'));
         // El valor de la normativa, no el límite de cuantificación (RESCLIM)
         $this->assertSame(['6,5 - 9,5', '6,5 - 9,5'], array_column($r['data']['resultados'], 'referencia'));
+        // Sin la normativa en la base (LABTYN), sin límites: no se sacan del texto
+        $this->assertSame([null, null], array_column($r['data']['resultados'], 'limites'));
         $this->assertFalse($r['meta']['truncado']);
+
+        // Los límites, del intervalo de la técnica en la normativa (LABTYN.TYNCRAN): la del resultado
+        // o, si no tiene, la de su servicio
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('LABRES', function (Blueprint $t) {
+            foreach (['SER2DEL', 'SER2COD', 'NOR2DEL', 'NOR2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+        });
+        foreach (['DEL3COD', 'SER1COD', 'NOR2DEL', 'NOR2COD'] as $c) {
+            if (! $esquema->hasColumn('LABSER', $c)) {
+                $esquema->table('LABSER', fn (Blueprint $t) => $t->string($c)->nullable());
+            }
+        }
+        $esquema->create('LABTYN', function (Blueprint $t) {
+            foreach (['TEC3DEL', 'TEC3COD', 'NOR3DEL', 'NOR3COD', 'TYNCVAL', 'TYNCRAN'] as $c) {
+                $t->string($c)->nullable();
+            }
+        });
+        $db->table('LABSER')->insert(['DEL3COD' => '', 'SER1COD' => 'S1', 'NOR2DEL' => '', 'NOR2COD' => 'RD']);
+        $db->table('LABTYN')->insert(['TEC3DEL' => '', 'TEC3COD' => 'T2', 'NOR3DEL' => '', 'NOR3COD' => 'RD', 'TYNCRAN' => '[6,5;9,5]']);
+        $db->table('LABTYN')->insert(['TEC3DEL' => '', 'TEC3COD' => 'T2', 'NOR3DEL' => '', 'NOR3COD' => 'OTRA', 'TYNCRAN' => '(&;8]']);
+        $db->table('LABRES')->where('TEC3COD', 'T2')->whereIn('OPE3COD', [1, 2])->update(['SER2DEL' => '', 'SER2COD' => 'S1']);
+        $db->table('LABRES')->where('TEC3COD', 'T2')->where('OPE3COD', 2)->update(['NOR2DEL' => '', 'NOR2COD' => 'OTRA']);
+        $r = $this->web()->getJson("/api/web/informes/operaciones/$id/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertOk()->json();
+        $this->assertSame([['minimo' => 6.5, 'maximo' => 9.5], ['minimo' => null, 'maximo' => 8]],
+            array_column($r['data']['resultados'], 'limites'));
+
+        // Sin ver el valor de referencia, tampoco sus límites
+        $db->table('ACCPER')->where('PER1COD', 5)->update(['PERCCAR' => 'RESCNOM;RESCUNI']);
+        $r = $this->web()->getJson("/api/web/informes/operaciones/$id/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertOk()->json();
+        $this->assertSame([null, null], array_column($r['data']['resultados'], 'limites'));
 
         // Sin ver el punto de muestreo, no hay evolución
         $db->table('ACCPER')->where('PER1COD', 5)->update(['PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPETREP;']);
@@ -457,6 +493,23 @@ class WebInformesTest extends TestCase
         // Ni de una operación que no puede ver
         $otra = VeolabWebInformes::id(['', 'A', 5]);
         $this->web()->getJson("/api/web/informes/operaciones/$otra/evolucion/".VeolabWebInformes::id(['', 'T2']))->assertNotFound();
+    }
+
+    public function test_limites_de_un_intervalo_como_veolab(): void
+    {
+        $l = fn (string $i) => VeolabWebInformes::limitesDeIntervalo($i);
+        $this->assertSame(['minimo' => 6.5, 'maximo' => 9.5], $l('[6,5;9,5]'));
+        $this->assertSame(['minimo' => null, 'maximo' => 250.0], $l('(&;250]'));
+        $this->assertSame(['minimo' => null, 'maximo' => 50.0], $l('(-&;50]'));
+        $this->assertSame(['minimo' => 0.1, 'maximo' => null], $l('(0,1;&)'));
+        $this->assertSame(['minimo' => 1000.0, 'maximo' => 2000.0], $l('[1.000;2.000]'));
+        $this->assertSame(['minimo' => 4.0, 'maximo' => 10.0], $l('(4,10)'));          // sin «;», la coma separa
+        $this->assertSame(['minimo' => 0.0, 'maximo' => 5.0], $l('[0;5) (7;10]'));     // el primer intervalo
+        $this->assertSame(['minimo' => 6.5, 'maximo' => null], $l('*[6,5;LS*1,1]'));  // con cálculos, ese extremo no
+        $this->assertNull($l('6,5-9,5'));                                               // texto, no un intervalo
+        $this->assertNull($l('{"Ausencia" "No detectado"}'));
+        $this->assertNull($l('[6]'));                                                   // falta el separador
+        $this->assertNull($l(''));
     }
 
     public function test_no_ve_la_ficha_de_otro_cliente_ni_de_fuera_del_rango(): void
