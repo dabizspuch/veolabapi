@@ -88,7 +88,7 @@ class WebAuthTest extends TestCase
         $this->entrar()->assertOk()->assertExactJson([
             'email'       => 'cliente@ejemplo.com',
             'nombre'      => 'Cliente Uno',
-            'laboratorio' => 'pruebas',
+            'laboratorio' => VeolabWebUser::idLaboratorio(WebUsuario::where('email', 'cliente@ejemplo.com')->first()),
             'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'razon_social' => '', 'logo' => null],
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
@@ -217,6 +217,18 @@ class WebAuthTest extends TestCase
 
         $this->web()->postJson('/api/web/logout');
         $this->entrar('otra-clave-2027')->assertOk();
+    }
+
+    public function test_cambiar_la_contrasena_en_otro_dispositivo_cierra_esta_sesion(): void
+    {
+        $this->entrar()->assertOk();
+        $this->web()->getJson('/api/web/me')->assertOk();
+
+        // Otro dispositivo cambia la contraseña
+        WebUsuario::where('email', 'cliente@ejemplo.com')->first()->forceFill(['password' => 'cambiada-en-otro-2026'])->save();
+        $this->app['auth']->forgetGuards();   // cada petición real vuelve a leer la cuenta
+
+        $this->web()->getJson('/api/web/me')->assertUnauthorized();
     }
 
     public function test_limita_los_intentos_de_login(): void

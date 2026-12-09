@@ -39,6 +39,7 @@ prueba de informe
             'LABOYD' => ['s' => ['OPE3DEL', 'OPE3SER', 'DEP3DEL'], 'i' => ['OPE3COD', 'DEP3COD']],
             'GRHEYC' => ['s' => ['EMP3DEL', 'CAR3DEL'], 'i' => ['EMP3COD', 'CAR3COD']],
             'GRHCAR' => ['s' => ['DEL3COD', 'DEP2DEL'], 'i' => ['CAR1COD', 'DEP2COD']],
+            'GRHCLI' => ['s' => ['EMP3DEL', 'CLI3DEL', 'CLI3COD'], 'i' => ['EMP3COD']],
             'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
             'LABINF' => [
                 's' => ['DEL3COD', 'INF1SER', 'INFCVAL', 'INFBVIS', 'INFBSUS', 'INFBVIC', 'INFBACR'], 'i' => ['INF1COD'],

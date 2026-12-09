@@ -597,6 +597,26 @@ class WebInformesTest extends TestCase
         $this->assertSame('F', DB::connection('dynamic')->table('LABINF')->where('INF1COD', 11)->value('INFBVIC'));
     }
 
+    public function test_el_personal_con_clientes_asociados_solo_ve_los_suyos(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['EMP2DEL' => '', 'EMP2COD' => 7]);
+        $db->table('GRHCLI')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'CLI3DEL' => '', 'CLI3COD' => 'C00002']);
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+
+        $this->assertSame(['A-5'], array_column($this->informes()->json('data'), 'codigo'));
+        $this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))->assertNotFound();
+    }
+
+    public function test_solo_sirve_como_pdf_del_informe_un_documento_pdf(): void
+    {
+        $id = VeolabWebInformes::id(['', '', 11]);
+        DB::connection('dynamic')->table('DOCFAT')->where('INF2COD', 11)->update(['FATCTIP' => 'html']);
+
+        $this->web()->get("/api/web/informes/$id/pdf")->assertNotFound();
+    }
+
     public function test_el_personal_ve_de_que_cliente_es_cada_analisis_y_filtra_por_cliente_y_punto(): void
     {
         $db = DB::connection('dynamic');

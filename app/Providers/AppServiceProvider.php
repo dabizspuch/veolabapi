@@ -32,14 +32,18 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(20)->by($request->ip()),
         ]);
 
-        // Veolab Web: 5 intentos por minuto por email e IP, y 20 por IP.
+        // Veolab Web: 5 intentos por minuto por email e IP, 20 por IP y 30 por hora a una misma cuenta
+        // desde cualquier IP (sin él, con muchas IP se prueban muchas contraseñas contra una cuenta).
+        // El email puede no ser texto (email[]=…): se trata como vacío y lo rechaza la validación.
+        $email = fn (Request $request) => is_string($e = $request->input('email')) ? mb_strtolower(trim($e)) : '';
         RateLimiter::for('web-login', fn (Request $request) => [
-            Limit::perMinute(5)->by(mb_strtolower((string) $request->input('email')).'|'.$request->ip()),
+            Limit::perMinute(5)->by($email($request).'|'.$request->ip()),
             Limit::perMinute(20)->by($request->ip()),
+            Limit::perHour(30)->by('cuenta|'.$email($request)),
         ]);
         // Enlaces por email: 3 cada 15 minutos por email (no inundar un buzón) y 10 por IP.
         RateLimiter::for('web-enlace', fn (Request $request) => [
-            Limit::perMinutes(15, 3)->by('email|'.mb_strtolower((string) $request->input('email'))),
+            Limit::perMinutes(15, 3)->by('email|'.$email($request)),
             Limit::perMinutes(15, 10)->by('ip|'.$request->ip()),
         ]);
         RateLimiter::for('web-enlace-verificar', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));

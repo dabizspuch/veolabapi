@@ -42,7 +42,13 @@ class WebAvisoController extends Controller
     public function suscribir(Request $request)
     {
         $datos = $request->validate([
-            'endpoint'    => 'required|url:https|max:500',
+            // Solo los servicios de push de los navegadores: la API hace un POST a esta dirección en
+            // cada aviso, y no debe poder apuntarse a otro servidor (ni a uno interno)
+            'endpoint'    => ['required', 'url:https', 'max:500', function ($atributo, $valor, $falla) {
+                if (! self::servicioPush((string) $valor)) {
+                    $falla('El servicio de avisos del navegador no es válido');
+                }
+            }],
             'keys.p256dh' => 'required|string|max:200',
             'keys.auth'   => 'required|string|max:100',
         ]);
@@ -55,6 +61,19 @@ class WebAvisoController extends Controller
         ]);
 
         return response()->noContent();
+    }
+
+    /** ¿Es la dirección de un servicio de push de navegador (Chrome/Edge, Firefox, Safari, Windows)? */
+    public static function servicioPush(string $endpoint): bool
+    {
+        $host = strtolower((string) parse_url($endpoint, PHP_URL_HOST));
+        foreach (['fcm.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'] as $servicio) {
+            if ($host === $servicio || str_ends_with($host, '.'.$servicio)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** DELETE /api/web/avisos/push {endpoint}: deja de enviar a este dispositivo. */

@@ -169,11 +169,17 @@ class VeolabWebInformes
             ->first(['PERNESD', 'PERNESH', 'PERCCAO', 'PERCCAR']);
 
         $cliente = (int) $usuario->USUNTIP === 1 ? [(string) $usuario->CLI2DEL, (string) $usuario->CLI2COD] : null;
+        // Un usuario cliente sin cliente no ve nada (como Documentos, Presupuestos y Facturas)
+        if ($cliente !== null && $cliente[1] === '') {
+            return null;
+        }
 
         return [
             'cliente'          => $cliente,
             // Los clientes cuyas operaciones ve: el suyo y sus subclientes (null: personal del laboratorio)
             'clientes'         => $cliente === null ? null : self::conSubclientes($cliente),
+            // Personal con clientes asociados: solo ellos y lo que no es de ningún cliente (SES_ClienteAsociado)
+            'asociados'        => (int) $usuario->USUNTIP === 0 ? self::asociados($usuario) : null,
             'delegacion'       => (string) $usuario->DEL3COD,
             'empleado'         => ($usuario->EMP2COD ?? null) !== null
                 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null,
@@ -183,6 +189,19 @@ class VeolabWebInformes
             'campos'           => self::lista((string) ($perfil->PERCCAO ?? '')),
             'campos_resultado' => self::lista((string) ($perfil->PERCCAR ?? '')),
         ];
+    }
+
+    /** Clientes asociados al empleado del usuario (GRHCLI), o null si no tiene (ve todos). */
+    public static function asociados(object $usuario): ?array
+    {
+        if ((int) ($usuario->EMP2COD ?? 0) <= 0) {
+            return null;
+        }
+        $lista = DB::connection('dynamic')->table('GRHCLI')->where('EMP3DEL', (string) $usuario->EMP2DEL)
+            ->where('EMP3COD', (int) $usuario->EMP2COD)->get(['CLI3DEL', 'CLI3COD'])
+            ->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
+
+        return $lista === [] ? null : $lista;
     }
 
     /** El cliente y sus subclientes (los que lo tienen como cliente principal), el suyo primero. */
@@ -939,6 +958,13 @@ class VeolabWebInformes
                 });
             } else {
                 self::deSuDelegacion($q, $ctx, 'DEL3COD');
+                if (($ctx['asociados'] ?? null) !== null) {
+                    $q->where(function ($w) use ($ctx) {
+                        foreach ($ctx['asociados'] as [$del, $cod]) {
+                            $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('CLI1COD', $cod));
+                        }
+                    });
+                }
             }
             $out['clientes'] = $q->get(['DEL3COD', 'CLI1COD', 'CLICNOM'])
                 ->map(fn ($c) => ['id' => self::id([(string) $c->DEL3COD, (string) $c->CLI1COD]), 'nombre' => trim((string) $c->CLICNOM) ?: (string) $c->CLI1COD])
@@ -997,6 +1023,9 @@ class VeolabWebInformes
             $clientes = $ctx['clientes'] ?? ($elegido === null ? [] : [[(string) $elegido[0], (string) $elegido[1]]]);
             if ($ctx['clientes'] !== null && $elegido !== null) {
                 $clientes = array_values(array_filter($clientes, fn ($c) => $c === [(string) $elegido[0], (string) $elegido[1]]));
+            } elseif (($ctx['asociados'] ?? null) !== null && $elegido !== null
+                && ! in_array([(string) $elegido[0], (string) $elegido[1]], $ctx['asociados'], true)) {
+                $clientes = [];
             }
             $varios = count($clientes) > 1;
             $out['puntos'] = $clientes === [] ? [] : $db->table('LABPUM as PUM')
@@ -1093,6 +1122,14 @@ class VeolabWebInformes
             if (self::hayIndiceCliente()) {
                 $q->forceIndex('CLI2COD');
             }
+        } elseif (($ctx['asociados'] ?? null) !== null) {
+            // Como el escritorio: las de sus clientes asociados y las que no tienen cliente
+            $q->where(function ($w) use ($ctx) {
+                $w->whereNull('OPE.CLI2COD')->orWhere('OPE.CLI2COD', '');
+                foreach ($ctx['asociados'] as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('OPE.CLI2DEL', $del)->where('OPE.CLI2COD', $cod));
+                }
+            });
         }
 
         [$desde, $hasta] = self::rangoEstados($ctx);
@@ -1648,7 +1685,11 @@ class VeolabWebInformes
         }
     }
 
-    /** PDF de cada informe: el documento más reciente de la carpeta de informes (10) enlazado a él. */
+    /**
+     * PDF de cada informe: el documento PDF más reciente de la carpeta de informes (10) enlazado a él.
+     * Solo PDF, como en Presupuestos y Facturas: otro tipo (html, svg) abierto en línea en el origen de
+     * la web podría ejecutar código con la sesión del cliente.
+     */
     private static function pdfs(array $informes): array
     {
         if ($informes === []) {
@@ -1656,6 +1697,7 @@ class VeolabWebInformes
         }
         $filas = DB::connection('dynamic')->table('DOCFAT')
             ->where('DIR2DEL', '')->where('DIR2COD', 10)
+            ->whereRaw('LOWER(FATCTIP) = ?', ['pdf'])
             ->where(fn ($w) => self::whereClaves($w, $informes, 'DEL3COD', 'INF2SER', 'INF2COD'))
             ->orderByDesc('FAT1COD')
             ->get(['DEL3COD', 'FAT1COD', 'FATCNOM', 'FATCNOC', 'FATCTIP', 'FATBZIP', 'VER2COD', 'INF2SER', 'INF2COD']);
@@ -1800,7 +1842,9 @@ class VeolabWebInformes
     private static function marcarVistos(array $ctx, array $informes): void
     {
         $informes = array_values(array_filter($informes));
-        if ($informes === [] || ! self::conVisto()) {
+        // Una página de otro sitio puede cargar el PDF con la cookie del cliente (un <img> o un
+        // enlace): eso no es que el cliente lo haya visto
+        if ($informes === [] || ! self::conVisto() || request()->headers->get('Sec-Fetch-Site') === 'cross-site') {
             return;
         }
         $vistos = DB::connection('dynamic')->table('LABINF')

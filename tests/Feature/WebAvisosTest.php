@@ -64,7 +64,7 @@ class WebAvisosTest extends TestCase
             'INF3COD' => 13, 'IYOBHIS' => 'F']);
     }
 
-    private function suscribir(string $endpoint = 'https://push.ejemplo.com/abc')
+    private function suscribir(string $endpoint = 'https://fcm.googleapis.com/fcm/send/abc')
     {
         return $this->web()->postJson('/api/web/avisos/push', ['endpoint' => $endpoint, 'keys' => ['p256dh' => 'clave', 'auth' => 'secreto']]);
     }
@@ -243,11 +243,14 @@ class WebAvisosTest extends TestCase
     public function test_suscripcion_push_por_dispositivo(): void
     {
         $this->suscribir('http://inseguro.ejemplo.com/x')->assertUnprocessable();
+        // Solo servicios de push de navegador: la API hace POST a esa dirección
+        $this->suscribir('https://servidor-interno.ejemplo.com/x')->assertUnprocessable();
+        $this->suscribir('https://fcm.googleapis.com.ejemplo.com/x')->assertUnprocessable();
         $this->suscribir()->assertNoContent();
         $this->suscribir()->assertNoContent();   // repetir no duplica
         $this->assertSame(1, WebPush::count());
 
-        $this->web()->deleteJson('/api/web/avisos/push', ['endpoint' => 'https://push.ejemplo.com/abc'])->assertNoContent();
+        $this->web()->deleteJson('/api/web/avisos/push', ['endpoint' => 'https://fcm.googleapis.com/fcm/send/abc'])->assertNoContent();
         $this->assertSame(0, WebPush::count());
     }
 

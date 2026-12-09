@@ -5,6 +5,7 @@ namespace App\Support;
 use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\OperacionController;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -101,7 +102,7 @@ class VeolabWebMuestreo
                 ? $db->table('LABMOT')->whereIn('DEL3COD', ['', $ctx['delegacion']])->orderBy('MOTCVAL')->pluck('MOTCVAL')
                     ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
                 : [],
-            'recolectores' => $ctx['organiza'] ? self::recolectores() : [],
+            'recolectores' => $ctx['organiza'] ? self::recolectores($ctx) : [],
         ];
     }
 
@@ -330,6 +331,22 @@ class VeolabWebMuestreo
      */
     public static function tomar(array $ctx, string $id, array $datos, int $idioma): ?string
     {
+        return self::conUuid((string) $datos['uuid'], fn () => self::tomarSinBloqueo($ctx, $id, $datos, $idioma));
+    }
+
+    /**
+     * Una toma cada vez por uuid: dos envíos casi a la vez (un reintento con mala cobertura, dos
+     * pestañas) esperan uno al otro, y el segundo encuentra la operación del primero (OPECUUI).
+     */
+    private static function conUuid(string $uuid, \Closure $hacer): ?string
+    {
+        $clave = 'web.toma.'.DB::connection('dynamic')->getDatabaseName().'.'.$uuid;
+
+        return Cache::lock($clave, 60)->block(20, $hacer);
+    }
+
+    private static function tomarSinBloqueo(array $ctx, string $id, array $datos, int $idioma): ?string
+    {
         if (! $ctx['escribe']) {
             return null;
         }
@@ -386,6 +403,11 @@ class VeolabWebMuestreo
      */
     public static function nuevaToma(array $ctx, array $datos, int $idioma): ?string
     {
+        return self::conUuid((string) $datos['uuid'], fn () => self::nuevaTomaSinBloqueo($ctx, $datos, $idioma));
+    }
+
+    private static function nuevaTomaSinBloqueo(array $ctx, array $datos, int $idioma): ?string
+    {
         if (! $ctx['escribe'] || $ctx['empleado'] === null) {
             return null;
         }
@@ -432,6 +454,9 @@ class VeolabWebMuestreo
     {
         $db = DB::connection('dynamic');
         $consulta = $db->table('SINCLI');
+        if ($ctx['delegacion'] !== '') {
+            $consulta->whereIn('DEL3COD', ['', $ctx['delegacion']]);
+        }
         if (Schema::connection('dynamic')->hasColumn('SINCLI', 'CLIBBAJ')) {
             $consulta->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'));
         }
@@ -487,6 +512,9 @@ class VeolabWebMuestreo
             ->join('SINCLI as c', fn ($j) => $j->on('c.DEL3COD', '=', 'p.DEL3COD')->on('c.CLI1COD', '=', 'p.CLI3COD'))
             ->whereNotNull('p.PUMCLAT')->where('p.PUMCLAT', '<>', '')->whereNotNull('p.PUMCLON')->where('p.PUMCLON', '<>', '')
             ->where(fn ($w) => $w->whereNull('p.PUMBBAJ')->orWhere('p.PUMBBAJ', '<>', 'T'));
+        if ($ctx['delegacion'] !== '') {
+            $consulta->whereIn('p.DEL3COD', ['', $ctx['delegacion']]);
+        }
         $asociados = self::asociados($ctx);
         if ($asociados !== null) {
             $consulta->where(function ($w) use ($asociados) {
@@ -650,7 +678,7 @@ class VeolabWebMuestreo
     /** Clientes asociados al empleado (SES_ClienteAsociado), o null si puede con todos. */
     private static function asociados(array $ctx): ?array
     {
-        if ($ctx['empleado'] === null || $ctx['organiza']) {
+        if ($ctx['empleado'] === null) {
             return null;
         }
         $lista = DB::connection('dynamic')->table('GRHCLI')->where('EMP3DEL', $ctx['empleado'][0])->where('EMP3COD', $ctx['empleado'][1])
@@ -663,7 +691,8 @@ class VeolabWebMuestreo
     {
         $asociados = self::asociados($ctx);
 
-        return DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->exists()
+        return self::deSuDelegacion($ctx, $cliente[0])
+            && DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->exists()
             && ($asociados === null || in_array([$cliente[0], $cliente[1]], $asociados, true));
     }
 
@@ -1008,8 +1037,15 @@ class VeolabWebMuestreo
     /** ¿Puede ver (y, con permiso de escritura, tocar) lo de ese recolector? */
     private static function puedeVer(array $ctx, array $recolector): bool
     {
-        return $ctx['organiza'] || ($ctx['empleado'] !== null && $ctx['empleado'][0] === (string) $recolector[0]
+        return ($ctx['organiza'] && self::deSuDelegacion($ctx, (string) $recolector[0]))
+            || ($ctx['empleado'] !== null && $ctx['empleado'][0] === (string) $recolector[0]
             && $ctx['empleado'][1] === (int) $recolector[1]);
+    }
+
+    /** Lo de su delegación o lo común (''), como el resto de la web; sin delegación, todo. */
+    private static function deSuDelegacion(array $ctx, string $delegacion): bool
+    {
+        return $ctx['delegacion'] === '' || $delegacion === '' || $delegacion === $ctx['delegacion'];
     }
 
     /** Recolector cuya ruta se pide: otro solo para quien organiza. */
@@ -1036,9 +1072,12 @@ class VeolabWebMuestreo
     }
 
     /** Empleados que pueden recoger (de alta), para elegir de quién es la ruta. */
-    private static function recolectores(): array
+    private static function recolectores(array $ctx): array
     {
         $q = DB::connection('dynamic')->table('GRHEMP');
+        if ($ctx['delegacion'] !== '') {
+            $q->whereIn('DEL3COD', ['', $ctx['delegacion']]);
+        }
         if (Schema::connection('dynamic')->hasColumn('GRHEMP', 'EMPBBAJ')) {
             $q->where(fn ($w) => $w->whereNull('EMPBBAJ')->orWhere('EMPBBAJ', '<>', 'T'));
         }

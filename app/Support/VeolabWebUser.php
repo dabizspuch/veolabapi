@@ -129,6 +129,12 @@ class VeolabWebUser
     }
 
     /** Respuesta de GET /api/web/me (y del login): lo que necesita la web. */
+    /** Identificador estable del laboratorio de la cuenta que no revela su usuario de la API. */
+    public static function idLaboratorio(WebUsuario $cuenta): string
+    {
+        return substr(hash_hmac('sha256', 'laboratorio|'.$cuenta->laboratorio->id, (string) config('app.key')), 0, 20);
+    }
+
     public static function datos(WebUsuario $cuenta, object $usuario): array
     {
         $db = DB::connection('dynamic');
@@ -151,7 +157,9 @@ class VeolabWebUser
         return [
             'email'             => $cuenta->email,
             'nombre'            => (string) ($usuario->USUCNOM ?: $usuario->USU1COD),
-            'laboratorio'       => $cuenta->laboratorio->name,
+            // Identificador opaco del laboratorio (la web lo usa como clave de lo que guarda en el
+            // dispositivo); nunca users.name, que es el usuario con el que se entra con su token
+            'laboratorio'       => self::idLaboratorio($cuenta),
             // nombre: el interno de la delegación; razon_social: el que la web enseña al cliente (vacía
             // si no la tiene); logo: versión del logotipo (para la caché de la web) o null si no tiene
             'delegacion'        => [

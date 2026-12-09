@@ -86,6 +86,10 @@ class VeolabWebSolicitudes
 
         $tipo = (int) $usuario->USUNTIP;
         $cliente = $tipo === 1 ? [(string) $usuario->CLI2DEL, (string) $usuario->CLI2COD] : null;
+        // Un usuario cliente sin cliente no ve nada (como Documentos, Presupuestos y Facturas)
+        if ($cliente !== null && $cliente[1] === '') {
+            return null;
+        }
         $perfil = $db->table('ACCPER')->where('DEL3COD', $perfilDel)->where('PER1COD', $perfilCod)->first(['PERBPRE']);
 
         // Personal con clientes asociados: solo los suyos (SES_ClienteAsociado; sin ausencias)

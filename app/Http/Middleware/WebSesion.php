@@ -24,6 +24,9 @@ use Illuminate\Support\Facades\Auth;
  * Con la conexión abre también, si falta, su sesión en el registro de cambios
  * de Veolab (VeolabWebRegistro).
  *
+ * Cambiar la contraseña cierra las demás sesiones de la cuenta: cada sesión guarda una huella de
+ * la contraseña con la que se abrió y deja de valer si ya no coincide.
+ *
  * Deja en la petición:
  *  - web_cuenta:  la cuenta (WebUsuario)
  *  - web_usuario: su fila de ACCUSU (perfil, tipo, cliente, empleado)
@@ -33,6 +36,8 @@ class WebSesion
     public const SIN_LICENCIAS = 'No quedan licencias libres en el laboratorio';
 
     private const CLAVE = 'web_conexion';
+
+    private const HUELLA = 'web_clave';
 
     public function handle(Request $request, Closure $next)
     {
@@ -44,7 +49,8 @@ class WebSesion
 
         try {
             $usuario = VeolabWebUser::comprobar($cuenta);
-            $error = $usuario ? $this->mantenerConexion($request, $cuenta, $usuario) : 'No autenticado';
+            $error = ! self::claveVigente($request, $cuenta) ? 'La sesión se ha cerrado porque la contraseña ha cambiado'
+                : ($usuario ? $this->mantenerConexion($request, $cuenta, $usuario) : 'No autenticado');
         } catch (\Exception $e) {
             return ServerError::response('web conexión BD '.$cuenta->laboratorio?->name, $e, 'No se ha podido conectar con la base de datos del laboratorio');
         }
@@ -68,6 +74,30 @@ class WebSesion
         VeolabWebRegistro::abrir($request, $cuenta, $usuario, self::conexionGuardada($request));
 
         return $next($request);
+    }
+
+    /** Guarda en la sesión la huella de la contraseña actual de la cuenta. */
+    public static function guardarHuella(Request $request, WebUsuario $cuenta): void
+    {
+        $request->session()->put(self::HUELLA, self::huella($cuenta));
+    }
+
+    /** ¿Sigue siendo la contraseña con la que se abrió la sesión? Una sesión sin huella la toma ahora. */
+    private static function claveVigente(Request $request, WebUsuario $cuenta): bool
+    {
+        $guardada = $request->session()->get(self::HUELLA);
+        if (! is_string($guardada)) {
+            self::guardarHuella($request, $cuenta);
+
+            return true;
+        }
+
+        return hash_equals($guardada, self::huella($cuenta));
+    }
+
+    private static function huella(WebUsuario $cuenta): string
+    {
+        return hash_hmac('sha256', (string) $cuenta->getAuthPassword(), (string) config('app.key'));
     }
 
     /** Abre la conexión si falta y anota el latido. Devuelve el error que cierra la sesión, o null. */

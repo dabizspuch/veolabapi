@@ -108,17 +108,22 @@ class WebAuthController extends Controller
         }
 
         $email = mb_strtolower(trim($request->input('email')));
-        try {
-            // Sin cuenta todavía: se crea sola si el email es el de un único usuario de Veolab
-            $cuenta = WebUsuario::where('email', $email)->first() ?? VeolabWebUser::localizarPorEmail($email);
-            if ($cuenta && VeolabWebUser::comprobar($cuenta)) {
-                $token = WebEnlace::crear($cuenta, $request->boolean('remember'), (int) config('veolab.web.enlace_minutos'));
-                Mail::to($cuenta->email)->send(new WebEnlaceMail($token));
+        $recordar = $request->boolean('remember');
+        // Después de responder: el tiempo de respuesta no delata si la cuenta existe (buscarla en
+        // cada laboratorio y enviar el correo tarda) y un email desconocido no retiene la petición
+        defer(function () use ($email, $recordar) {
+            try {
+                // Sin cuenta todavía: se crea sola si el email es el de un único usuario de Veolab
+                $cuenta = WebUsuario::where('email', $email)->first() ?? VeolabWebUser::localizarPorEmail($email);
+                if ($cuenta && VeolabWebUser::comprobar($cuenta)) {
+                    $token = WebEnlace::crear($cuenta, $recordar, (int) config('veolab.web.enlace_minutos'));
+                    Mail::to($cuenta->email)->send(new WebEnlaceMail($token));
+                }
+            } catch (\Throwable $e) {
+                // El error se registra, pero la respuesta no cambia: no debe delatar la cuenta
+                ServerError::log('web enlace', $e);
             }
-        } catch (\Throwable $e) {
-            // El error se registra, pero la respuesta no cambia: no debe delatar la cuenta
-            ServerError::log('web enlace', $e);
-        }
+        });
 
         return response()->json(['message' => 'Si el email tiene acceso, recibirá un enlace para entrar'], 202);
     }
@@ -163,6 +168,8 @@ class WebAuthController extends Controller
         $cuenta->setRememberToken(Str::random(60));
         $cuenta->save();
         $request->session()->regenerate();
+        // Las demás sesiones abiertas de la cuenta se cierran en su siguiente petición (WebSesion)
+        WebSesion::guardarHuella($request, $cuenta);
 
         return response()->noContent();
     }
@@ -216,6 +223,7 @@ class WebAuthController extends Controller
 
         Auth::guard('web_usuario')->login($cuenta, $recordar);
         $request->session()->regenerate();
+        WebSesion::guardarHuella($request, $cuenta);
         WebSesion::guardarConexion($request, $cuenta, $conexion);
         VeolabWebRegistro::abrir($request, $cuenta, $usuario, $conexion);
         $cuenta->forceFill(['ultimo_acceso' => now()])->save();

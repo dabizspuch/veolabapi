@@ -41,6 +41,9 @@ class VeolabDocuments
     /** Tamaño de trozo de Veolab (Database.bas, DBS_MAX_BUFFER_BLOB). */
     public const BLOCK_SIZE = 65534;
 
+    /** Tipos que se pueden abrir en línea: el navegador los muestra sin ejecutar nada. */
+    private const INLINE_SAFE = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
+
     /** Tabla de las carpetas generales (sin entidad) y de las plantillas. */
     public const GENERAL = 'ZZZDIR';
     public const TEMPLATES = 'PLAPLA';
@@ -534,6 +537,10 @@ class VeolabDocuments
         }
 
         $fileName = str_replace(['/', '\\'], '_', self::fullName((string) $document->FATCNOM, $document->FATCTIP));
+        // En línea solo los tipos que el navegador no ejecuta (PDF e imágenes); el resto, html o svg
+        // incluidos, siempre como descarga y aislado, para que no corra en el origen de la web
+        $extension = strtolower(trim((string) $document->FATCTIP));
+        $inline = $inline && in_array($extension, self::INLINE_SAFE, true);
         $headers = [
             'Content-Type'        => self::mimeType((string) $document->FATCTIP),
             'Content-Disposition' => HeaderUtils::makeDisposition(
@@ -543,6 +550,9 @@ class VeolabDocuments
             ),
             'X-Content-Type-Options' => 'nosniff',
         ];
+        if ($extension !== 'pdf') {
+            $headers['Content-Security-Policy'] = 'sandbox';
+        }
 
         return new StreamedResponse(function () use ($emit, $zipPath, $document) {
             $output = fopen('php://output', 'wb');
