@@ -1,0 +1,1072 @@
+<?php
+
+namespace App\Support;
+
+use App\Exceptions\BusinessRuleException;
+use App\Http\Controllers\OperacionController;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Muestreo de Veolab Web (/api/web/muestreo): el trabajo de campo de un técnico, con las piezas
+ * de Veolab 3.1 y el vocabulario del trabajo, no el de las tablas.
+ *
+ *  - Visita: una recogida (LABRCG) del técnico ese día o, para las muestras previstas sueltas
+ *    (fechas de planificación sin recogida), el cliente de ese día, que se deduce.
+ *  - Muestra: una fecha de planificación (LABFEP) o una operación no programada de la recogida.
+ *    Pendiente: sin operación, o con la operación generada de antemano (estado 0) y sin fecha de
+ *    recogida. Tomada: con operación tomada (fecha de recogida o ya recibida). No tomada: la fecha
+ *    anulada (FEPCEST = 'N', con motivo) o la operación anulada.
+ *  - Ruta del día: las recogidas del técnico con esa fecha (RCGDFEC), en su orden (RCGNORD), y sus
+ *    muestras sueltas de ese día, en las que el recolector es el de la fecha o, si no tiene, el de
+ *    su planificación (VeolabPlanningDates::listBetween). Las plantillas no son muestras previstas.
+ *
+ * Quién: un empleado con acceso a Muestreo (LAB_MUE) y su ficha de empleado (ACCUSU.EMP2*) ve lo
+ * suyo. Con acceso al planificador (LAB_PLA, módulo PLA) organiza: ve la ruta de cualquier
+ * recolector y puede actuar en ella. Escribir exige modificar (escritura) en Muestreo.
+ * Necesita la estructura de Veolab Web de la base (recogidas y estado de las fechas).
+ */
+class VeolabWebMuestreo
+{
+    public const PENDIENTE = 'pendiente';
+
+    public const TOMADA = 'tomada';
+
+    public const NO_TOMADA = 'no_tomada';
+
+    /** Máximo de muestras previstas de un día que se leen (protección). */
+    private const MAXIMO_DIA = 500;
+
+    /**
+     * Contexto del usuario, o null si no puede usar el muestreo: empleado (o null si su usuario no
+     * tiene ficha de empleado), si organiza, si escribe y la etiqueta para la auditoría.
+     */
+    public static function contexto(object $usuario): ?array
+    {
+        if ((int) ($usuario->USUNTIP ?? 1) !== 0 || ! self::estructura()) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $permiso = fn (string $funcion) => (int) ($db->table('ACCPYF')->where('DEL3COD', (string) ($usuario->PER2DEL ?? ''))
+            ->where('PER3COD', (int) ($usuario->PER2COD ?? 0))->where('FUN3COD', $funcion)->value('PYFNACC') ?? 0);
+        $muestreo = VeolabPermissions::access($permiso('LAB_MUE'));
+        if ($muestreo === null) {
+            return null;
+        }
+        $organiza = VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'PLA')
+            && VeolabPermissions::access($permiso('LAB_PLA')) !== null;
+        $empleado = (int) ($usuario->EMP2COD ?? 0) > 0 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null;
+
+        return [
+            'empleado' => $empleado,
+            'organiza' => $organiza,
+            'escribe' => $muestreo === 'E',
+            'delegacion' => (string) $usuario->DEL3COD,
+            'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
+        ];
+    }
+
+    /** ¿Tiene la base la estructura del muestreo (Veolab 3, recogidas)? */
+    public static function estructura(): bool
+    {
+        static $cache = [];
+        $bd = DB::connection('dynamic')->getDatabaseName();
+
+        return $cache[$bd] ??= VeolabVersion::isV3() && Schema::connection('dynamic')->hasTable('LABRCG')
+            && Schema::connection('dynamic')->hasColumn('LABFEP', 'FEPCEST');
+    }
+
+    /** Datos para empezar: el técnico, si organiza, los motivos y, para quien organiza, los recolectores. */
+    public static function inicio(array $ctx): array
+    {
+        $db = DB::connection('dynamic');
+        $empleado = $ctx['empleado'] === null ? null : self::empleado($ctx['empleado']);
+
+        return [
+            'empleado' => $empleado,
+            'organiza' => $ctx['organiza'],
+            'escribe' => $ctx['escribe'],
+            'motivos' => Schema::connection('dynamic')->hasTable('LABMOT')
+                ? $db->table('LABMOT')->whereIn('DEL3COD', ['', $ctx['delegacion']])->orderBy('MOTCVAL')->pluck('MOTCVAL')
+                    ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
+                : [],
+            'recolectores' => $ctx['organiza'] ? self::recolectores() : [],
+        ];
+    }
+
+    /**
+     * Ruta de un día (Y-m-d): las visitas del recolector, en orden. Quien organiza puede pedir la de
+     * otro ($empleadoId); si no, la suya. null si no hay de quién (usuario sin ficha de empleado).
+     */
+    public static function ruta(array $ctx, string $fecha, ?string $empleadoId): ?array
+    {
+        $empleado = self::recolectorPedido($ctx, $empleadoId);
+        if ($empleado === null) {
+            return null;
+        }
+        $visitas = array_merge(self::visitasRecogidas($empleado, $fecha), self::visitasSueltas($empleado, $fecha));
+
+        return [
+            'fecha' => $fecha,
+            'empleado' => self::empleado($empleado),
+            'visitas' => $visitas,
+        ];
+    }
+
+    /** Una visita con sus muestras, o null si no existe o no es del usuario. */
+    public static function visita(array $ctx, string $id): ?array
+    {
+        $clave = self::claveVisita($id);
+        if ($clave === null) {
+            return null;
+        }
+        if ($clave[0] === 'R') {
+            $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+            if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+                return null;
+            }
+
+            return self::visitaRecogida($recogida, true);
+        }
+        // Cliente de un día: [C, recolector del, recolector cod, cliente del, cliente cod, fecha]
+        [, $empDel, $empCod, $cliDel, $cliCod, $fecha] = $clave;
+        if (! self::puedeVer($ctx, [$empDel, $empCod])) {
+            return null;
+        }
+        foreach (self::visitasSueltas([$empDel, $empCod], $fecha, true) as $v) {
+            if ($v['cliente']['delegacion'] === $cliDel && $v['cliente']['codigo'] === $cliCod) {
+                return $v;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * «No se pudo tomar»: la fecha de planificación queda no realizada con su motivo (y, si las hay,
+     * las observaciones del técnico) y la hora del intento. Solo muestras previstas sin operación.
+     */
+    public static function noTomada(array $ctx, string $id, string $motivo, ?string $observaciones, ?string $cuando = null): bool
+    {
+        $fecha = self::fechaDeMuestra($ctx, $id);
+        if ($fecha === null) {
+            return false;
+        }
+        // La hora del intento: la del dispositivo (pudo marcarlo sin conexión) o ahora
+        $cuando = (new \DateTimeImmutable($cuando ?? now()->format('Y-m-d H:i:s')))->format('Y-m-d H:i:s');
+        DB::connection('dynamic')->transaction(function () use ($ctx, $fecha, $motivo, $observaciones, $cuando) {
+            VeolabPlanningDates::annul((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD, $motivo, $cuando, $ctx['actor']);
+            if ($observaciones !== null && trim($observaciones) !== '') {
+                VeolabPlanningDates::updateDetails((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD,
+                    ['observaciones' => mb_substr(trim($observaciones), 0, 255)], $ctx['actor']);
+            }
+        });
+
+        return true;
+    }
+
+    /** Deshace «No se pudo tomar»: la muestra vuelve a estar pendiente. */
+    public static function deshacerNoTomada(array $ctx, string $id): bool
+    {
+        $fecha = self::fechaDeMuestra($ctx, $id, true);
+        if ($fecha === null) {
+            return false;
+        }
+        DB::connection('dynamic')->transaction(fn () => VeolabPlanningDates::markGenerated((string) $fecha->PLO3DEL,
+            (int) $fecha->PLO3COD, (int) $fecha->FEP1COD, false, $ctx['actor']));
+
+        return true;
+    }
+
+    /**
+     * Datos de la visita en su recogida: llegada, salida (fecha y hora), quién firma por el cliente
+     * y la posición al llegar. Solo las visitas que son recogidas.
+     */
+    public static function actualizarVisita(array $ctx, string $id, array $datos): bool
+    {
+        $clave = self::claveVisita($id);
+        if ($clave === null || $clave[0] !== 'R' || ! $ctx['escribe']) {
+            return false;
+        }
+        $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+        if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+            return false;
+        }
+        $campos = array_intersect_key($datos, array_flip(['llegada', 'salida', 'firma', 'latitud', 'longitud']));
+        if (isset($campos['firma'])) {
+            $campos['firma'] = mb_substr(trim((string) $campos['firma']), 0, 100);
+        }
+        foreach (['latitud', 'longitud'] as $c) {
+            if (isset($campos[$c])) {
+                $campos[$c] = mb_substr((string) $campos[$c], 0, 20);
+            }
+        }
+        DB::connection('dynamic')->transaction(fn () => VeolabCollections::update($clave[1], $clave[2], $clave[3], $campos, $ctx['actor']));
+
+        return true;
+    }
+
+    /**
+     * Campos de la toma: los de la pestaña Recolección (campos fijos, como los configura el
+     * laboratorio en «Campos») y los autodefinibles de operación, en su orden. Obligatorio = lo
+     * exige Veolab para recibir la muestra (LABCON.CONCCAO): se avisa, no se impide.
+     */
+    public static function campos(array $ctx, int $idioma): array
+    {
+        $db = DB::connection('dynamic');
+        $delegaciones = array_unique(['', $ctx['delegacion']]);
+        $filas = $db->table('LABAUT')->where('AUTCTIP', 'O')->whereIn('DEL3COD', $delegaciones)
+            ->where(fn ($w) => $w->whereNull('AUTBCAT')->orWhere('AUTBCAT', '<>', 'T'))
+            ->orderBy('DEL3COD')->orderBy('AUTNORD')->orderBy('AUT1COD')
+            ->get(['DEL3COD', 'AUT1COD', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTNORD']);
+        $obligatorios = array_flip(array_filter(array_map('trim', explode(';',
+            (string) $db->table('LABCON')->where('CON1COD', 1)->value('CONCCAO')))));
+
+        // Campos fijos: la fila de la delegación manda sobre la común; sin fila, como Veolab (los
+        // nuevos de la 3.0 ocultos mientras no se configuren)
+        $config = [];
+        foreach ($filas as $f) {
+            if ($f->AUTCTDD === 'X') {
+                $config[strtoupper(trim((string) $f->AUTCFOR))] = $f;
+            }
+        }
+        $nombres = VeolabLanguage::texts(array_map(fn ($c) => 'CAM_LABOPE'.$c, array_keys(self::CAMPOS_FIJOS)), $idioma);
+        $campos = [];
+        $posicion = 0;
+        foreach (self::CAMPOS_FIJOS as $columna => $parametro) {
+            $posicion++;
+            $f = $config[$columna] ?? null;
+            $oculto = $f ? $f->AUTBBAJ === 'T' : in_array($columna, VeolabCustomFields::RECOLLECTION_FIELDS, true);
+            if ($oculto) {
+                continue;
+            }
+            $predeterminado = trim((string) ($f->AUTCPRE ?? ''));
+            $campos[] = [
+                'id' => 'F:'.$columna,
+                'nombre' => $nombres['CAM_LABOPE'.$columna] ?? $columna,
+                'tipo' => match (substr($columna, 3, 1)) {
+                    'D' => 'fecha', 'N' => 'numero', default => 'texto'
+                },
+                'opciones' => self::sugerencias($columna),
+                'libre' => true,
+                'obligatorio' => isset($obligatorios[$columna]),
+                'predeterminado' => str_starts_with($predeterminado, '=') ? '' : $predeterminado,
+                '_orden' => [$f && $f->AUTNORD !== null ? (int) $f->AUTNORD : 100000 + $posicion, 0],
+            ];
+        }
+        // Autodefinibles en vigor (los de la delegación prevalecen por nombre), salvo ficheros
+        $porNombre = [];
+        foreach ($filas as $f) {
+            if ($f->AUTCTDD === 'X' || $f->AUTCTDD === 'F' || $f->AUTBBAJ === 'T') {
+                continue;
+            }
+            $porNombre[mb_strtolower(trim((string) $f->AUTCNOM))] = $f;
+        }
+        foreach ($porNombre as $f) {
+            $predeterminado = trim((string) ($f->AUTCPRE ?? ''));
+            $opciones = [];
+            if ($f->AUTCTDD === 'S') {
+                $lista = (string) $f->AUTCFOR;
+                $opciones = array_values(array_filter(array_map('trim', explode(str_contains($lista, ';') ? ';' : ',', $lista)), fn ($v) => $v !== ''));
+            }
+            $campos[] = [
+                'id' => 'A:'.trim((string) $f->AUTCNOM),
+                'nombre' => trim((string) $f->AUTCNOM),
+                'tipo' => match ((string) $f->AUTCTDD) {
+                    'N' => 'numero', 'D', 'V' => 'fecha', 'S' => 'lista', 'E' => 'extenso', default => 'texto'
+                },
+                'opciones' => $opciones,
+                'libre' => true, // el seleccionable de Veolab admite texto libre
+                'obligatorio' => isset($obligatorios['AU_'.$f->DEL3COD.'_'.(int) $f->AUT1COD.'.OYACVAL']),
+                'predeterminado' => str_starts_with($predeterminado, '=') ? '' : $predeterminado,
+                '_orden' => [$f->AUTNORD !== null ? (int) $f->AUTNORD : 200000, 1],
+            ];
+        }
+        usort($campos, fn ($a, $b) => $a['_orden'] <=> $b['_orden']);
+
+        return array_map(fn ($c) => array_diff_key($c, ['_orden' => 1]), $campos);
+    }
+
+    /**
+     * Toma una muestra: genera su operación desde la fecha prevista o completa la que ya existe
+     * (generada de antemano o no programada), siempre en estado registrada, con la fecha y hora
+     * de la toma, el recolector, la posición, los campos de la toma y el uuid del dispositivo.
+     * Repetir la misma toma (mismo uuid) no hace nada más. Devuelve el código de la operación o
+     * null si la muestra no existe, no es del usuario o ya está tomada.
+     *
+     * @throws BusinessRuleException
+     */
+    public static function tomar(array $ctx, string $id, array $datos, int $idioma): ?string
+    {
+        if (! $ctx['escribe']) {
+            return null;
+        }
+        if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
+            return $hecha;
+        }
+        $clave = self::claveMuestra($id);
+        if ($clave === null) {
+            return null;
+        }
+        $operacion = self::datosOperacion($ctx, $datos, $idioma);
+
+        if ($clave[0] === 'F') {
+            [, $del, $plo, $fep] = $clave;
+            $fecha = self::fechaDeMuestra($ctx, $id, false, true);
+            if ($fecha === null) {
+                return null;
+            }
+            if ($fecha->FEPBCOM !== 'T') {
+                return self::conOperaciones($ctx, fn ($c) => $c->generateFromPlanning(self::peticion('POST', [],
+                    ['delegacion' => $del, 'codigo' => $plo, 'fecha' => $fep, 'operacion' => $operacion])));
+            }
+            $op = DB::connection('dynamic')->table('LABOPE')->where('PLO2DEL', $del)->where('PLO2COD', $plo)->where('FEP2COD', $fep)
+                ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPENEST', 'OPETREC', 'OPEBANU', 'OPECUUI']);
+        } else {
+            [, $del, $ser, $cod] = $clave;
+            $op = DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $del)->where('OPE1SER', $ser)->where('OPE1COD', $cod)
+                ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPENEST', 'OPETREC', 'OPEBANU', 'OPECUUI', 'EMP2DEL', 'EMP2COD', 'RCG2DEL', 'RCG2SER', 'RCG2COD']);
+            if ($op !== null && ! self::puedeVer($ctx, self::recolectorDeOperacion($op))) {
+                return null;
+            }
+        }
+        if ($op === null || $op->OPEBANU === 'T' || (int) $op->OPENEST >= 1 || $op->OPETREC !== null
+            || trim((string) ($op->OPECUUI ?? '')) !== '') {
+            return null;
+        }
+        $uuid = $operacion['uuid'];
+        unset($operacion['uuid']);
+        $codigo = self::conOperaciones($ctx, fn ($c) => $c->update(self::peticion('PUT',
+            ['delegacion' => (string) $op->DEL3COD, 'serie' => (string) $op->OPE1SER, 'codigo' => (int) $op->OPE1COD], $operacion)),
+            [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD]);
+        // El uuid de una operación ya creada no se cambia por la API general: se anota aparte
+        DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $op->DEL3COD)->where('OPE1SER', $op->OPE1SER)
+            ->where('OPE1COD', $op->OPE1COD)->where(fn ($q) => $q->whereNull('OPECUUI')->orWhere('OPECUUI', ''))->update(['OPECUUI' => $uuid]);
+
+        return $codigo;
+    }
+
+    /**
+     * Nueva toma, sin programar: operación registrada del cliente (y punto) con los datos de la
+     * toma; en una visita que es una recogida, entra en ella como muestra no programada.
+     *
+     * @throws BusinessRuleException
+     */
+    public static function nuevaToma(array $ctx, array $datos, int $idioma): ?string
+    {
+        if (! $ctx['escribe'] || $ctx['empleado'] === null) {
+            return null;
+        }
+        if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
+            return $hecha;
+        }
+        $cliente = self::decodificar((string) $datos['cliente']);
+        if (! is_array($cliente) || count($cliente) !== 2 || ! is_string($cliente[0]) || ! is_string($cliente[1])
+            || ! self::clientePermitido($ctx, $cliente)) {
+            return null;
+        }
+        $operacion = self::datosOperacion($ctx, $datos, $idioma) + [
+            'delegacion' => $ctx['delegacion'],
+            'tipo' => 'E',
+            'cliente_delegacion' => $cliente[0],
+            'cliente_codigo' => $cliente[1],
+        ];
+        if (! empty($datos['punto'])) {
+            $punto = (int) $datos['punto'];
+            if (! DB::connection('dynamic')->table('LABPUM')->where('DEL3COD', $cliente[0])->where('CLI3COD', $cliente[1])->where('PUM1COD', $punto)->exists()) {
+                return null;
+            }
+            $operacion['punto_muestreo_codigo'] = $punto;
+        }
+        if (! empty($datos['descripcion'])) {
+            $operacion['descripcion'] = mb_substr(trim((string) $datos['descripcion']), 0, 255);
+        }
+        if (! empty($datos['visita'])) {
+            $visita = self::claveVisita((string) $datos['visita']);
+            if ($visita !== null && $visita[0] === 'R') {
+                $recogida = VeolabCollections::find($visita[1], $visita[2], $visita[3]);
+                if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+                    return null;
+                }
+                $operacion += ['recogida_delegacion' => $visita[1], 'recogida_serie' => $visita[2], 'recogida_codigo' => $visita[3]];
+            }
+        }
+
+        return self::conOperaciones($ctx, fn ($c) => $c->store(self::peticion('POST', [], $operacion)));
+    }
+
+    /** Clientes para una nueva toma: por nombre o código, los asociados al empleado si los tiene. */
+    public static function clientes(array $ctx, string $q): array
+    {
+        $db = DB::connection('dynamic');
+        $consulta = $db->table('SINCLI');
+        if (Schema::connection('dynamic')->hasColumn('SINCLI', 'CLIBBAJ')) {
+            $consulta->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'));
+        }
+        $asociados = self::asociados($ctx);
+        if ($asociados !== null) {
+            $consulta->where(function ($w) use ($asociados) {
+                foreach ($asociados as [$del, $cod]) {
+                    $w->orWhere(fn ($x) => $x->where('DEL3COD', $del)->where('CLI1COD', $cod));
+                }
+            });
+        }
+        $q = trim($q);
+        if ($q !== '') {
+            $like = '%'.addcslashes($q, '\\%_').'%';
+            $consulta->where(fn ($w) => $w->where('CLICNOM', 'like', $like)->orWhere('CLI1COD', 'like', $like));
+        }
+
+        return $consulta->orderBy('CLICNOM')->limit(30)->get(['DEL3COD', 'CLI1COD'])
+            ->map(fn ($c) => self::cliente((string) $c->DEL3COD, (string) $c->CLI1COD))
+            ->all();
+    }
+
+    /** Puntos de muestreo en vigor de un cliente, o null si el cliente no está permitido. */
+    public static function puntosCliente(array $ctx, string $clienteId): ?array
+    {
+        $cliente = self::decodificar($clienteId);
+        if (! is_array($cliente) || count($cliente) !== 2 || ! is_string($cliente[0]) || ! is_string($cliente[1])
+            || ! self::clientePermitido($ctx, $cliente)) {
+            return null;
+        }
+        $filas = DB::connection('dynamic')->table('LABPUM')->where('DEL3COD', $cliente[0])->where('CLI3COD', $cliente[1])
+            ->where(fn ($w) => $w->whereNull('PUMBBAJ')->orWhere('PUMBBAJ', '<>', 'T'))
+            ->where(fn ($w) => $w->whereNull('PUMBCAT')->orWhere('PUMBCAT', '<>', 'T'))
+            ->orderBy('PUMCDES')->limit(500)->get(['PUM1COD', 'PUMCDES', 'PUMCUBI', 'PUMCLAT', 'PUMCLON']);
+
+        return $filas->map(fn ($p) => [
+            'codigo' => (int) $p->PUM1COD,
+            'nombre' => trim((string) $p->PUMCDES) ?: (string) $p->PUM1COD,
+            'ubicacion' => trim((string) $p->PUMCUBI) ?: null,
+            'latitud' => self::coordenada($p->PUMCLAT),
+            'longitud' => self::coordenada($p->PUMCLON),
+        ])->all();
+    }
+
+    /** Puntos de muestreo con posición más cercanos (en metros) a donde está el técnico. */
+    public static function puntosCerca(array $ctx, float $lat, float $lng): array
+    {
+        $db = DB::connection('dynamic');
+        $consulta = $db->table('LABPUM as p')
+            ->join('SINCLI as c', fn ($j) => $j->on('c.DEL3COD', '=', 'p.DEL3COD')->on('c.CLI1COD', '=', 'p.CLI3COD'))
+            ->whereNotNull('p.PUMCLAT')->where('p.PUMCLAT', '<>', '')->whereNotNull('p.PUMCLON')->where('p.PUMCLON', '<>', '')
+            ->where(fn ($w) => $w->whereNull('p.PUMBBAJ')->orWhere('p.PUMBBAJ', '<>', 'T'));
+        $asociados = self::asociados($ctx);
+        if ($asociados !== null) {
+            $consulta->where(function ($w) use ($asociados) {
+                foreach ($asociados as [$del, $cod]) {
+                    $w->orWhere(fn ($x) => $x->where('p.DEL3COD', $del)->where('p.CLI3COD', $cod));
+                }
+            });
+        }
+        $cerca = [];
+        foreach ($consulta->limit(20000)->get(['p.DEL3COD', 'p.CLI3COD', 'p.PUM1COD', 'p.PUMCDES', 'p.PUMCUBI', 'p.PUMCLAT', 'p.PUMCLON']) as $p) {
+            $plat = self::coordenada($p->PUMCLAT);
+            $plng = self::coordenada($p->PUMCLON);
+            if ($plat === null || $plng === null || abs($plat) > 90 || abs($plng) > 180) {
+                continue;
+            }
+            $metros = self::distancia($lat, $lng, $plat, $plng);
+            if ($metros <= 50000) {
+                $cerca[] = [$metros, $p, $plat, $plng];
+            }
+        }
+        usort($cerca, fn ($a, $b) => $a[0] <=> $b[0]);
+
+        return array_map(fn ($c) => [
+            'cliente' => self::cliente((string) $c[1]->DEL3COD, (string) $c[1]->CLI3COD),
+            'codigo' => (int) $c[1]->PUM1COD,
+            'nombre' => trim((string) $c[1]->PUMCDES) ?: (string) $c[1]->PUM1COD,
+            'ubicacion' => trim((string) $c[1]->PUMCUBI) ?: null,
+            'latitud' => $c[2],
+            'longitud' => $c[3],
+            'metros' => (int) round($c[0]),
+        ], array_slice($cerca, 0, 20));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+
+    /** Columna de la pestaña Recolección => parámetro de la operación, en el orden de Veolab (AUT_CAMPOS_FIJOS). */
+    private const CAMPOS_FIJOS = [
+        'OPECLUR' => 'lugar_recogida', 'OPECLOT' => 'lote_muestra', 'OPECMAR' => 'marca', 'OPEDELA' => 'fecha_elaboracion',
+        'OPEDCAD' => 'fecha_caducidad', 'OPENENV' => 'numero_envases', 'OPECTEM' => 'temperatura', 'OPECCLO' => 'cloro_libre',
+        'OPECPHS' => 'ph', 'OPECCDT' => 'conductividad', 'OPECCAN' => 'cantidad', 'OPECUNI' => 'unidad',
+        'OPECOBS' => 'observaciones', 'OPECENV' => 'envase', 'OPECCNS' => 'conservacion', 'OPECTRA' => 'transporte',
+        'OPECCRE' => 'condiciones_recepcion', 'OPECPED' => 'pedido', 'OPECIAC' => 'informacion_cliente',
+    ];
+
+    /** Sugerencias de lugar, envase y temperatura (texto libre permitido). */
+    private const SUGERENCIAS = ['OPECLUR' => ['LABLUG', 'LUGCVAL'], 'OPECENV' => ['LABENV', 'ENVCVAL'], 'OPECTEM' => ['LABTEM', 'TEMCVAL']];
+
+    private static function sugerencias(string $columna): array
+    {
+        if (! isset(self::SUGERENCIAS[$columna]) || ! Schema::connection('dynamic')->hasTable(self::SUGERENCIAS[$columna][0])) {
+            return [];
+        }
+        [$tabla, $col] = self::SUGERENCIAS[$columna];
+
+        return DB::connection('dynamic')->table($tabla)->whereNotNull($col)->where($col, '<>', '')
+            ->orderBy($col)->distinct()->limit(200)->pluck($col)->map(fn ($v) => (string) $v)->all();
+    }
+
+    /**
+     * Datos de la operación de una toma: fecha y hora, recolector (la ficha de empleado y su nombre),
+     * posición, uuid y los campos de la toma (solo los que se pueden rellenar).
+     */
+    private static function datosOperacion(array $ctx, array $datos, int $idioma): array
+    {
+        $validos = [];
+        foreach (self::campos($ctx, $idioma) as $c) {
+            $validos[$c['id']] = $c;
+        }
+        $operacion = [
+            'uuid' => (string) $datos['uuid'],
+            'estado' => 0,
+            'fecha_recogida' => (new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H:i:s'),
+        ];
+        if ($ctx['empleado'] !== null) {
+            $operacion['empleado_recolector_delegacion'] = $ctx['empleado'][0];
+            $operacion['empleado_recolector_codigo'] = $ctx['empleado'][1];
+            $operacion['recolector'] = mb_substr(self::empleado($ctx['empleado'])['nombre'], 0, 100);
+        }
+        if (isset($datos['latitud'], $datos['longitud'])) {
+            $operacion['latitud'] = mb_substr(number_format((float) $datos['latitud'], 6, '.', ''), 0, 20);
+            $operacion['longitud'] = mb_substr(number_format((float) $datos['longitud'], 6, '.', ''), 0, 20);
+        }
+        $autodefinibles = [];
+        foreach ((array) ($datos['campos'] ?? []) as $id => $valor) {
+            if (! isset($validos[$id]) || is_array($valor)) {
+                throw new BusinessRuleException("El campo '{$id}' no se puede rellenar en la toma");
+            }
+            $valor = $valor === null ? '' : trim((string) $valor);
+            if (str_starts_with($id, 'F:')) {
+                $parametro = self::CAMPOS_FIJOS[substr($id, 2)];
+                if ($valor !== '' || $parametro !== 'numero_envases') {
+                    $operacion[$parametro] = $valor === '' ? null : ($parametro === 'numero_envases' ? (int) $valor : $valor);
+                }
+            } else {
+                $autodefinibles[substr($id, 2)] = $valor;
+            }
+        }
+        if ($autodefinibles !== []) {
+            $operacion['autodefinibles'] = $autodefinibles;
+        }
+
+        return $operacion;
+    }
+
+    /** Código de la operación ya tomada con ese uuid, o null. */
+    private static function operacionDeUuid(string $uuid): ?string
+    {
+        $op = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPECINF']);
+
+        return $op === null ? null : VeolabCodes::format('LABOPE', (string) $op->OPE1COD, (string) $op->DEL3COD, (string) $op->OPE1SER, (string) ($op->OPECINF ?? ''));
+    }
+
+    /**
+     * Llama a las operaciones de la API (las mismas reglas que Veolab: códigos, planificación,
+     * recogida, autodefinibles, fórmulas y auditoría a nombre del usuario de la web) y devuelve el
+     * código de la operación. Sus errores de datos se convierten en BusinessRuleException.
+     */
+    private static function conOperaciones(array $ctx, callable $accion, ?array $clave = null): string
+    {
+        VeolabAudit::actingAs($ctx['actor']);
+        try {
+            $respuesta = $accion(app(OperacionController::class));
+        } finally {
+            VeolabAudit::actingAs(null);
+        }
+        $json = $respuesta->getData(true);
+        if ($respuesta->getStatusCode() >= 300) {
+            $errores = isset($json['errors']) ? ': '.implode(' ', array_merge(...array_values($json['errors']))) : '';
+            throw new BusinessRuleException(($json['message'] ?? 'No se pudo guardar la toma').$errores);
+        }
+        $clave ??= [(string) $json['data']['delegacion'], (string) $json['data']['serie'], (int) $json['data']['codigo']];
+        $informacion = (string) DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $clave[0])->where('OPE1SER', $clave[1])
+            ->where('OPE1COD', $clave[2])->value('OPECINF');
+
+        return VeolabCodes::format('LABOPE', (string) $clave[2], $clave[0], $clave[1], $informacion);
+    }
+
+    /** Petición interna con cuerpo JSON y claves en la query string. */
+    private static function peticion(string $metodo, array $query, array $cuerpo): Request
+    {
+        return Request::create('/?'.http_build_query($query), $metodo, [], [], [],
+            ['CONTENT_TYPE' => 'application/json'], json_encode($cuerpo));
+    }
+
+    /** Recolector de una operación: el suyo o, si no tiene, el de su recogida. */
+    private static function recolectorDeOperacion(object $op): array
+    {
+        if ((int) ($op->EMP2COD ?? 0) > 0) {
+            return [(string) $op->EMP2DEL, (int) $op->EMP2COD];
+        }
+        if ((int) ($op->RCG2COD ?? 0) > 0) {
+            $r = VeolabCollections::find((string) $op->RCG2DEL, (string) ($op->RCG2SER ?? ''), (int) $op->RCG2COD);
+            if ($r !== null) {
+                return [(string) $r->EMP2DEL, (int) $r->EMP2COD];
+            }
+        }
+
+        return ['', 0];
+    }
+
+    /** Clientes asociados al empleado (SES_ClienteAsociado), o null si puede con todos. */
+    private static function asociados(array $ctx): ?array
+    {
+        if ($ctx['empleado'] === null || $ctx['organiza']) {
+            return null;
+        }
+        $lista = DB::connection('dynamic')->table('GRHCLI')->where('EMP3DEL', $ctx['empleado'][0])->where('EMP3COD', $ctx['empleado'][1])
+            ->get(['CLI3DEL', 'CLI3COD'])->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
+
+        return $lista === [] ? null : $lista;
+    }
+
+    private static function clientePermitido(array $ctx, array $cliente): bool
+    {
+        $asociados = self::asociados($ctx);
+
+        return DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->exists()
+            && ($asociados === null || in_array([$cliente[0], $cliente[1]], $asociados, true));
+    }
+
+    /** Distancia en metros entre dos posiciones (haversine). */
+    private static function distancia(float $lat1, float $lng1, float $lat2, float $lng2): float
+    {
+        $r = 6371000;
+        $dlat = deg2rad($lat2 - $lat1);
+        $dlng = deg2rad($lng2 - $lng1);
+        $a = sin($dlat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dlng / 2) ** 2;
+
+        return 2 * $r * asin(min(1, sqrt($a)));
+    }
+
+    /** Visitas que son recogidas del recolector en esa fecha, por su orden en la ruta. */
+    private static function visitasRecogidas(array $empleado, string $fecha): array
+    {
+        $recogidas = DB::connection('dynamic')->table('LABRCG')
+            ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
+            ->where('RCGDFEC', '>=', $fecha.' 00:00:00')->where('RCGDFEC', '<=', $fecha.' 23:59:59')
+            ->where(fn ($q) => $q->whereNull('RCGCEST')->orWhere('RCGCEST', '<>', 'A'))
+            ->orderByRaw('CASE WHEN RCGNORD IS NULL THEN 1 ELSE 0 END')->orderBy('RCGNORD')->orderBy('RCGDFEC')->orderBy('RCG1COD')
+            ->get();
+
+        return $recogidas->map(fn ($r) => self::visitaRecogida($r, false))->all();
+    }
+
+    /** Una recogida como visita; con $muestras, la lista entera; si no, solo el recuento. */
+    private static function visitaRecogida(object $r, bool $conMuestras): array
+    {
+        $del = (string) $r->DEL3COD;
+        $ser = (string) ($r->RCG1SER ?? '');
+        $cod = (int) $r->RCG1COD;
+        $muestras = self::muestrasRecogida($del, $ser, $cod);
+
+        return [
+            'id' => self::id(['R', $del, $ser, $cod]),
+            'tipo' => 'recogida',
+            'codigo' => VeolabCodes::format('LABRCG', (string) $cod, $del, $ser),
+            'fecha' => self::fecha($r->RCGDFEC),
+            'cliente' => self::cliente((string) $r->CLI2DEL, (string) $r->CLI2COD),
+            'orden' => $r->RCGNORD !== null ? (int) $r->RCGNORD : null,
+            'llegada' => self::fecha($r->RCGTLLE ?? null),
+            'salida' => self::fecha($r->RCGTSAL ?? null),
+            'firma' => trim((string) ($r->RCGCFIR ?? '')) ?: null,
+            'observaciones' => trim((string) ($r->RCGCOBS ?? '')) ?: null,
+            'resumen' => self::resumen($muestras),
+        ] + ($conMuestras ? ['muestras' => $muestras] : []);
+    }
+
+    /**
+     * Muestras previstas sueltas (sin recogida) del recolector ese día, agrupadas por cliente como
+     * visitas deducidas, en el orden de su primera muestra.
+     */
+    private static function visitasSueltas(array $empleado, string $fecha, bool $conMuestras = false): array
+    {
+        $fechas = VeolabPlanningDates::listBetween([
+            'desde' => $fecha, 'hasta' => $fecha, 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
+            'recogida' => 'F',
+        ], self::MAXIMO_DIA);
+        $porCliente = [];
+        $filas = self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas));
+        foreach ($filas as $m) {
+            $k = $m['_cliente'][0]."\x1B".$m['_cliente'][1];
+            $porCliente[$k][] = $m;
+        }
+        $out = [];
+        foreach ($porCliente as $muestras) {
+            [$cliDel, $cliCod] = $muestras[0]['_cliente'];
+            $muestras = array_map(fn ($m) => array_diff_key($m, ['_cliente' => 1]), $muestras);
+            $out[] = [
+                'id' => self::id(['C', $empleado[0], $empleado[1], $cliDel, $cliCod, $fecha]),
+                'tipo' => 'cliente',
+                'codigo' => null,
+                'fecha' => $fecha.'T00:00:00',
+                'cliente' => self::cliente($cliDel, $cliCod),
+                'orden' => null,
+                'llegada' => null, 'salida' => null, 'firma' => null, 'observaciones' => null,
+                'resumen' => self::resumen($muestras),
+            ] + ($conMuestras ? ['muestras' => $muestras] : []);
+        }
+
+        return $out;
+    }
+
+    /** Muestras de una recogida: sus fechas de planificación y sus operaciones no programadas. */
+    private static function muestrasRecogida(string $del, string $ser, int $cod): array
+    {
+        $db = DB::connection('dynamic');
+        $fechas = VeolabCollections::whereMember($db->table('LABFEP'), $del, $ser, $cod)->whereNotNull('FEPTINI')
+            ->orderByRaw('CASE WHEN FEPNORD IS NULL THEN 1 ELSE 0 END')->orderBy('FEPNORD')->orderBy('FEPTINI')
+            ->get(['PLO3DEL', 'PLO3COD', 'FEP1COD']);
+        $muestras = self::filasFechas($fechas->map(fn ($f) => [(string) $f->PLO3DEL, (int) $f->PLO3COD, (int) $f->FEP1COD])->all());
+        $ops = VeolabCollections::whereUnplanned(VeolabCollections::whereMember($db->table('LABOPE'), $del, $ser, $cod))
+            ->orderBy('OPE1SER')->orderBy('OPE1COD')->get(['DEL3COD', 'OPE1SER', 'OPE1COD']);
+        $muestras = array_merge($muestras, self::filasOperaciones($ops->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all()));
+
+        return array_map(fn ($m) => array_diff_key($m, ['_cliente' => 1]), $muestras);
+    }
+
+    /**
+     * Fechas de planificación como muestras, en el orden dado: planificación (descripción, lugar,
+     * punto, servicios), operación generada si la hay y estado.
+     */
+    private static function filasFechas(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        $donde = function ($q, string $a) use ($claves) {
+            foreach ($claves as [$del, $plo, $fep]) {
+                $q->orWhere(fn ($w) => $w->where("$a.PLO3DEL", $del)->where("$a.PLO3COD", $plo)->where("$a.FEP1COD", $fep));
+            }
+        };
+        $filas = $db->table('LABFEP as f')
+            ->join('LABPLO as p', fn ($j) => $j->on('p.DEL3COD', '=', 'f.PLO3DEL')->on('p.PLO1COD', '=', 'f.PLO3COD'))
+            ->where(fn ($q) => $donde($q, 'f'))
+            ->get(array_merge(VeolabPlanningDates::columns('f'), ['p.PLOCDES', 'p.PLOCLUR', 'p.PLOCREF', 'p.CLI2DEL', 'p.CLI2COD', 'p.PUM2COD']))
+            ->keyBy(fn ($f) => $f->PLO3DEL."\x1B".$f->PLO3COD."\x1B".$f->FEP1COD);
+        $ops = $db->table('LABOPE')->where(function ($q) use ($claves) {
+            foreach ($claves as [$del, $plo, $fep]) {
+                $q->orWhere(fn ($w) => $w->where('PLO2DEL', $del)->where('PLO2COD', $plo)->where('FEP2COD', $fep));
+            }
+        })->orderBy('OPE1COD')->get(['DEL3COD', 'OPE1SER', 'OPE1COD', 'PLO2DEL', 'PLO2COD', 'FEP2COD', 'OPENEST', 'OPEBANU', 'OPETREC', 'OPECINF'])
+            ->keyBy(fn ($o) => $o->PLO2DEL."\x1B".$o->PLO2COD."\x1B".$o->FEP2COD);
+        $servicios = self::serviciosPlanificaciones(array_values(array_unique(array_map(fn ($c) => $c[0]."\x1B".$c[1], $claves))));
+        $puntos = self::puntos($filas->map(fn ($f) => [(string) $f->CLI2DEL, (string) $f->CLI2COD, (int) $f->PUM2COD])->values()->all());
+
+        $out = [];
+        foreach ($claves as [$del, $plo, $fep]) {
+            $f = $filas[$del."\x1B".$plo."\x1B".$fep] ?? null;
+            if ($f === null) {
+                continue;
+            }
+            $op = $ops[$del."\x1B".$plo."\x1B".$fep] ?? null;
+            $estado = match (true) {
+                ($f->FEPCEST ?? null) === 'N' && $op === null => self::NO_TOMADA,
+                $op !== null && $op->OPEBANU === 'T' => self::NO_TOMADA,
+                $op !== null && ((int) $op->OPENEST >= 1 || $op->OPETREC !== null) => self::TOMADA,
+                default => self::PENDIENTE,
+            };
+            $hora = substr((string) $f->FEPTINI, 11, 5);
+            $out[] = [
+                'id' => self::id(['F', (string) $del, (int) $plo, (int) $fep]),
+                'tipo' => 'prevista',
+                'descripcion' => trim((string) $f->PLOCDES) ?: (trim((string) $f->PLOCREF) ?: null),
+                'lugar' => trim((string) $f->PLOCLUR) ?: null,
+                'prevista' => substr((string) $f->FEPTINI, 0, 10),
+                'hora' => $hora !== '' && $hora !== '00:00' ? $hora : null,
+                'punto' => $puntos[$f->CLI2DEL."\x1B".$f->CLI2COD."\x1B".(int) $f->PUM2COD] ?? null,
+                'servicios' => $servicios[$del."\x1B".$plo] ?? [],
+                'estado' => $estado,
+                'motivo' => $estado === self::NO_TOMADA && $op === null ? (trim((string) $f->FEPCMOT) ?: null) : null,
+                'observaciones' => trim((string) ($f->FEPCOBS ?? '')) ?: null,
+                'operacion' => $op === null ? null : VeolabCodes::format('LABOPE', (string) $op->OPE1COD, (string) $op->DEL3COD,
+                    (string) $op->OPE1SER, (string) ($op->OPECINF ?? '')),
+                '_cliente' => [(string) $f->CLI2DEL, (string) $f->CLI2COD],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** Operaciones no programadas de una recogida como muestras. */
+    private static function filasOperaciones(array $claves): array
+    {
+        if ($claves === []) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        $ops = $db->table('LABOPE')->where(function ($q) use ($claves) {
+            foreach ($claves as [$del, $ser, $cod]) {
+                $q->orWhere(fn ($w) => $w->where('DEL3COD', $del)->where('OPE1SER', $ser)->where('OPE1COD', $cod));
+            }
+        })->get(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPECDES', 'OPECREF', 'OPECLUR', 'OPENEST', 'OPEBANU', 'OPETREC', 'OPECINF',
+            'CLI2DEL', 'CLI2COD', 'PUM2COD'])
+            ->keyBy(fn ($o) => $o->DEL3COD."\x1B".$o->OPE1SER."\x1B".$o->OPE1COD);
+        $servicios = [];
+        foreach ($db->table('LABOYS as s')->leftJoin('LABSER as r', fn ($j) => $j->on('r.DEL3COD', '=', 's.SER3DEL')->on('r.SER1COD', '=', 's.SER3COD'))
+            ->where(function ($q) use ($claves) {
+                foreach ($claves as [$del, $ser, $cod]) {
+                    $q->orWhere(fn ($w) => $w->where('s.OPE3DEL', $del)->where('s.OPE3SER', $ser)->where('s.OPE3COD', $cod));
+                }
+            })->orderBy('s.OYSNPOS')->get(['s.OPE3DEL', 's.OPE3SER', 's.OPE3COD', 's.SER3COD', 'r.SERCNOM']) as $s) {
+            $servicios[$s->OPE3DEL."\x1B".$s->OPE3SER."\x1B".$s->OPE3COD][] = trim((string) $s->SERCNOM) ?: (string) $s->SER3COD;
+        }
+        $puntos = self::puntos($ops->map(fn ($o) => [(string) $o->CLI2DEL, (string) $o->CLI2COD, (int) $o->PUM2COD])->values()->all());
+
+        $out = [];
+        foreach ($claves as [$del, $ser, $cod]) {
+            $o = $ops[$del."\x1B".$ser."\x1B".$cod] ?? null;
+            if ($o === null) {
+                continue;
+            }
+            $estado = match (true) {
+                $o->OPEBANU === 'T' => self::NO_TOMADA,
+                (int) $o->OPENEST >= 1 || $o->OPETREC !== null => self::TOMADA,
+                default => self::PENDIENTE,
+            };
+            $out[] = [
+                'id' => self::id(['O', (string) $del, (string) $ser, (int) $cod]),
+                'tipo' => 'no_programada',
+                'descripcion' => trim((string) $o->OPECDES) ?: (trim((string) $o->OPECREF) ?: null),
+                'lugar' => trim((string) $o->OPECLUR) ?: null,
+                'prevista' => null,
+                'hora' => null,
+                'punto' => $puntos[$o->CLI2DEL."\x1B".$o->CLI2COD."\x1B".(int) $o->PUM2COD] ?? null,
+                'servicios' => $servicios[$del."\x1B".$ser."\x1B".$cod] ?? [],
+                'estado' => $estado,
+                'motivo' => null,
+                'observaciones' => null,
+                'operacion' => VeolabCodes::format('LABOPE', (string) $cod, (string) $del, (string) $ser, (string) ($o->OPECINF ?? '')),
+                '_cliente' => [(string) $o->CLI2DEL, (string) $o->CLI2COD],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** Nombres de los servicios de cada planificación ("del\x1Bcod" => [nombres]), en su orden. */
+    private static function serviciosPlanificaciones(array $planes): array
+    {
+        $out = [];
+        if ($planes === []) {
+            return $out;
+        }
+        $filas = DB::connection('dynamic')->table('LABPYS as s')
+            ->leftJoin('LABSER as r', fn ($j) => $j->on('r.DEL3COD', '=', 's.SER3DEL')->on('r.SER1COD', '=', 's.SER3COD'))
+            ->where(function ($q) use ($planes) {
+                foreach ($planes as $p) {
+                    [$del, $cod] = explode("\x1B", $p);
+                    $q->orWhere(fn ($w) => $w->where('s.PLO3DEL', $del)->where('s.PLO3COD', (int) $cod));
+                }
+            })->orderBy('s.PYSNPOS')->get(['s.PLO3DEL', 's.PLO3COD', 's.SER3COD', 'r.SERCNOM']);
+        foreach ($filas as $s) {
+            $out[$s->PLO3DEL."\x1B".$s->PLO3COD][] = trim((string) $s->SERCNOM) ?: (string) $s->SER3COD;
+        }
+
+        return $out;
+    }
+
+    /** Puntos de muestreo ("cliDel\x1BcliCod\x1Bpunto" => {nombre, ubicacion, latitud, longitud}). */
+    private static function puntos(array $claves): array
+    {
+        $claves = array_values(array_filter($claves, fn ($c) => $c[2] > 0));
+        $out = [];
+        if ($claves === []) {
+            return $out;
+        }
+        $filas = DB::connection('dynamic')->table('LABPUM')->where(function ($q) use ($claves) {
+            foreach ($claves as [$del, $cli, $pum]) {
+                $q->orWhere(fn ($w) => $w->where('DEL3COD', $del)->where('CLI3COD', $cli)->where('PUM1COD', $pum));
+            }
+        })->get(['DEL3COD', 'CLI3COD', 'PUM1COD', 'PUMCDES', 'PUMCUBI', 'PUMCLAT', 'PUMCLON']);
+        foreach ($filas as $p) {
+            $out[$p->DEL3COD."\x1B".$p->CLI3COD."\x1B".(int) $p->PUM1COD] = [
+                'nombre' => trim((string) $p->PUMCDES) ?: (string) $p->PUM1COD,
+                'ubicacion' => trim((string) $p->PUMCUBI) ?: null,
+                'latitud' => self::coordenada($p->PUMCLAT),
+                'longitud' => self::coordenada($p->PUMCLON),
+            ];
+        }
+
+        return $out;
+    }
+
+    /** Cliente de una visita: nombre y dirección. */
+    private static function cliente(string $del, string $cod): array
+    {
+        static $cache = [];
+        $k = DB::connection('dynamic')->getDatabaseName()."\x1B".$del."\x1B".$cod;
+        if (! isset($cache[$k])) {
+            $c = $cod === '' ? null : DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $del)->where('CLI1COD', $cod)
+                ->first(['CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1']);
+            $cache[$k] = [
+                'id'         => self::id([$del, $cod]),
+                'delegacion' => $del,
+                'codigo' => $cod,
+                'nombre' => $c ? (trim((string) $c->CLICNOM) ?: $cod) : ($cod ?: null),
+                // Dirección, población y provincia (si no es la población), para llegar
+                'direccion' => $c ? (implode(', ', array_unique(array_filter(array_map(fn ($v) => trim((string) $v),
+                    [$c->CLICDI1, $c->CLICPO1, $c->CLICPR1])))) ?: null) : null,
+            ];
+        }
+
+        return $cache[$k];
+    }
+
+    /** Recuento de las muestras de una visita. */
+    private static function resumen(array $muestras): array
+    {
+        $estados = array_count_values(array_column($muestras, 'estado'));
+
+        return [
+            'total' => count($muestras),
+            'tomadas' => $estados[self::TOMADA] ?? 0,
+            'no_tomadas' => $estados[self::NO_TOMADA] ?? 0,
+        ];
+    }
+
+    /**
+     * Fecha de planificación de una muestra prevista sobre la que puede actuar el usuario (la suya o,
+     * si organiza, cualquiera), sin operación; con $anulada, la anulada; con $paraTomar, cualquiera.
+     * null si no.
+     */
+    private static function fechaDeMuestra(array $ctx, string $id, bool $anulada = false, bool $paraTomar = false): ?object
+    {
+        $clave = self::claveMuestra($id);
+        if ($clave === null || $clave[0] !== 'F' || ! $ctx['escribe']) {
+            return null;
+        }
+        [, $del, $plo, $fep] = $clave;
+        $db = DB::connection('dynamic');
+        $f = $db->table('LABFEP as f')->join('LABPLO as p', fn ($j) => $j->on('p.DEL3COD', '=', 'f.PLO3DEL')->on('p.PLO1COD', '=', 'f.PLO3COD'))
+            ->leftJoin('LABRCG as r', fn ($j) => $j->on('r.DEL3COD', '=', 'f.RCG2DEL')->on('r.RCG1SER', '=', 'f.RCG2SER')->on('r.RCG1COD', '=', 'f.RCG2COD'))
+            ->where('f.PLO3DEL', $del)->where('f.PLO3COD', $plo)->where('f.FEP1COD', $fep)->whereNotNull('f.FEPTINI')
+            ->first(array_merge(VeolabPlanningDates::columns('f'), ['p.EMP2DEL as PLOEMPDEL', 'p.EMP2COD as PLOEMPCOD',
+                'r.EMP2DEL as RCGEMPDEL', 'r.EMP2COD as RCGEMPCOD']));
+        // Para tomarla vale también la generada de antemano (se completa su operación) y la no tomada
+        if ($f === null || (! $paraTomar && ($f->FEPBCOM === 'T' || (($f->FEPCEST ?? null) === 'N') !== $anulada))) {
+            return null;
+        }
+        $recolector = match (true) {
+            (int) ($f->RCGEMPCOD ?? 0) > 0 => [(string) $f->RCGEMPDEL, (int) $f->RCGEMPCOD],
+            (int) ($f->EMP2COD ?? 0) > 0 => [(string) $f->EMP2DEL, (int) $f->EMP2COD],
+            default => [(string) $f->PLOEMPDEL, (int) $f->PLOEMPCOD],
+        };
+
+        return self::puedeVer($ctx, $recolector) ? $f : null;
+    }
+
+    /** ¿Puede ver (y, con permiso de escritura, tocar) lo de ese recolector? */
+    private static function puedeVer(array $ctx, array $recolector): bool
+    {
+        return $ctx['organiza'] || ($ctx['empleado'] !== null && $ctx['empleado'][0] === (string) $recolector[0]
+            && $ctx['empleado'][1] === (int) $recolector[1]);
+    }
+
+    /** Recolector cuya ruta se pide: otro solo para quien organiza. */
+    private static function recolectorPedido(array $ctx, ?string $empleadoId): ?array
+    {
+        if ($empleadoId !== null && $empleadoId !== '') {
+            $clave = self::decodificar($empleadoId);
+            if (! $ctx['organiza'] || ! is_array($clave) || count($clave) !== 2 || ! is_string($clave[0]) || ! is_int($clave[1])) {
+                return null;
+            }
+
+            return $clave;
+        }
+
+        return $ctx['empleado'];
+    }
+
+    /** Empleado {id, nombre}. */
+    private static function empleado(array $clave): array
+    {
+        $nombre = DB::connection('dynamic')->table('GRHEMP')->where('DEL3COD', $clave[0])->where('EMP1COD', $clave[1])->value('EMPCNOM');
+
+        return ['id' => self::id($clave), 'nombre' => trim((string) $nombre) ?: (string) $clave[1]];
+    }
+
+    /** Empleados que pueden recoger (de alta), para elegir de quién es la ruta. */
+    private static function recolectores(): array
+    {
+        $q = DB::connection('dynamic')->table('GRHEMP');
+        if (Schema::connection('dynamic')->hasColumn('GRHEMP', 'EMPBBAJ')) {
+            $q->where(fn ($w) => $w->whereNull('EMPBBAJ')->orWhere('EMPBBAJ', '<>', 'T'));
+        }
+
+        return $q->orderBy('EMPCNOM')->limit(500)->get(['DEL3COD', 'EMP1COD', 'EMPCNOM'])
+            ->map(fn ($e) => ['id' => self::id([(string) $e->DEL3COD, (int) $e->EMP1COD]), 'nombre' => trim((string) $e->EMPCNOM) ?: (string) $e->EMP1COD])
+            ->all();
+    }
+
+    private static function id(array $clave): string
+    {
+        return VeolabWebInformes::id($clave);
+    }
+
+    private static function decodificar(string $id)
+    {
+        $json = base64_decode(strtr($id, '-_', '+/'), true);
+
+        return $json === false ? null : json_decode($json, true);
+    }
+
+    /** [R, del, ser, cod] o [C, empDel, empCod, cliDel, cliCod, Y-m-d]. */
+    private static function claveVisita(string $id): ?array
+    {
+        $c = self::decodificar($id);
+        if (! is_array($c) || ! isset($c[0])) {
+            return null;
+        }
+        if ($c[0] === 'R' && count($c) === 4 && is_string($c[1]) && is_string($c[2]) && is_int($c[3])) {
+            return $c;
+        }
+        if ($c[0] === 'C' && count($c) === 6 && is_string($c[1]) && is_int($c[2]) && is_string($c[3]) && is_string($c[4])
+            && is_string($c[5]) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $c[5])) {
+            return $c;
+        }
+
+        return null;
+    }
+
+    /** [F, del, plan, fecha] o [O, del, serie, código]. */
+    private static function claveMuestra(string $id): ?array
+    {
+        $c = self::decodificar($id);
+        if (! is_array($c) || count($c) !== 4) {
+            return null;
+        }
+        if ($c[0] === 'F' && is_string($c[1]) && is_int($c[2]) && is_int($c[3])) {
+            return $c;
+        }
+        if ($c[0] === 'O' && is_string($c[1]) && is_string($c[2]) && is_int($c[3])) {
+            return $c;
+        }
+
+        return null;
+    }
+
+    private static function fecha($valor): ?string
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+        $t = strtotime((string) $valor);
+
+        return $t === false ? null : date('Y-m-d\TH:i:s', $t);
+    }
+
+    /** Coordenada como número (admite coma decimal), o null. */
+    private static function coordenada($valor): ?float
+    {
+        $v = str_replace(',', '.', trim((string) $valor));
+
+        return is_numeric($v) ? (float) $v : null;
+    }
+}

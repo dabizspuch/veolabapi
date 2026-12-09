@@ -1,0 +1,172 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabLanguage;
+use App\Support\VeolabWebMuestreo;
+use Illuminate\Http\Request;
+
+/**
+ * Muestreo de Veolab Web (/api/web/muestreo): la ruta del día del técnico, sus visitas y las
+ * tomas. Las reglas están en VeolabWebMuestreo.
+ */
+class WebMuestreoController extends Controller
+{
+    /** GET /api/web/muestreo: el técnico, si organiza, los motivos de «no se pudo tomar» y los recolectores. */
+    public function inicio(Request $request)
+    {
+        return response()->json(VeolabWebMuestreo::inicio($this->contexto($request)));
+    }
+
+    /** GET /api/web/muestreo/ruta?fecha=Y-m-d[&empleado=id]: las visitas del día, en orden. */
+    public function ruta(Request $request)
+    {
+        $datos = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+            'empleado' => 'nullable|string|max:200',
+        ]);
+        $ruta = VeolabWebMuestreo::ruta($this->contexto($request), $datos['fecha'], $datos['empleado'] ?? null);
+        abort_if($ruta === null, 404, 'Tu usuario no tiene ficha de empleado');
+
+        return response()->json($ruta);
+    }
+
+    /** GET /api/web/muestreo/campos: los campos de la toma (pestaña Recolección y autodefinibles). */
+    public function campos(Request $request)
+    {
+        return response()->json(['campos' => VeolabWebMuestreo::campos($this->contexto($request), VeolabLanguage::fromRequest($request))]);
+    }
+
+    /** GET /api/web/muestreo/clientes?q=: clientes para una nueva toma. */
+    public function clientes(Request $request)
+    {
+        $q = $request->validate(['q' => 'nullable|string|max:100'])['q'] ?? '';
+
+        return response()->json(['clientes' => VeolabWebMuestreo::clientes($this->contexto($request), (string) $q)]);
+    }
+
+    /** GET /api/web/muestreo/clientes/{id}/puntos: puntos de muestreo del cliente. */
+    public function puntos(Request $request, string $id)
+    {
+        $puntos = VeolabWebMuestreo::puntosCliente($this->contexto($request), $id);
+        abort_if($puntos === null, 404, 'Cliente no encontrado');
+
+        return response()->json(['puntos' => $puntos]);
+    }
+
+    /** GET /api/web/muestreo/cerca?latitud&longitud: puntos de muestreo cercanos. */
+    public function cerca(Request $request)
+    {
+        $datos = $request->validate([
+            'latitud' => 'required|numeric|between:-90,90',
+            'longitud' => 'required|numeric|between:-180,180',
+        ]);
+
+        return response()->json(['puntos' => VeolabWebMuestreo::puntosCerca($this->contexto($request),
+            (float) $datos['latitud'], (float) $datos['longitud'])]);
+    }
+
+    /** GET /api/web/muestreo/visitas/{id}: una visita con sus muestras. */
+    public function visita(Request $request, string $id)
+    {
+        $visita = VeolabWebMuestreo::visita($this->contexto($request), $id);
+        abort_if($visita === null, 404, 'Visita no encontrada');
+
+        return response()->json($visita);
+    }
+
+    /** PUT /api/web/muestreo/visitas/{id}: llegada, salida, quién firma y posición al llegar. */
+    public function actualizarVisita(Request $request, string $id)
+    {
+        $datos = $request->validate([
+            'llegada' => 'sometimes|nullable|date',
+            'salida' => 'sometimes|nullable|date',
+            'firma' => 'sometimes|nullable|string|max:100',
+            'latitud' => 'sometimes|nullable|numeric|between:-90,90',
+            'longitud' => 'sometimes|nullable|numeric|between:-180,180',
+        ]);
+        abort_unless(VeolabWebMuestreo::actualizarVisita($this->contexto($request), $id, $datos), 404, 'Visita no encontrada');
+
+        return response()->json(VeolabWebMuestreo::visita($this->contexto($request), $id));
+    }
+
+    /** POST /api/web/muestreo/muestras/{id}/tomar: toma una muestra prevista o no programada. */
+    public function tomar(Request $request, string $id)
+    {
+        $datos = $this->validarToma($request);
+        try {
+            $codigo = VeolabWebMuestreo::tomar($this->contexto($request), $id, $datos, VeolabLanguage::fromRequest($request));
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_if($codigo === null, 404, 'Muestra no encontrada o ya tomada');
+
+        return response()->json(['operacion' => $codigo]);
+    }
+
+    /** POST /api/web/muestreo/tomas: nueva toma, sin programar. */
+    public function nuevaToma(Request $request)
+    {
+        $datos = $this->validarToma($request) + $request->validate([
+            'cliente' => 'required|string|max:300',
+            'punto' => 'nullable|integer|min:1',
+            'descripcion' => 'nullable|string|max:255',
+            'visita' => 'nullable|string|max:300',
+        ]);
+        try {
+            $codigo = VeolabWebMuestreo::nuevaToma($this->contexto($request), $datos, VeolabLanguage::fromRequest($request));
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_if($codigo === null, 404, 'Cliente o punto no encontrado');
+
+        return response()->json(['operacion' => $codigo], 201);
+    }
+
+    /** POST /api/web/muestreo/muestras/{id}/no-tomada: no se pudo tomar, con su motivo. */
+    public function noTomada(Request $request, string $id)
+    {
+        $datos = $request->validate([
+            'motivo' => 'required|string|max:100',
+            'observaciones' => 'nullable|string|max:255',
+            'cuando' => 'nullable|date',
+        ]);
+        try {
+            $hecho = VeolabWebMuestreo::noTomada($this->contexto($request), $id, $datos['motivo'], $datos['observaciones'] ?? null,
+                $datos['cuando'] ?? null);
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_unless($hecho, 404, 'Muestra no encontrada o ya tomada');
+
+        return response()->noContent();
+    }
+
+    /** DELETE /api/web/muestreo/muestras/{id}/no-tomada: vuelve a estar pendiente. */
+    public function deshacerNoTomada(Request $request, string $id)
+    {
+        abort_unless(VeolabWebMuestreo::deshacerNoTomada($this->contexto($request), $id), 404, 'Muestra no encontrada');
+
+        return response()->noContent();
+    }
+
+    private function validarToma(Request $request): array
+    {
+        return $request->validate([
+            'uuid' => 'required|uuid',
+            'tomada' => 'required|date',
+            'latitud' => 'nullable|numeric|between:-90,90',
+            'longitud' => 'nullable|numeric|between:-180,180',
+            'campos' => 'nullable|array',
+        ]);
+    }
+
+    private function contexto(Request $request): array
+    {
+        $ctx = VeolabWebMuestreo::contexto($request->attributes->get('web_usuario'));
+        abort_if($ctx === null, 403, 'Sin acceso a Muestreo');
+
+        return $ctx;
+    }
+}

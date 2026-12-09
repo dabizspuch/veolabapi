@@ -289,6 +289,39 @@ Requieren el módulo FAC activo (y una licencia que lo incluya) y `FAC_FAC` con 
 | `GET` | `/api/web/facturas/{id}` | Ficha: lo del listado más `forma_pago`, `cuenta`, `titular {nombre, nif}`, `rectifica {id, codigo}` (la que rectifica), `rectificativas [{id, codigo}]`, `presupuesto {id, codigo}` (si el usuario ve Presupuestos), `verifactu` (registrada y aceptada), `desglose`, `lineas` (como en Presupuestos, con `analisis`), `totales` y `pdf`. |
 | `GET` | `/api/web/facturas/{id}/pdf` | El PDF (`?descargar=1` para descargarlo). `404` si no hay. |
 
+#### Muestreo de Veolab Web
+
+Para el personal con `LAB_MUE` y base de Veolab 3 con recogidas (si no, `403`). Escribir exige
+modificar en `LAB_MUE`. Con el planificador (módulo PLA y `LAB_PLA`) organiza: ve la ruta de cualquier
+recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si organiza.
+
+- **Visita:** una recogida (`LABRCG`) del técnico ese día, en su orden (`RCGNORD`), o el cliente de
+  sus muestras previstas sueltas de ese día (sin recogida), que se deduce.
+- **Muestra:** una fecha de planificación (`LABFEP`, recolector: el de la recogida, el de la fecha o
+  el de la planificación) o una operación no programada de la recogida. `estado`: `pendiente`,
+  `tomada` (operación con fecha de recogida o recibida) o `no_tomada` (`FEPCEST = 'N'` o anulada).
+- **Tomar:** genera la operación desde su fecha (como `POST /planificaciones/generar`) o completa la
+  que ya existe, en estado registrada, con la fecha de recogida, el recolector, la posición, el `uuid`
+  del dispositivo (`OPECUUI`: repetir la toma no la duplica) y los campos de la toma. Auditoría a
+  nombre de «Veolab Web: usuario».
+- **Campos de la toma:** los de la pestaña Recolección como los configura la delegación en «Campos»
+  (ocultos fuera; sin configurar, los nuevos de la 3.0 ocultos) y los autodefinibles de operación,
+  en su orden. `obligatorio`: lo exige `CONCCAO` para recibir; la toma no lo impide.
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/muestreo` | `empleado {id, nombre}`, `organiza`, `escribe`, `motivos` (`LABMOT`) y `recolectores` (si organiza). |
+| `GET` | `/api/web/muestreo/ruta?fecha=AAAA-MM-DD[&empleado=id]` | `fecha`, `empleado`, `visitas [{id, tipo (recogida, cliente), codigo, fecha, cliente {id, delegacion, codigo, nombre, direccion}, orden, llegada, salida, firma, observaciones, resumen {total, tomadas, no_tomadas}}]`. |
+| `GET` | `/api/web/muestreo/visitas/{id}` | La visita y sus `muestras [{id, tipo (prevista, no_programada), descripcion, lugar, prevista, hora, punto {nombre, ubicacion, latitud, longitud}, servicios, estado, motivo, observaciones, operacion}]`. |
+| `PUT` | `/api/web/muestreo/visitas/{id}` | `llegada`, `salida`, `firma`, `latitud`, `longitud` de una recogida. |
+| `GET` | `/api/web/muestreo/campos` | `campos [{id, nombre, tipo (texto, numero, fecha, lista, extenso), opciones, libre, obligatorio, predeterminado}]`. |
+| `POST` | `/api/web/muestreo/muestras/{id}/tomar` | `{uuid, tomada, latitud?, longitud?, campos: {id: valor}}` → `{operacion}`. `404` si no es suya o ya está tomada. |
+| `POST` | `/api/web/muestreo/muestras/{id}/no-tomada` | `{motivo, observaciones?, cuando?}`: solo muestras previstas sin operación. `DELETE` lo deshace. |
+| `POST` | `/api/web/muestreo/tomas` | Nueva toma sin programar: lo de tomar más `cliente`, `punto?`, `descripcion?` y `visita?` (si es una recogida, entra en ella). |
+| `GET` | `/api/web/muestreo/clientes?q=` | Clientes (los asociados al empleado si los tiene), 30 como mucho. |
+| `GET` | `/api/web/muestreo/clientes/{id}/puntos` | Puntos de muestreo en vigor del cliente. |
+| `GET` | `/api/web/muestreo/cerca?latitud&longitud` | Los 20 puntos más cercanos (hasta 50 km), con `cliente` y `metros`. |
+
 #### Documentos de Veolab Web
 
 Requieren el módulo DOC activo y `DOC_EXP` con acceso en el perfil (si no, `403`). Nunca los `WEB_*`

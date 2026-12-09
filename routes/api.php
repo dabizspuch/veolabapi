@@ -9,6 +9,7 @@ use App\Http\Controllers\WebFacturaController;
 use App\Http\Controllers\WebSolicitudController;
 use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
+use App\Http\Controllers\WebMuestreoController;
 use App\Http\Middleware\WebCondiciones;
 use App\Http\Middleware\WebSesion;
 use Illuminate\Support\Facades\Route;
@@ -89,6 +90,20 @@ Route::prefix('web')->group(function () {
         Route::get('/documentos/carpetas', [WebDocumentoController::class, 'carpetas']);
         Route::get('/documentos', [WebDocumentoController::class, 'index']);
         Route::get('/documentos/{id}/contenido', [WebDocumentoController::class, 'contenido']);
+
+        // Muestreo (LAB_MUE): la ruta del día del técnico, sus visitas y las tomas
+        Route::get('/muestreo', [WebMuestreoController::class, 'inicio']);
+        Route::get('/muestreo/ruta', [WebMuestreoController::class, 'ruta']);
+        Route::get('/muestreo/campos', [WebMuestreoController::class, 'campos']);
+        Route::get('/muestreo/clientes', [WebMuestreoController::class, 'clientes']);
+        Route::get('/muestreo/clientes/{id}/puntos', [WebMuestreoController::class, 'puntos']);
+        Route::get('/muestreo/cerca', [WebMuestreoController::class, 'cerca']);
+        Route::get('/muestreo/visitas/{id}', [WebMuestreoController::class, 'visita']);
+        Route::put('/muestreo/visitas/{id}', [WebMuestreoController::class, 'actualizarVisita'])->middleware('throttle:web-muestreo');
+        Route::post('/muestreo/tomas', [WebMuestreoController::class, 'nuevaToma'])->middleware('throttle:web-muestreo');
+        Route::post('/muestreo/muestras/{id}/tomar', [WebMuestreoController::class, 'tomar'])->middleware('throttle:web-muestreo');
+        Route::post('/muestreo/muestras/{id}/no-tomada', [WebMuestreoController::class, 'noTomada'])->middleware('throttle:web-muestreo');
+        Route::delete('/muestreo/muestras/{id}/no-tomada', [WebMuestreoController::class, 'deshacerNoTomada'])->middleware('throttle:web-muestreo');
         });
     });
 });

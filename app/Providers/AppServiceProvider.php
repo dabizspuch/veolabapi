@@ -52,6 +52,8 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('web-pdfs', fn (Request $request) => Limit::perMinute(5)->by($cuentaWeb($request)));
         RateLimiter::for('web-push', fn (Request $request) => Limit::perMinute(30)->by($cuentaWeb($request)));
         RateLimiter::for('web-solicitudes', fn (Request $request) => Limit::perMinute(20)->by($cuentaWeb($request)));
+        // Muestreo: al recuperar la conexión, el dispositivo envía de golpe las tomas guardadas
+        RateLimiter::for('web-muestreo', fn (Request $request) => Limit::perMinute(120)->by($cuentaWeb($request)));
 
         // Mensajes de validación con el nombre del campo tal como se envía.
         Validator::resolver(fn ($translator, $data, $rules, $messages, $attributes) =>

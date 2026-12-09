@@ -1,0 +1,285 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Support\VeolabLicense;
+use App\Support\VeolabVersion;
+use App\Support\VeolabWebInformes;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Tests\TestCase;
+
+/**
+ * Muestreo de Veolab Web (/api/web/muestreo). Hoy es el 9-12-2026.
+ *
+ * tecnico1 es el empleado 7 (Marta). Su ruta de hoy: la recogida 5 en Aguas del Norte (C00001)
+ * con la fecha 1 de la planificación 10 y una muestra no programada (operación 3), y una muestra
+ * suelta en Bodegas Sur (C00002): la fecha 1 de la planificación 20, cuyo recolector es el de la
+ * planificación. La planificación 30 es de otro técnico (8) y la 40 es de mañana.
+ * La toma real (generar la operación) se prueba contra una base de Veolab: aquí, ruta, permisos,
+ * «no se pudo tomar» y los datos de la visita.
+ */
+class WebMuestreoTest extends TestCase
+{
+    use LaboratorioWeb;
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Carbon::setTestNow('2026-12-09 10:00:00');
+        $this->prepararLaboratorioWeb();
+        VeolabLicense::fijar(DB::connection('dynamic')->getDatabaseName(), VeolabLicense::EMPRESARIAL, 5);
+        $this->crearTablasMuestreo();
+    }
+
+    protected function tearDown(): void
+    {
+        VeolabVersion::forget();
+        VeolabLicense::fijar(null);
+        $this->cerrarLaboratorioWeb();
+        parent::tearDown();
+    }
+
+    private function crearTablasMuestreo(): void
+    {
+        $tablas = [
+            'LABRCG' => ['s' => ['DEL3COD', 'RCG1SER', 'CLI2DEL', 'CLI2COD', 'EMP2DEL', 'PGM2DEL', 'RCGCEST', 'RCGCFIR', 'RCGCLAT', 'RCGCLNG', 'RCGCOBS'],
+                'i' => ['RCG1COD', 'EMP2COD', 'PGM2COD', 'RCGNORD'], 'd' => ['RCGDFEC', 'RCGTLLE', 'RCGTSAL']],
+            'LABFEP' => ['s' => ['PLO3DEL', 'FEPBCOM', 'FEPCEST', 'FEPCMOT', 'FEPCOBS', 'EMP2DEL', 'RCG2DEL', 'RCG2SER'],
+                'i' => ['PLO3COD', 'FEP1COD', 'FEPNORD', 'EMP2COD', 'RCG2COD'], 'd' => ['FEPTINI', 'FEPTREA']],
+            'LABPLO' => ['s' => ['DEL3COD', 'PLOCDES', 'PLOCLUR', 'PLOCREF', 'CLI2DEL', 'CLI2COD', 'EMP2DEL'],
+                'i' => ['PLO1COD', 'PUM2COD', 'EMP2COD']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPECLUR', 'OPEBANU', 'OPECINF', 'OPECUUI', 'CLI2DEL', 'CLI2COD',
+                'PLO2DEL', 'EMP2DEL', 'RCG2DEL', 'RCG2SER'],
+                'i' => ['OPE1COD', 'OPENEST', 'PUM2COD', 'PLO2COD', 'FEP2COD', 'EMP2COD', 'RCG2COD'], 'd' => ['OPETREC']],
+            'LABPYS' => ['s' => ['PLO3DEL', 'SER3DEL', 'SER3COD'], 'i' => ['PLO3COD', 'PYSNPOS']],
+            'LABOYS' => ['s' => ['OPE3DEL', 'OPE3SER', 'SER3DEL', 'SER3COD'], 'i' => ['OPE3COD', 'OYSNPOS']],
+            'LABSER' => ['s' => ['DEL3COD', 'SER1COD', 'SERCNOM'], 'i' => []],
+            'LABPUM' => ['s' => ['DEL3COD', 'CLI3COD', 'PUMCDES', 'PUMCUBI', 'PUMCLAT', 'PUMCLON', 'PUMBBAJ', 'PUMBCAT'], 'i' => ['PUM1COD']],
+            'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1'], 'i' => []],
+            'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBBAJ'], 'i' => ['EMP1COD']],
+            'GRHCLI' => ['s' => ['EMP3DEL', 'CLI3DEL', 'CLI3COD'], 'i' => ['EMP3COD']],
+            'LABMOT' => ['s' => ['DEL3COD', 'MOTCVAL'], 'i' => ['MOT1COD']],
+            'ACCCFC' => ['s' => ['CFCCNOM'], 'i' => []],
+        ];
+        foreach ($tablas as $tabla => $tipos) {
+            Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($tipos) {
+                foreach ($tipos['s'] as $c) {
+                    $t->string($c)->nullable();
+                }
+                foreach ($tipos['i'] as $c) {
+                    $t->integer($c)->nullable();
+                }
+                foreach ($tipos['d'] ?? [] as $c) {
+                    $t->dateTime($c)->nullable();
+                }
+            });
+        }
+        Schema::connection('dynamic')->table('ACCPAR', fn (Blueprint $t) => $t->string('PARCVBD')->nullable());
+
+        $db = DB::connection('dynamic');
+        $db->table('ACCPAR')->update(['PARCVBD' => '3.0']);
+        VeolabVersion::forget();
+        $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['EMP2DEL' => '', 'EMP2COD' => 7]);
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 3]);
+        $db->table('GRHEMP')->insert([
+            ['DEL3COD' => '', 'EMP1COD' => 7, 'EMPCNOM' => 'Marta', 'EMPBBAJ' => 'F'],
+            ['DEL3COD' => '', 'EMP1COD' => 8, 'EMPCNOM' => 'Luis', 'EMPBBAJ' => 'F'],
+        ]);
+        $db->table('SINCLI')->insert([
+            ['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte', 'CLICDI1' => 'Rúa Nova 1', 'CLICPO1' => 'Lugo', 'CLICPR1' => 'Lugo'],
+            ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur', 'CLICDI1' => null, 'CLICPO1' => null, 'CLICPR1' => null],
+        ]);
+        $db->table('LABPUM')->insert(['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 1, 'PUMCDES' => 'Depósito',
+            'PUMCLAT' => '43,0100', 'PUMCLON' => '-7.5560', 'PUMBBAJ' => 'F']);
+        $db->table('LABSER')->insert(['DEL3COD' => '', 'SER1COD' => 'S1', 'SERCNOM' => 'Control de grifo']);
+        $db->table('LABMOT')->insert([['DEL3COD' => '', 'MOT1COD' => 1, 'MOTCVAL' => 'Cerrado'], ['DEL3COD' => '', 'MOT1COD' => 2, 'MOTCVAL' => 'Sin acceso']]);
+        $db->table('LABRCG')->insert(['DEL3COD' => '', 'RCG1SER' => '', 'RCG1COD' => 5, 'RCGDFEC' => '2026-12-09 00:00:00',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'EMP2DEL' => '', 'EMP2COD' => 7, 'RCGNORD' => 1]);
+        $plan = fn (int $cod, string $cli, int $emp, string $des, int $pum = 0) => ['DEL3COD' => '', 'PLO1COD' => $cod,
+            'PLOCDES' => $des, 'CLI2DEL' => '', 'CLI2COD' => $cli, 'EMP2DEL' => '', 'EMP2COD' => $emp, 'PUM2COD' => $pum];
+        $db->table('LABPLO')->insert([
+            $plan(10, 'C00001', 8, 'Red de abastecimiento', 1), $plan(20, 'C00002', 7, 'Vino del depósito 3'),
+            $plan(30, 'C00002', 8, 'Otra cosa'), $plan(40, 'C00002', 7, 'Mañana'),
+        ]);
+        $db->table('LABPYS')->insert(['PLO3DEL' => '', 'PLO3COD' => 10, 'SER3DEL' => '', 'SER3COD' => 'S1', 'PYSNPOS' => 1]);
+        $fecha = fn (int $plo, string $cuando, array $mas = []) => $mas + ['PLO3DEL' => '', 'PLO3COD' => $plo, 'FEP1COD' => 1,
+            'FEPTINI' => $cuando, 'FEPBCOM' => 'F', 'FEPCEST' => null, 'EMP2DEL' => null, 'EMP2COD' => null,
+            'RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null];
+        $db->table('LABFEP')->insert([
+            // En la recogida 5: el recolector es el de la recogida, aunque el de la planificación sea otro
+            $fecha(10, '2026-12-09 08:00:00', ['EMP2DEL' => '', 'EMP2COD' => 7, 'RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 5]),
+            $fecha(20, '2026-12-09 12:30:00'),
+            $fecha(30, '2026-12-09 09:00:00'),
+            $fecha(40, '2026-12-10 09:00:00'),
+        ]);
+        $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 3, 'OPECDES' => 'Fuente del patio',
+            'OPENEST' => 0, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 5]);
+    }
+
+    private function entrarTecnico()
+    {
+        return $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1']);
+    }
+
+    public function test_un_cliente_no_tiene_muestreo(): void
+    {
+        $this->entrar()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertForbidden();
+    }
+
+    public function test_sin_permiso_de_muestreo_no_entra(): void
+    {
+        DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 0]);
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertForbidden();
+    }
+
+    public function test_inicio_con_el_tecnico_y_los_motivos(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertOk()
+            ->assertJsonPath('empleado.nombre', 'Marta')
+            ->assertJsonPath('organiza', false)
+            ->assertJsonPath('escribe', true)
+            ->assertJsonPath('motivos', ['Cerrado', 'Sin acceso'])
+            ->assertJsonPath('recolectores', []);
+    }
+
+    public function test_la_ruta_del_dia(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $ruta = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->assertOk()->json();
+
+        $this->assertSame('Marta', $ruta['empleado']['nombre']);
+        $this->assertCount(2, $ruta['visitas']);
+        [$recogida, $suelta] = $ruta['visitas'];
+        $this->assertSame('recogida', $recogida['tipo']);
+        $this->assertSame('Aguas del Norte', $recogida['cliente']['nombre']);
+        $this->assertSame('Rúa Nova 1, Lugo', $recogida['cliente']['direccion']);
+        $this->assertSame(['total' => 2, 'tomadas' => 0, 'no_tomadas' => 0], $recogida['resumen']);
+        $this->assertArrayNotHasKey('muestras', $recogida);
+        $this->assertSame('cliente', $suelta['tipo']);
+        $this->assertSame('Bodegas Sur', $suelta['cliente']['nombre']);
+        $this->assertSame(1, $suelta['resumen']['total']);
+
+        // Mañana, solo la planificación 40
+        $manana = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-10')->assertOk()->json('visitas');
+        $this->assertCount(1, $manana);
+    }
+
+    public function test_una_visita_con_sus_muestras(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $id = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $visita = $this->web()->getJson('/api/web/muestreo/visitas/'.$id)->assertOk()->json();
+
+        $this->assertCount(2, $visita['muestras']);
+        [$prevista, $otra] = $visita['muestras'];
+        $this->assertSame('prevista', $prevista['tipo']);
+        $this->assertSame('Red de abastecimiento', $prevista['descripcion']);
+        $this->assertSame('08:00', $prevista['hora']);
+        $this->assertSame(['Control de grifo'], $prevista['servicios']);
+        $this->assertSame(['nombre' => 'Depósito', 'ubicacion' => null, 'latitud' => 43.01, 'longitud' => -7.556], $prevista['punto']);
+        $this->assertSame('pendiente', $prevista['estado']);
+        $this->assertSame('no_programada', $otra['tipo']);
+        $this->assertSame('Fuente del patio', $otra['descripcion']);
+    }
+
+    public function test_no_ve_la_visita_de_otro(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $ajena = VeolabWebInformes::id(['C', '', 8, '', 'C00002', '2026-12-09']);
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$ajena)->assertNotFound();
+        $this->web()->getJson('/api/web/muestreo/visitas/basura')->assertNotFound();
+        // Ni la ruta de otro sin organizar
+        $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09&empleado='.VeolabWebInformes::id(['', 8]))->assertNotFound();
+    }
+
+    public function test_quien_organiza_ve_la_ruta_de_otro(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'PLA', 'MODBACT' => 'T']);
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_PLA', 'PYFNACC' => 3]);
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertOk()->assertJsonPath('organiza', true)->assertJsonCount(2, 'recolectores');
+        $ruta = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09&empleado='.VeolabWebInformes::id(['', 8]))->assertOk();
+        $ruta->assertJsonPath('empleado.nombre', 'Luis')->assertJsonCount(1, 'visitas');
+    }
+
+    public function test_no_se_pudo_tomar_y_deshacer(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", [])->assertUnprocessable();
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado', 'observaciones' => 'Nadie'])
+            ->assertNoContent();
+        $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 20)->first();
+        $this->assertSame('N', $fila->FEPCEST);
+        $this->assertSame('Cerrado', $fila->FEPCMOT);
+        $this->assertSame('Nadie', $fila->FEPCOBS);
+        $this->assertNotNull($fila->FEPTREA);
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)
+            ->assertJsonPath('muestras.0.estado', 'no_tomada')->assertJsonPath('muestras.0.motivo', 'Cerrado')
+            ->assertJsonPath('resumen.no_tomadas', 1);
+        // Dos veces no: ya no está pendiente
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado'])->assertNotFound();
+
+        $this->web()->deleteJson("/api/web/muestreo/muestras/{$muestra}/no-tomada")->assertNoContent();
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->assertJsonPath('muestras.0.estado', 'pendiente');
+    }
+
+    public function test_sin_escritura_no_marca_ni_toma(): void
+    {
+        DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 1]);
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado'])->assertNotFound();
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", [
+            'uuid' => '3f2b8c1e-0000-4000-8000-000000000001', 'tomada' => '2026-12-09T10:00:00',
+        ])->assertNotFound();
+    }
+
+    public function test_datos_de_la_visita(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, [
+            'llegada' => '2026-12-09T09:05:00', 'firma' => 'Ana Pérez', 'latitud' => 43.0101, 'longitud' => -7.5561,
+        ])->assertOk()->assertJsonPath('llegada', '2026-12-09T09:05:00')->assertJsonPath('firma', 'Ana Pérez');
+        $fila = DB::connection('dynamic')->table('LABRCG')->where('RCG1COD', 5)->first();
+        $this->assertSame('43.0101', $fila->RCGCLAT);
+        $this->assertNull($fila->RCGTSAL);
+
+        // Una visita deducida (sin recogida) no guarda datos
+        $suelta = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$suelta, ['firma' => 'X'])->assertNotFound();
+    }
+
+    public function test_puntos_cerca_y_clientes(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $cerca = $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->assertOk()->json('puntos');
+        $this->assertCount(1, $cerca);
+        $this->assertSame('Depósito', $cerca[0]['nombre']);
+        $this->assertSame('Aguas del Norte', $cerca[0]['cliente']['nombre']);
+        $this->assertGreaterThan(1000, $cerca[0]['metros']);
+        $this->assertLessThan(1500, $cerca[0]['metros']);
+
+        $clientes = $this->web()->getJson('/api/web/muestreo/clientes?q=bodegas')->assertOk()->json('clientes');
+        $this->assertSame(['Bodegas Sur'], array_column($clientes, 'nombre'));
+
+        // Con clientes asociados, solo esos
+        DB::connection('dynamic')->table('GRHCLI')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'CLI3DEL' => '', 'CLI3COD' => 'C00002']);
+        $this->assertSame([], $this->web()->getJson('/api/web/muestreo/clientes?q=aguas')->json('clientes'));
+        $this->assertSame([], $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->json('puntos'));
+        $this->web()->getJson('/api/web/muestreo/clientes/'.VeolabWebInformes::id(['', 'C00001']).'/puntos')->assertNotFound();
+    }
+}
