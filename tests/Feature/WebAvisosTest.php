@@ -8,9 +8,11 @@ use App\Models\WebPush;
 use App\Models\WebUsuario;
 use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebInformes;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -247,6 +249,31 @@ class WebAvisosTest extends TestCase
 
         $this->web()->deleteJson('/api/web/avisos/push', ['endpoint' => 'https://push.ejemplo.com/abc'])->assertNoContent();
         $this->assertSame(0, WebPush::count());
+    }
+
+    public function test_tras_recargar_los_datos_de_prueba_vuelve_a_avisar(): void
+    {
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $iniciados = $this->cliente()->avisos_iniciados;
+        $this->assertSame(1, $this->cliente()->avisos()->count());
+
+        // Base de Veolab 3.1: anota en ACCPAR.PARTPRU cada carga de los datos de prueba
+        Schema::connection('dynamic')->table('ACCPAR', fn (Blueprint $t) => $t->string('PARTPRU')->nullable());
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $this->assertTrue($this->cliente()->avisos_iniciados->equalTo($iniciados));   // sin carga, nada
+
+        // Una carga de hace más de 30 días después de la foto: borra los avisos y la foto pasa a 30 días antes
+        $this->travelTo(new \DateTimeImmutable('2027-01-15 12:00:00', new \DateTimeZone('Europe/Madrid')));
+        DB::connection('dynamic')->table('ACCPAR')->update(['PARTPRU' => '2027-01-15 10:00:00']);
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $this->assertSame('2026-12-16 10:00', $this->cliente()->avisos_iniciados->setTimezone('Europe/Madrid')->format('Y-m-d H:i'));
+
+        // Con la misma carga ya no se reinicia; con un valor que no es una fecha, tampoco
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $this->assertSame('2026-12-16 10:00', $this->cliente()->avisos_iniciados->setTimezone('Europe/Madrid')->format('Y-m-d H:i'));
+        DB::connection('dynamic')->table('ACCPAR')->update(['PARTPRU' => 'basura']);
+        $this->artisan('veolab:web-avisos')->assertSuccessful();
+        $this->assertSame('2026-12-16 10:00', $this->cliente()->avisos_iniciados->setTimezone('Europe/Madrid')->format('Y-m-d H:i'));
     }
 
     public function test_los_usuarios_internos_no_tienen_avisos(): void

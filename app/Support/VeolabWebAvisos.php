@@ -6,12 +6,13 @@ use App\Mail\WebAvisosMail;
 use App\Models\WebAviso;
 use App\Models\WebPush;
 use App\Models\WebUsuario;
+use Carbon\Exceptions\InvalidFormatException;
 use Closure;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Minishlink\WebPush\Subscription;
 use Minishlink\WebPush\WebPush as ClientePush;
 
@@ -229,15 +230,20 @@ class VeolabWebAvisos
         if ($cuenta->avisos_iniciados === null) {
             return;
         }
-        try {
-            $carga = DB::connection('dynamic')->table('ACCPAR')->where('PAR1COD', 1)->value('PARTPRU');
-        } catch (QueryException) {
+        // Se mira antes si la columna existe (solo Veolab 3.1 la tiene): no basta con el error de la
+        // consulta, porque SQLite devuelve el nombre de una columna inexistente como texto
+        if (! Schema::connection('dynamic')->hasColumn('ACCPAR', 'PARTPRU')) {
             return;
         }
+        $carga = DB::connection('dynamic')->table('ACCPAR')->where('PAR1COD', 1)->value('PARTPRU');
         if ($carga === null || $carga === '') {
             return;
         }
-        $foto = Carbon::parse($carga, 'Europe/Madrid')->setTimezone(config('app.timezone'))->subDays(30);
+        try {
+            $foto = Carbon::parse($carga, 'Europe/Madrid')->setTimezone(config('app.timezone'))->subDays(30);
+        } catch (InvalidFormatException) {
+            return;
+        }
         if ($foto->lessThanOrEqualTo($cuenta->avisos_iniciados)) {
             return;
         }
