@@ -146,6 +146,7 @@ class WebMuestreoTest extends TestCase
             ->assertJsonPath('empleado.nombre', 'Marta')
             ->assertJsonPath('organiza', false)
             ->assertJsonPath('escribe', true)
+            ->assertJsonPath('geoposicion', false)
             ->assertJsonPath('motivos', ['Cerrado', 'Sin acceso'])
             ->assertJsonPath('recolectores', []);
     }
@@ -249,7 +250,9 @@ class WebMuestreoTest extends TestCase
 
     public function test_datos_de_la_visita(): void
     {
+        DB::connection('dynamic')->table('ACCMOD')->insert(['MOD1COD' => 'GEO', 'MODBACT' => 'T']);
         $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertJsonPath('geoposicion', true);
         $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
         $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, [
             'llegada' => '2026-12-09T09:05:00', 'firma' => 'Ana Pérez', 'latitud' => 43.0101, 'longitud' => -7.5561,
@@ -263,8 +266,32 @@ class WebMuestreoTest extends TestCase
         $this->web()->putJson('/api/web/muestreo/visitas/'.$suelta, ['firma' => 'X'])->assertNotFound();
     }
 
+    public function test_sin_geoposicion_no_guarda_la_posicion(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, [
+            'llegada' => '2026-12-09T09:05:00', 'latitud' => 43.0101, 'longitud' => -7.5561,
+        ])->assertOk()->assertJsonPath('llegada', '2026-12-09T09:05:00');
+        $fila = DB::connection('dynamic')->table('LABRCG')->where('RCG1COD', 5)->first();
+        $this->assertNull($fila->RCGCLAT);
+        $this->assertNull($fila->RCGCLNG);
+        $this->assertSame([], $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->assertOk()->json('puntos'));
+    }
+
+    public function test_coordenadas_con_la_letra_del_hemisferio(): void
+    {
+        DB::connection('dynamic')->table('LABPUM')->update(['PUMCLAT' => '43.0100N', 'PUMCLON' => '7.5560W']);
+        DB::connection('dynamic')->table('ACCMOD')->insert(['MOD1COD' => 'GEO', 'MODBACT' => 'T']);
+        $this->entrarTecnico()->assertOk();
+        $cerca = $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->assertOk()->json('puntos');
+        $this->assertCount(1, $cerca);
+        $this->assertEqualsWithDelta(-7.556, $cerca[0]['longitud'], 0.0001);
+    }
+
     public function test_puntos_cerca_y_clientes(): void
     {
+        DB::connection('dynamic')->table('ACCMOD')->insert(['MOD1COD' => 'GEO', 'MODBACT' => 'T']);
         $this->entrarTecnico()->assertOk();
         $cerca = $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->assertOk()->json('puntos');
         $this->assertCount(1, $cerca);

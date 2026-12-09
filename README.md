@@ -310,17 +310,17 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
 
 | Método | Ruta | Uso |
 |---|---|---|
-| `GET` | `/api/web/muestreo` | `empleado {id, nombre}`, `organiza`, `escribe`, `motivos` (`LABMOT`) y `recolectores` (si organiza). |
+| `GET` | `/api/web/muestreo` | `empleado {id, nombre}`, `organiza`, `escribe`, `geoposicion` (módulo GEO activo: si no, la web no pide la ubicación), `motivos` (`LABMOT`) y `recolectores` (si organiza). |
 | `GET` | `/api/web/muestreo/ruta?fecha=AAAA-MM-DD[&empleado=id]` | `fecha`, `empleado`, `visitas [{id, tipo (recogida, cliente), codigo, fecha, cliente {id, delegacion, codigo, nombre, direccion}, orden, llegada, salida, firma, observaciones, resumen {total, tomadas, no_tomadas}}]`. |
 | `GET` | `/api/web/muestreo/visitas/{id}` | La visita y sus `muestras [{id, tipo (prevista, no_programada), descripcion, lugar, prevista, hora, punto {nombre, ubicacion, latitud, longitud}, servicios, estado, motivo, observaciones, operacion}]`. |
-| `PUT` | `/api/web/muestreo/visitas/{id}` | `llegada`, `salida`, `firma`, `latitud`, `longitud` de una recogida. |
+| `PUT` | `/api/web/muestreo/visitas/{id}` | `llegada`, `salida`, `firma`, `latitud`, `longitud` de una recogida. Sin el módulo GEO la posición no se guarda (se ignora). |
 | `GET` | `/api/web/muestreo/campos` | `campos [{id, nombre, tipo (texto, numero, fecha, lista, extenso), opciones, libre, obligatorio, predeterminado}]`. |
-| `POST` | `/api/web/muestreo/muestras/{id}/tomar` | `{uuid, tomada, latitud?, longitud?, campos: {id: valor}}` → `{operacion}`. `404` si no es suya o ya está tomada. |
+| `POST` | `/api/web/muestreo/muestras/{id}/tomar` | `{uuid, tomada, latitud?, longitud?, campos: {id: valor}}` → `{operacion}`. `404` si no es suya o ya está tomada. La posición solo se guarda con el módulo GEO. |
 | `POST` | `/api/web/muestreo/muestras/{id}/no-tomada` | `{motivo, observaciones?, cuando?}`: solo muestras previstas sin operación. `DELETE` lo deshace. |
 | `POST` | `/api/web/muestreo/tomas` | Nueva toma sin programar: lo de tomar más `cliente`, `punto?`, `descripcion?` y `visita?` (si es una recogida, entra en ella). |
 | `GET` | `/api/web/muestreo/clientes?q=` | Clientes (los asociados al empleado si los tiene), 30 como mucho. |
 | `GET` | `/api/web/muestreo/clientes/{id}/puntos` | Puntos de muestreo en vigor del cliente. |
-| `GET` | `/api/web/muestreo/cerca?latitud&longitud` | Los 20 puntos más cercanos (hasta 50 km), con `cliente` y `metros`. |
+| `GET` | `/api/web/muestreo/cerca?latitud&longitud` | Los 20 puntos más cercanos (hasta 50 km), con `cliente` y `metros`. Vacío sin el módulo GEO. Las coordenadas de los puntos admiten coma decimal y la letra del hemisferio (`40.4168N`, `3.7038W`). |
 
 #### Documentos de Veolab Web
 
@@ -1290,6 +1290,9 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
   `tabla` `LABFEP`, `codigo` = planificación y `serie` = código de la fecha. `MR` muestras de campo
   sin recibir: operaciones tomadas con Veolab Web (`OPECUUI`) que siguen en estado 0 un día después
   de tomarlas (vencen ese día), para quien modifica la recepción (`LAB_REC`).
+- Veolab Web, muestreo: la posición (llegada a la visita, tomas y puntos cercanos) solo con el
+  módulo de geoposicionamiento (`GEO`) activo, como en Veolab; `GET /web/muestreo` lo dice en
+  `geoposicion`. Las coordenadas de los puntos admiten la letra del hemisferio.
 
 ### 2.0.0 — octubre de 2026
 - Reescritura completa con rutas `/api/v2`, claves con nombre, respuesta `{data, meta}`, filtros,

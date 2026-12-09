@@ -22,6 +22,10 @@ use Illuminate\Support\Facades\Schema;
  *    muestras sueltas de ese día, en las que el recolector es el de la fecha o, si no tiene, el de
  *    su planificación (VeolabPlanningDates::listBetween). Las plantillas no son muestras previstas.
  *
+ * Posición: solo con el módulo de geoposicionamiento (GEO) activo, como la pestaña de la operación
+ * en Veolab. Sin él no se guarda la posición de la llegada ni de las tomas y no hay puntos cercanos:
+ * el laboratorio decide si localiza a sus técnicos.
+ *
  * Quién: un empleado con acceso a Muestreo (LAB_MUE) y su ficha de empleado (ACCUSU.EMP2*) ve lo
  * suyo. Con acceso al planificador (LAB_PLA, módulo PLA) organiza: ve la ruta de cualquier
  * recolector y puede actuar en ella. Escribir exige modificar (escritura) en Muestreo.
@@ -40,7 +44,8 @@ class VeolabWebMuestreo
 
     /**
      * Contexto del usuario, o null si no puede usar el muestreo: empleado (o null si su usuario no
-     * tiene ficha de empleado), si organiza, si escribe y la etiqueta para la auditoría.
+     * tiene ficha de empleado), si organiza, si escribe, si se guarda la posición (módulo GEO) y la
+     * etiqueta para la auditoría.
      */
     public static function contexto(object $usuario): ?array
     {
@@ -62,6 +67,7 @@ class VeolabWebMuestreo
             'empleado' => $empleado,
             'organiza' => $organiza,
             'escribe' => $muestreo === 'E',
+            'geoposicion' => VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'GEO'),
             'delegacion' => (string) $usuario->DEL3COD,
             'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
         ];
@@ -77,7 +83,10 @@ class VeolabWebMuestreo
             && Schema::connection('dynamic')->hasColumn('LABFEP', 'FEPCEST');
     }
 
-    /** Datos para empezar: el técnico, si organiza, los motivos y, para quien organiza, los recolectores. */
+    /**
+     * Datos para empezar: el técnico, si organiza, si escribe, si se usa la posición (la web no la pide
+     * sin el módulo GEO), los motivos y, para quien organiza, los recolectores.
+     */
     public static function inicio(array $ctx): array
     {
         $db = DB::connection('dynamic');
@@ -87,6 +96,7 @@ class VeolabWebMuestreo
             'empleado' => $empleado,
             'organiza' => $ctx['organiza'],
             'escribe' => $ctx['escribe'],
+            'geoposicion' => $ctx['geoposicion'],
             'motivos' => Schema::connection('dynamic')->hasTable('LABMOT')
                 ? $db->table('LABMOT')->whereIn('DEL3COD', ['', $ctx['delegacion']])->orderBy('MOTCVAL')->pluck('MOTCVAL')
                     ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
@@ -193,7 +203,8 @@ class VeolabWebMuestreo
         if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
             return false;
         }
-        $campos = array_intersect_key($datos, array_flip(['llegada', 'salida', 'firma', 'latitud', 'longitud']));
+        $campos = array_intersect_key($datos, array_flip($ctx['geoposicion']
+            ? ['llegada', 'salida', 'firma', 'latitud', 'longitud'] : ['llegada', 'salida', 'firma']));
         if (isset($campos['firma'])) {
             $campos['firma'] = mb_substr(trim((string) $campos['firma']), 0, 100);
         }
@@ -448,6 +459,9 @@ class VeolabWebMuestreo
     /** Puntos de muestreo con posición más cercanos (en metros) a donde está el técnico. */
     public static function puntosCerca(array $ctx, float $lat, float $lng): array
     {
+        if (! $ctx['geoposicion']) {
+            return [];
+        }
         $db = DB::connection('dynamic');
         $consulta = $db->table('LABPUM as p')
             ->join('SINCLI as c', fn ($j) => $j->on('c.DEL3COD', '=', 'p.DEL3COD')->on('c.CLI1COD', '=', 'p.CLI3COD'))
@@ -531,7 +545,7 @@ class VeolabWebMuestreo
             $operacion['empleado_recolector_codigo'] = $ctx['empleado'][1];
             $operacion['recolector'] = mb_substr(self::empleado($ctx['empleado'])['nombre'], 0, 100);
         }
-        if (isset($datos['latitud'], $datos['longitud'])) {
+        if ($ctx['geoposicion'] && isset($datos['latitud'], $datos['longitud'])) {
             $operacion['latitud'] = mb_substr(number_format((float) $datos['latitud'], 6, '.', ''), 0, 20);
             $operacion['longitud'] = mb_substr(number_format((float) $datos['longitud'], 6, '.', ''), 0, 20);
         }
@@ -1062,11 +1076,22 @@ class VeolabWebMuestreo
         return $t === false ? null : date('Y-m-d\TH:i:s', $t);
     }
 
-    /** Coordenada como número (admite coma decimal), o null. */
+    /**
+     * Coordenada como número, o null. Admite coma decimal y la letra del hemisferio que se escribe a
+     * veces a mano en Veolab (40.4168N, 3.7038W): S y W la hacen negativa.
+     */
     private static function coordenada($valor): ?float
     {
-        $v = str_replace(',', '.', trim((string) $valor));
+        $v = strtoupper(str_replace(',', '.', trim((string) $valor)));
+        $signo = 1;
+        if ($v !== '' && in_array(substr($v, -1), ['N', 'S', 'E', 'W', 'O'], true)) {
+            $signo = in_array(substr($v, -1), ['S', 'W', 'O'], true) ? -1 : 1;
+            $v = rtrim(substr($v, 0, -1));
+            if (str_starts_with($v, '-')) {
+                return null;        // Signo y letra a la vez: no se sabe cuál vale
+            }
+        }
 
-        return is_numeric($v) ? (float) $v : null;
+        return is_numeric($v) ? $signo * (float) $v : null;
     }
 }
