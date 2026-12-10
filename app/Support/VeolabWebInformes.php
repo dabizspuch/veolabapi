@@ -6,7 +6,6 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Informes de Veolab Web: las operaciones que un usuario puede consultar,
@@ -497,12 +496,11 @@ class VeolabWebInformes
      */
     private static function limitesNormativa(array $claves, array $tecnica): array
     {
-        $esquema = Schema::connection('dynamic');
-        if ($claves === [] || ! $esquema->hasTable('LABTYN') || ! $esquema->hasColumn('LABRES', 'SER2COD')
-            || ! $esquema->hasColumn('LABSER', 'NOR2COD')) {
+        if ($claves === [] || ! VeolabEsquema::tieneTabla('LABTYN') || ! VeolabEsquema::tieneColumna('LABRES', 'SER2COD')
+            || ! VeolabEsquema::tieneColumna('LABSER', 'NOR2COD')) {
             return [];
         }
-        $propia = $esquema->hasColumn('LABRES', 'NOR2COD');
+        $propia = VeolabEsquema::tieneColumna('LABRES', 'NOR2COD');
         $delServicio = fn ($w) => $w->whereColumn('LABSER.NOR2DEL', 'LABTYN.NOR3DEL')->whereColumn('LABSER.NOR2COD', 'LABTYN.NOR3COD');
 
         $filas = DB::connection('dynamic')->table('LABRES')
@@ -675,7 +673,7 @@ class VeolabWebInformes
         return $datos;
     }
 
-    /** Minutos que se guardan las cifras del inicio (las cuentas sobre todas las operaciones). */
+    /** Minutos que se guardan las cifras del inicio (las cuentas sobre todas las operaciones) y las opciones de los filtros. */
     public const MINUTOS_RESUMEN = 10;
 
     /** Último estado «en curso» (sin validar): de Registrada a Finalizada. */
@@ -708,9 +706,15 @@ class VeolabWebInformes
      */
     private static function claveResumen(array $ctx): string
     {
+        return self::claveCache('inicio', $ctx);
+    }
+
+    /** Clave de caché de lo que ve el usuario ($datos: su contexto y lo que pide), con la generación de la base. */
+    private static function claveCache(string $que, mixed $datos): string
+    {
         $bd = DB::connection('dynamic')->getDatabaseName();
 
-        return "veolab.web.inicio.{$bd}.".Cache::get(self::claveGeneracion($bd), 0).'.'.md5(serialize($ctx));
+        return "veolab.web.{$que}.{$bd}.".Cache::get(self::claveGeneracion($bd), 0).'.'.md5(serialize($datos));
     }
 
     private static function claveGeneracion(string $bd): string
@@ -940,9 +944,17 @@ class VeolabWebInformes
     /**
      * Opciones de los filtros: servicios, puntos de muestreo, matrices y estados
      * que el usuario puede usar, la lista de filtros disponibles y las columnas
-     * por las que puede ordenar.
+     * por las que puede ordenar. Se guardan unos minutos por usuario (contexto) y cliente elegido,
+     * como el resumen del inicio y con su misma generación: buscar las matrices, servicios y
+     * parámetros de las operaciones de un cliente grande tarda.
      */
     public static function filtros(array $ctx, ?string $cliente = null): array
+    {
+        return Cache::remember(self::claveCache('filtros', [$ctx, $cliente]), now()->addMinutes(self::MINUTOS_RESUMEN),
+            fn () => self::leerFiltros($ctx, $cliente));
+    }
+
+    private static function leerFiltros(array $ctx, ?string $cliente): array
     {
         $db = DB::connection('dynamic');
         $out = ['clientes' => [], 'servicios' => [], 'puntos' => [], 'matrices' => [], 'estados' => [], 'marcas' => []];
@@ -1199,13 +1211,11 @@ class VeolabWebInformes
     /** ¿Tiene LABOPE el índice CLI2COD (CLI2DEL, CLI2COD)? Solo en MySQL, donde se fuerza. */
     private static function hayIndiceCliente(): bool
     {
-        static $cache = [];
-        $conexion = DB::connection('dynamic');
-        if ($conexion->getDriverName() !== 'mysql') {
+        if (DB::connection('dynamic')->getDriverName() !== 'mysql') {
             return false;
         }
 
-        return $cache[(string) $conexion->getDatabaseName()] ??= Schema::connection('dynamic')->hasIndex('LABOPE', 'CLI2COD');
+        return VeolabEsquema::tieneIndice('LABOPE', 'CLI2COD');
     }
 
     /** Estados que el usuario puede ver [desde, hasta], de 0 a 7. */
@@ -1877,28 +1887,19 @@ class VeolabWebInformes
     /** ¿Ordena Veolab los resultados por sección (LABCON.CONBDSE, «Agrupar técnicas por sección»)? */
     private static function agruparPorSeccion(): bool
     {
-        static $columna = [];
-        $bd = (string) DB::connection('dynamic')->getDatabaseName();
-
-        return ($columna[$bd] ??= Schema::connection('dynamic')->hasColumn('LABCON', 'CONBDSE'))
+        return VeolabEsquema::tieneColumna('LABCON', 'CONBDSE')
             && DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->value('CONBDSE') === 'T';
     }
 
     private static function conVisto(): bool
     {
-        static $cache = [];
-        $bd = (string) DB::connection('dynamic')->getDatabaseName();
-
-        return $cache[$bd] ??= Schema::connection('dynamic')->hasColumn('LABINF', 'INFBVIC');
+        return VeolabEsquema::tieneColumna('LABINF', 'INFBVIC');
     }
 
     /** ¿La BD tiene las notificaciones con el texto del aviso (ACCNOT.NOTCAVI)? Las antiguas, no. */
     private static function conNotificaciones(): bool
     {
-        static $cache = [];
-        $bd = (string) DB::connection('dynamic')->getDatabaseName();
-
-        return $cache[$bd] ??= Schema::connection('dynamic')->hasColumn('ACCNOT', 'NOTCAVI');
+        return VeolabEsquema::tieneColumna('ACCNOT', 'NOTCAVI');
     }
 
     // --- Utilidades -----------------------------------------------------------------------------

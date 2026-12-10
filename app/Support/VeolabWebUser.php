@@ -5,8 +5,8 @@ namespace App\Support;
 use App\Models\User;
 use App\Models\WebUsuario;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Comprobaciones y datos de una cuenta de Veolab Web en su laboratorio.
@@ -15,7 +15,8 @@ use Illuminate\Support\Facades\Schema;
  * contratado por el laboratorio (VeolabServicioWeb, en la aplicación de
  * licencias de SPUCH) y el módulo WEB de Veolab (ACCMOD), y si su
  * usuario de Veolab existe y no está de baja. Se comprueba al entrar y en
- * cada petición, para que una baja en Veolab corte el acceso en el momento.
+ * cada petición, para que una baja en Veolab corte el acceso en el momento
+ * (el módulo y el servicio se recuerdan un rato: moduloWeb, VeolabServicioWeb).
  *
  * Desde Veolab 3 el usuario tiene email (ACCUSU.USUCEMA): manda el de
  * Veolab. Una cuenta cuyo usuario tiene ahora otro email deja de valer, y la
@@ -24,8 +25,14 @@ use Illuminate\Support\Facades\Schema;
  */
 class VeolabWebUser
 {
-    /** ¿Tiene ACCUSU la columna USUCEMA (Veolab 3)? Caché por BD durante la petición. */
-    private static array $conEmail = [];
+    /** Segundos que se recuerda si el módulo WEB está activo en una base (ACCMOD). */
+    private const SEGUNDOS_MODULO = 60;
+
+    /** Minutos que se recuerda la versión del logotipo (ACCLGO lo cambia Veolab, no la API). */
+    private const MINUTOS_LOGO = 10;
+
+    /** Claves de caché usadas en este proceso (módulo y logotipo), para olvidarlas (tests). */
+    private static array $claves = [];
 
     /**
      * Conecta 'dynamic' a la BD del laboratorio y devuelve la fila ACCUSU del
@@ -45,7 +52,7 @@ class VeolabWebUser
 
         $columnas = ['DEL3COD', 'USU1COD', 'USUCNOM', 'USUNTIP', 'USUNIDI', 'USUBBAJ',
             'PER2DEL', 'PER2COD', 'EMP2DEL', 'EMP2COD', 'CLI2DEL', 'CLI2COD'];
-        $conEmail = self::conEmail($laboratorio->name);
+        $conEmail = self::conEmail();
         if ($conEmail) {
             $columnas[] = 'USUCEMA';
         }
@@ -83,7 +90,7 @@ class VeolabWebUser
         foreach (User::orderBy('id')->get() as $laboratorio) {
             try {
                 VeolabTenant::conectar($laboratorio->name);
-                if (! self::conEmail($laboratorio->name) || ! self::moduloWeb()) {
+                if (! self::conEmail() || ! self::moduloWeb()) {
                     continue;
                 }
                 $filas = DB::connection('dynamic')->table('ACCUSU')
@@ -168,7 +175,7 @@ class VeolabWebUser
                 'nombre'       => trim((string) ($delegacion['DELCNOM'] ?? '')),
                 'razon_social' => trim((string) ($delegacion['DELCRAS'] ?? '')),
                 'laboratorio'  => self::nombreLaboratorio($delegacion),
-                'logo'   => ($logo = self::logoDe($usuario)) ? substr(md5($logo['contenido']), 0, 12) : null,
+                'logo'   => self::versionLogo($usuario),
             ],
             'tipo'              => match ((int) $usuario->USUNTIP) {
                 1       => 'cliente',
@@ -332,20 +339,49 @@ class VeolabWebUser
         return $primera === null ? null : self::logo((string) $primera);
     }
 
+    /**
+     * Versión del logotipo que ve el usuario (para la caché de la web) o null si no tiene: se
+     * recuerda unos minutos por base y delegación, para no leer la imagen entera en cada /me.
+     */
+    public static function versionLogo(object $usuario): ?string
+    {
+        $delegacion = (string) $usuario->DEL3COD;
+        // Sin delegación, el logotipo depende también de la delegación de su cliente (logoDe)
+        $de = $delegacion !== '' ? 'D'.$delegacion : 'C'.(string) ($usuario->CLI2DEL ?? '');
+        $clave = 'veolab.web.logo.'.DB::connection('dynamic')->getDatabaseName().'.'.md5($de);
+        self::$claves[$clave] = true;
+        $version = Cache::memo()->remember($clave, now()->addMinutes(self::MINUTOS_LOGO),
+            fn () => ($logo = self::logoDe($usuario)) ? substr(md5($logo['contenido']), 0, 12) : '');
+
+        return $version === '' ? null : $version;
+    }
+
     /** Olvida las cachés por BD (tests). */
     public static function reiniciar(): void
     {
-        self::$conEmail = [];
+        foreach (array_keys(self::$claves) as $clave) {
+            Cache::memo()->forget($clave);
+        }
+        self::$claves = [];
+        VeolabEsquema::olvidar();
     }
 
+    /**
+     * ¿Está activo el módulo WEB en la base conectada? Se recuerda un minuto: desactivarlo en
+     * Veolab corta el acceso como mucho un minuto después.
+     */
     public static function moduloWeb(): bool
     {
-        return DB::connection('dynamic')->table('ACCMOD')->where('MOD1COD', 'WEB')->where('MODBACT', 'T')->exists();
+        $clave = 'veolab.web.modulo.'.DB::connection('dynamic')->getDatabaseName();
+        self::$claves[$clave] = true;
+
+        return (int) Cache::memo()->remember($clave, self::SEGUNDOS_MODULO,
+            fn () => DB::connection('dynamic')->table('ACCMOD')->where('MOD1COD', 'WEB')->where('MODBACT', 'T')->exists() ? 1 : 0) === 1;
     }
 
-    private static function conEmail(string $database): bool
+    private static function conEmail(): bool
     {
-        return self::$conEmail[$database] ??= Schema::connection('dynamic')->hasColumn('ACCUSU', 'USUCEMA');
+        return VeolabEsquema::tieneColumna('ACCUSU', 'USUCEMA');
     }
 
     private static function normalizar(string $email): string

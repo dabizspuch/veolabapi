@@ -7,7 +7,6 @@ use App\Http\Controllers\OperacionController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Muestreo de Veolab Web (/api/web/muestreo): el trabajo de campo de un técnico, con las piezas
@@ -78,11 +77,7 @@ class VeolabWebMuestreo
     /** ¿Tiene la base la estructura del muestreo (Veolab 3, recogidas)? */
     public static function estructura(): bool
     {
-        static $cache = [];
-        $bd = DB::connection('dynamic')->getDatabaseName();
-
-        return $cache[$bd] ??= VeolabVersion::isV3() && Schema::connection('dynamic')->hasTable('LABRCG')
-            && Schema::connection('dynamic')->hasColumn('LABFEP', 'FEPCEST');
+        return VeolabVersion::isV3() && VeolabEsquema::tieneTabla('LABRCG') && VeolabEsquema::tieneColumna('LABFEP', 'FEPCEST');
     }
 
     /**
@@ -99,7 +94,7 @@ class VeolabWebMuestreo
             'organiza' => $ctx['organiza'],
             'escribe' => $ctx['escribe'],
             'geoposicion' => $ctx['geoposicion'],
-            'motivos' => Schema::connection('dynamic')->hasTable('LABMOT')
+            'motivos' => VeolabEsquema::tieneTabla('LABMOT')
                 ? $db->table('LABMOT')->whereIn('DEL3COD', ['', $ctx['delegacion']])->orderBy('MOTCVAL')->pluck('MOTCVAL')
                     ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
                 : [],
@@ -117,12 +112,11 @@ class VeolabWebMuestreo
         if ($empleado === null) {
             return null;
         }
-        $visitas = array_merge(self::visitasRecogidas($empleado, $fecha), self::visitasSueltas($empleado, $fecha));
 
         return [
             'fecha' => $fecha,
             'empleado' => self::empleado($empleado),
-            'visitas' => $visitas,
+            'visitas' => self::visitasDias($empleado, [$fecha])[$fecha],
         ];
     }
 
@@ -137,10 +131,13 @@ class VeolabWebMuestreo
             return null;
         }
         $dia = new \DateTimeImmutable($fecha);
-        $dias = [];
+        $fechas = [];
         for ($i = 0; $i < 7; $i++) {
-            $f = $dia->modify("+{$i} days")->format('Y-m-d');
-            $dias[] = ['fecha' => $f, 'visitas' => array_merge(self::visitasRecogidas($empleado, $f), self::visitasSueltas($empleado, $f))];
+            $fechas[] = $dia->modify("+{$i} days")->format('Y-m-d');
+        }
+        $dias = [];
+        foreach (self::visitasDias($empleado, $fechas) as $f => $visitas) {
+            $dias[] = ['fecha' => $f, 'visitas' => $visitas];
         }
 
         return ['desde' => $fecha, 'empleado' => self::empleado($empleado), 'dias' => $dias];
@@ -458,7 +455,7 @@ class VeolabWebMuestreo
         if ($ctx['delegacion'] !== '') {
             $consulta->whereIn('DEL3COD', ['', $ctx['delegacion']]);
         }
-        if (Schema::connection('dynamic')->hasColumn('SINCLI', 'CLIBBAJ')) {
+        if (VeolabEsquema::tieneColumna('SINCLI', 'CLIBBAJ')) {
             $consulta->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'));
         }
         $asociados = self::asociados($ctx);
@@ -565,7 +562,7 @@ class VeolabWebMuestreo
 
     private static function sugerencias(string $columna): array
     {
-        if (! isset(self::SUGERENCIAS[$columna]) || ! Schema::connection('dynamic')->hasTable(self::SUGERENCIAS[$columna][0])) {
+        if (! isset(self::SUGERENCIAS[$columna]) || ! VeolabEsquema::tieneTabla(self::SUGERENCIAS[$columna][0])) {
             return [];
         }
         [$tabla, $col] = self::SUGERENCIAS[$columna];
@@ -708,26 +705,54 @@ class VeolabWebMuestreo
         return 2 * $r * asin(min(1, sqrt($a)));
     }
 
-    /** Visitas que son recogidas del recolector en esa fecha, por su orden en la ruta. */
-    private static function visitasRecogidas(array $empleado, string $fecha): array
+    /**
+     * Visitas (sin las muestras) del recolector en unos días seguidos ($fechas, Y-m-d, en orden):
+     * [fecha => visitas], las recogidas por su orden en la ruta y después las muestras sueltas. Se
+     * leen todos los días a la vez, no día a día ni recogida a recogida.
+     */
+    private static function visitasDias(array $empleado, array $fechas): array
+    {
+        $recogidas = self::visitasRecogidas($empleado, $fechas);
+        $sueltas = self::visitasSueltasDias($empleado, $fechas);
+        $out = [];
+        foreach ($fechas as $f) {
+            $out[$f] = array_merge($recogidas[$f], $sueltas[$f]);
+        }
+
+        return $out;
+    }
+
+    /** Visitas que son recogidas del recolector en esas fechas seguidas: [fecha => visitas], por su orden en la ruta. */
+    private static function visitasRecogidas(array $empleado, array $fechas): array
     {
         $recogidas = DB::connection('dynamic')->table('LABRCG')
             ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
-            ->where('RCGDFEC', '>=', $fecha.' 00:00:00')->where('RCGDFEC', '<=', $fecha.' 23:59:59')
+            ->where('RCGDFEC', '>=', reset($fechas).' 00:00:00')->where('RCGDFEC', '<=', end($fechas).' 23:59:59')
             ->where(fn ($q) => $q->whereNull('RCGCEST')->orWhere('RCGCEST', '<>', 'A'))
             ->orderByRaw('CASE WHEN RCGNORD IS NULL THEN 1 ELSE 0 END')->orderBy('RCGNORD')->orderBy('RCGDFEC')->orderBy('RCG1COD')
             ->get();
+        $muestras = self::muestrasRecogidas($recogidas->map(fn ($r) => [(string) $r->DEL3COD, (string) ($r->RCG1SER ?? ''), (int) $r->RCG1COD])->all());
 
-        return $recogidas->map(fn ($r) => self::visitaRecogida($r, false))->all();
+        // Repartidas por días conservan el orden de la ruta dentro de cada uno
+        $out = array_fill_keys($fechas, []);
+        foreach ($recogidas as $r) {
+            $dia = substr((string) $r->RCGDFEC, 0, 10);
+            if (isset($out[$dia])) {
+                $out[$dia][] = self::visitaRecogida($r, false,
+                    $muestras[self::claveRecogida((string) $r->DEL3COD, (string) ($r->RCG1SER ?? ''), (int) $r->RCG1COD)] ?? []);
+            }
+        }
+
+        return $out;
     }
 
-    /** Una recogida como visita; con $muestras, la lista entera; si no, solo el recuento. */
-    private static function visitaRecogida(object $r, bool $conMuestras): array
+    /** Una recogida como visita; con $conMuestras, la lista entera; si no, solo el recuento. $muestras, si ya se han leído. */
+    private static function visitaRecogida(object $r, bool $conMuestras, ?array $muestras = null): array
     {
         $del = (string) $r->DEL3COD;
         $ser = (string) ($r->RCG1SER ?? '');
         $cod = (int) $r->RCG1COD;
-        $muestras = self::muestrasRecogida($del, $ser, $cod);
+        $muestras ??= self::muestrasRecogida($del, $ser, $cod);
 
         return [
             'id' => self::id(['R', $del, $ser, $cod]),
@@ -754,7 +779,6 @@ class VeolabWebMuestreo
             'desde' => $fecha, 'hasta' => $fecha, 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
             'recogida' => 'F',
         ], self::MAXIMO_DIA);
-        $porCliente = [];
         $filas = self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas));
         // Y lo que tomó ese día fuera de una recogida y sin planificación (una nueva toma): va con su cliente
         $ops = VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
@@ -765,6 +789,85 @@ class VeolabWebMuestreo
             ->orderBy('OPETREC')->orderBy('OPE1COD')->limit(self::MAXIMO_DIA)
             ->get(['DEL3COD', 'OPE1SER', 'OPE1COD']);
         $filas = array_merge($filas, self::filasOperaciones($ops->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all()));
+
+        return self::agruparSueltas($empleado, $fecha, $filas, $conMuestras);
+    }
+
+    /**
+     * Las muestras sueltas de unos días seguidos ($fechas, Y-m-d, en orden) como visitas, igual que
+     * visitasSueltas día a día pero con las mismas consultas para todos: [fecha => visitas]. Si
+     * algún día pudiera pasar del máximo, se leen día a día (el máximo es de cada día).
+     */
+    private static function visitasSueltasDias(array $empleado, array $fechas): array
+    {
+        // listBetween no lee más de 2000: si se llega al tope, puede faltar algo de algún día
+        $tope = min(self::MAXIMO_DIA * count($fechas), 2000);
+        $previstas = VeolabPlanningDates::listBetween([
+            'desde' => reset($fechas), 'hasta' => end($fechas), 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
+            'recogida' => 'F',
+        ], $tope);
+        $ops = count($previstas) >= $tope ? null
+            : VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
+                ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
+                ->where('OPETREC', '>=', reset($fechas).' 00:00:00')->where('OPETREC', '<=', end($fechas).' 23:59:59')
+                ->where(fn ($q) => $q->whereNull('RCG2COD')->orWhere('RCG2COD', 0))
+                ->where(fn ($q) => $q->whereNull('OPEBANU')->orWhere('OPEBANU', '<>', 'T'))
+                ->orderBy('OPETREC')->orderBy('OPE1COD')->limit($tope)
+                ->get(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPETREC']);
+        if ($ops === null || $ops->count() >= $tope) {
+            $out = [];
+            foreach ($fechas as $f) {
+                $out[$f] = self::visitasSueltas($empleado, $f);
+            }
+
+            return $out;
+        }
+
+        // Claves de cada día, en el orden de la consulta y con el máximo de cada día
+        $clavesFechas = array_fill_keys($fechas, []);
+        foreach ($previstas as $f) {
+            $dia = substr((string) $f['fecha'], 0, 10);
+            if (isset($clavesFechas[$dia]) && count($clavesFechas[$dia]) < self::MAXIMO_DIA) {
+                $clavesFechas[$dia][] = [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']];
+            }
+        }
+        $clavesOps = array_fill_keys($fechas, []);
+        foreach ($ops as $o) {
+            $dia = substr((string) $o->OPETREC, 0, 10);
+            if (isset($clavesOps[$dia]) && count($clavesOps[$dia]) < self::MAXIMO_DIA) {
+                $clavesOps[$dia][] = [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD];
+            }
+        }
+        // Las filas de todos los días de una vez, por su id; cada fila depende solo de su clave
+        $porId = [];
+        foreach (array_merge(self::filasFechas(array_merge(...array_values($clavesFechas))),
+            self::filasOperaciones(array_merge(...array_values($clavesOps)))) as $m) {
+            $porId[$m['id']] = $m;
+        }
+
+        $out = [];
+        foreach ($fechas as $f) {
+            $filas = [];
+            foreach ($clavesFechas[$f] as [$del, $plo, $fep]) {
+                if (isset($porId[$id = self::id(['F', (string) $del, (int) $plo, (int) $fep])])) {
+                    $filas[] = $porId[$id];
+                }
+            }
+            foreach ($clavesOps[$f] as [$del, $ser, $cod]) {
+                if (isset($porId[$id = self::id(['O', (string) $del, (string) $ser, (int) $cod])])) {
+                    $filas[] = $porId[$id];
+                }
+            }
+            $out[$f] = self::agruparSueltas($empleado, $f, $filas, false);
+        }
+
+        return $out;
+    }
+
+    /** Las muestras sueltas de un día agrupadas por cliente como visitas, en el orden de su primera muestra. */
+    private static function agruparSueltas(array $empleado, string $fecha, array $filas, bool $conMuestras): array
+    {
+        $porCliente = [];
         foreach ($filas as $m) {
             $k = $m['_cliente'][0]."\x1B".$m['_cliente'][1];
             $porCliente[$k][] = $m;
@@ -801,6 +904,60 @@ class VeolabWebMuestreo
         $muestras = array_merge($muestras, self::filasOperaciones($ops->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all()));
 
         return array_map(fn ($m) => array_diff_key($m, ['_cliente' => 1]), $muestras);
+    }
+
+    /**
+     * Muestras de varias recogidas ([[del, ser, cod], ...]) con las mismas consultas para todas:
+     * claveRecogida => muestras. Solo para el recuento (resumen): el orden de las muestras de cada
+     * recogida puede no ser el de muestrasRecogida en los empates.
+     */
+    private static function muestrasRecogidas(array $recogidas): array
+    {
+        $out = [];
+        foreach ($recogidas as [$del, $ser, $cod]) {
+            $out[self::claveRecogida($del, $ser, $cod)] = [];
+        }
+        $db = DB::connection('dynamic');
+        foreach (array_chunk($recogidas, 200) as $lote) {
+            $deLasRecogidas = function ($q) use ($lote) {
+                foreach ($lote as [$del, $ser, $cod]) {
+                    $q->orWhere(fn ($w) => VeolabCollections::whereMember($w, $del, $ser, $cod));
+                }
+            };
+            $fechas = $db->table('LABFEP')->where($deLasRecogidas)->whereNotNull('FEPTINI')
+                ->get(['RCG2DEL', 'RCG2SER', 'RCG2COD', 'PLO3DEL', 'PLO3COD', 'FEP1COD']);
+            $ops = VeolabCollections::whereUnplanned($db->table('LABOPE')->where($deLasRecogidas))
+                ->get(['RCG2DEL', 'RCG2SER', 'RCG2COD', 'DEL3COD', 'OPE1SER', 'OPE1COD']);
+            $deRecogida = [];
+            foreach ($fechas as $f) {
+                $deRecogida[self::id(['F', (string) $f->PLO3DEL, (int) $f->PLO3COD, (int) $f->FEP1COD])]
+                    = self::claveRecogida((string) $f->RCG2DEL, (string) ($f->RCG2SER ?? ''), (int) $f->RCG2COD);
+            }
+            foreach ($ops as $o) {
+                $deRecogida[self::id(['O', (string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])]
+                    = self::claveRecogida((string) $o->RCG2DEL, (string) ($o->RCG2SER ?? ''), (int) $o->RCG2COD);
+            }
+            $filas = array_merge(
+                self::filasFechas($fechas->map(fn ($f) => [(string) $f->PLO3DEL, (int) $f->PLO3COD, (int) $f->FEP1COD])->all()),
+                self::filasOperaciones($ops->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all()));
+            foreach ($filas as $m) {
+                $clave = $deRecogida[$m['id']] ?? null;
+                if ($clave !== null && isset($out[$clave])) {
+                    $out[$clave][] = array_diff_key($m, ['_cliente' => 1]);
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Clave de una recogida para repartir lo leído de varias. Como compara la base (MySQL, sin
+     * distinguir mayúsculas ni espacios al final), y con la serie vacía igual que sin serie.
+     */
+    private static function claveRecogida(string $del, string $ser, int $cod): string
+    {
+        return mb_strtoupper(rtrim($del))."\x1B".mb_strtoupper(rtrim($ser))."\x1B".$cod;
     }
 
     /**
@@ -1079,7 +1236,7 @@ class VeolabWebMuestreo
         if ($ctx['delegacion'] !== '') {
             $q->whereIn('DEL3COD', ['', $ctx['delegacion']]);
         }
-        if (Schema::connection('dynamic')->hasColumn('GRHEMP', 'EMPBBAJ')) {
+        if (VeolabEsquema::tieneColumna('GRHEMP', 'EMPBBAJ')) {
             $q->where(fn ($w) => $w->whereNull('EMPBBAJ')->orWhere('EMPBBAJ', '<>', 'T'));
         }
 

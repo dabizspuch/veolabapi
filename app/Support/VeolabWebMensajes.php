@@ -4,9 +4,9 @@ namespace App\Support;
 
 use App\Exceptions\BusinessRuleException;
 use App\Models\WebUsuario;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Mensajes de Veolab Web: la conversación de un usuario cliente con el laboratorio, sobre la
@@ -33,9 +33,6 @@ class VeolabWebMensajes
     public const MAX_TEXTO = 4000;
 
     public const TIPOS = ['informe', 'solicitud', 'factura'];
-
-    /** ¿Tiene MENMEN las columnas de las referencias? Por base de datos. */
-    private static array $conReferencias = [];
 
     // ------------------------------------------------------------------
     // Contexto
@@ -66,16 +63,14 @@ class VeolabWebMensajes
 
     private static function conReferencias(): bool
     {
-        $bd = DB::connection('dynamic')->getDatabaseName();
-
-        return self::$conReferencias[$bd] ??= Schema::connection('dynamic')->hasColumn('MENMEN', 'OPE2COD')
-            && Schema::connection('dynamic')->hasColumn('MENMEN', 'SOL2COD') && Schema::connection('dynamic')->hasColumn('MENMEN', 'FAC2COD');
+        return VeolabEsquema::tieneColumna('MENMEN', 'OPE2COD') && VeolabEsquema::tieneColumna('MENMEN', 'SOL2COD')
+            && VeolabEsquema::tieneColumna('MENMEN', 'FAC2COD');
     }
 
     /** Para los tests: olvida lo que se sabe del esquema. */
     public static function reiniciar(): void
     {
-        self::$conReferencias = [];
+        VeolabEsquema::olvidar();
     }
 
     // ------------------------------------------------------------------
@@ -111,16 +106,35 @@ class VeolabWebMensajes
     }
 
     /**
-     * Página de la conversación (la 1, la más reciente), en orden cronológico. La primera página deja
-     * leídos los mensajes del laboratorio y sus avisos.
+     * Una página de la conversación, en orden cronológico: la más reciente o, con $antes (id de un
+     * mensaje), la anterior a ese mensaje. Por cursor y no por número de página: un mensaje nuevo no
+     * desplaza las páginas antiguas (saldrían repetidos). $pagina: la forma antigua, para la web que
+     * aún no se haya actualizado. La más reciente deja leídos los mensajes del laboratorio y sus
+     * avisos, salvo $marcar falso (una petición que llega desde otra web).
      */
-    public static function conversacion(array $ctx, int $pagina, ?WebUsuario $cuenta = null): array
+    public static function conversacion(array $ctx, int $pagina, ?WebUsuario $cuenta = null, ?string $antes = null, bool $marcar = true): array
     {
-        if ($pagina === 1) {
+        if ($pagina === 1 && $antes === null && $marcar) {
             self::marcarLeidos($ctx, $cuenta);
         }
-        $filas = self::mensajes($ctx)->orderByDesc('M.MENTENV')->orderByDesc('M.MEN1COD')
-            ->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get();
+        $q = self::mensajes($ctx)->orderByDesc('M.MENTENV')->orderByDesc('M.MEN1COD')->limit(self::POR_PAGINA + 1);
+        if ($antes !== null) {
+            // El id de un mensaje es [delegación, código] (mensaje())
+            $json = base64_decode(strtr($antes, '-_', '+/'), true);
+            $clave = $json === false ? null : json_decode($json, true);
+            $tope = ! is_array($clave) || count($clave) !== 2 || ! is_string($clave[0] ?? null) || ! is_int($clave[1] ?? null) ? null
+                : self::mensajes($ctx)->where('M.DEL3COD', $clave[0])->where('M.MEN1COD', $clave[1])->first();
+            if ($tope === null) {
+                return ['data' => [], 'hay_mas' => false, 'escritura' => $ctx['escritura'], 'referencias' => $ctx['referencias']];
+            }
+            $q->where(function ($w) use ($tope) {
+                $w->where('M.MENTENV', '<', $tope->MENTENV)
+                    ->orWhere(fn ($o) => $o->where('M.MENTENV', $tope->MENTENV)->where('M.MEN1COD', '<', $tope->MEN1COD));
+            });
+        } else {
+            $q->offset(($pagina - 1) * self::POR_PAGINA);
+        }
+        $filas = $q->get();
         $hayMas = $filas->count() > self::POR_PAGINA;
         $visibles = [];
 
@@ -163,27 +177,42 @@ class VeolabWebMensajes
             return null;
         }
         $id = VeolabWebInformes::id($clave);
+        // Se enlaza solo si el usuario la ve ahora (su perfil puede haber cambiado desde que escribió)
+        if ($existe && ! isset($visibles[$tipo.$id])) {
+            $ve = self::visible($ctx, $tipo, $id, $visibles);
+            $visibles[$tipo.$id] = $ve;
+        }
+        $enlace = $existe && $visibles[$tipo.$id];
 
         return [
             'tipo'    => $tipo,
             'id'      => $id,
-            'codigo'  => VeolabCodes::format($tabla, (string) $clave[2], $clave[0], $clave[1]),
+            // Ni el código de lo que ya no ve (un mensaje del laboratorio puede ligar algo ajeno)
+            'codigo'  => $enlace ? VeolabCodes::format($tabla, (string) $clave[2], $clave[0], $clave[1]) : null,
             'existe'  => $existe,
-            // Se enlaza solo si el usuario la ve ahora (su perfil puede haber cambiado desde que escribió)
-            'enlace'  => $existe && ($visibles[$tipo.$id] ??= self::visible($ctx, $tipo, $id)),
+            'enlace'  => $enlace,
         ];
     }
 
-    /** ¿Ve el usuario esa operación, solicitud o factura? */
-    public static function visible(array $ctx, string $tipo, string $id): bool
+    /**
+     * ¿Ve el usuario esa operación, solicitud o factura? $memoria: donde recordar el contexto de cada
+     * módulo entre llamadas de la misma petición (una página tiene hasta 50 referencias).
+     */
+    public static function visible(array $ctx, string $tipo, string $id, ?array &$memoria = null): bool
     {
         $usuario = $ctx['fila'];
-        $modulo = match ($tipo) {
+        $calcular = fn () => match ($tipo) {
             'informe'   => VeolabWebInformes::contexto($usuario),
             'solicitud' => VeolabWebSolicitudes::contexto($usuario),
             'factura'   => VeolabWebFacturas::contexto($usuario),
             default     => null,
         };
+        if ($memoria === null) {
+            $modulo = $calcular();
+        } else {
+            $memoria['modulo:'.$tipo] ??= ['valor' => $calcular()];
+            $modulo = $memoria['modulo:'.$tipo]['valor'];
+        }
         if ($modulo === null) {
             return false;
         }
@@ -268,7 +297,7 @@ class VeolabWebMensajes
 
                 return [
                     'mensaje'    => $datos['id'],
-                    'fecha'      => str_replace('T', ' ', (string) $datos['fecha']),
+                    'fecha'      => substr((string) $m->MENTENV, 0, 19),
                     'autor'      => $datos['autor'],
                     'referencia' => $datos['referencia'] === null ? null
                         : ['tipo' => $datos['referencia']['tipo'], 'codigo' => $datos['referencia']['codigo']],
@@ -276,13 +305,16 @@ class VeolabWebMensajes
             })->all();
     }
 
-    /** Fecha y hora de la BD en ISO (AAAA-MM-DDTHH:MM:SS, hora de España), o null. */
+    /**
+     * Fecha y hora de la BD (hora de España) en ISO con su desfase (2026-12-10T09:30:00+01:00), o null:
+     * así se ve bien desde otra zona horaria (Canarias, alguien de viaje).
+     */
     private static function iso(mixed $valor): ?string
     {
         if ($valor === null || $valor === '') {
             return null;
         }
 
-        return str_replace(' ', 'T', substr((string) $valor, 0, 19));
+        return CarbonImmutable::parse(substr((string) $valor, 0, 19), 'Europe/Madrid')->toIso8601String();
     }
 }

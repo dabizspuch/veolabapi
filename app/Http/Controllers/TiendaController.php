@@ -90,9 +90,10 @@ class TiendaController extends Controller
             'comprador.telefono'       => 'required|string|max:40',
             'comprador.nif'            => 'nullable|string|max:30',
             'comprador.empresa'        => 'nullable|string|max:255',
-            'comprador.direccion'      => 'nullable|string|max:255',
+            // Si el laboratorio recoge o toma las muestras, necesita saber dónde
+            'comprador.direccion'      => 'nullable|required_if:envio,R,L|string|max:255',
             'comprador.codigo_postal'  => 'nullable|string|max:10',
-            'comprador.poblacion'      => 'nullable|string|max:100',
+            'comprador.poblacion'      => 'nullable|required_if:envio,R,L|string|max:100',
             'comprador.provincia'      => 'nullable|string|max:100',
             'lineas'                   => 'required|array|min:1|max:'.VeolabTienda::MAXIMO_LINEAS,
             'lineas.*.servicio'        => 'required|string|max:300',

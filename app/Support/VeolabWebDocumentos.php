@@ -4,7 +4,6 @@ namespace App\Support;
 
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Documentos de Veolab Web: las carpetas de la gestión documental que el laboratorio comparte, de
@@ -39,6 +38,12 @@ class VeolabWebDocumentos
 {
     /** Resultados de una búsqueda en todas las carpetas */
     public const MAX_BUSQUEDA = 200;
+
+    /** Documentos de una carpeta (protección: una carpeta normal tiene muchos menos) */
+    public const MAX_CARPETA = 2000;
+
+    /** Documentos que se preparan juntos, con las mismas consultas (accesos directos y versiones) */
+    private const LOTE = 200;
 
     /** Carpetas especiales que nunca salen (DOC_CondicionCarpetasVisibles). */
     private const EXCLUIDAS = ['PLAPLA'];
@@ -291,16 +296,20 @@ class VeolabWebDocumentos
 
         $out = [];
         $truncado = false;
-        foreach ($consulta->orderBy('FATCNOM')->orderBy('FAT1COD')->cursor() as $fila) {
-            $doc = self::preparar($ctx, $fila, $visibles);
-            if ($doc === null) {
-                continue;
+        $maximo = $carpeta === null ? self::MAX_BUSQUEDA : self::MAX_CARPETA;
+        foreach ($consulta->orderBy('FATCNOM')->orderBy('FAT1COD')->cursor()->chunk(self::LOTE) as $lote) {
+            $precargado = self::precargar($ctx, $lote->all());
+            foreach ($lote as $fila) {
+                $doc = self::preparar($ctx, $fila, $visibles, $precargado);
+                if ($doc === null) {
+                    continue;
+                }
+                if (count($out) >= $maximo) {
+                    $truncado = true;
+                    break 2;
+                }
+                $out[] = self::resumen($fila, $doc, $carpeta === null ? $visibles : null);
             }
-            if ($carpeta === null && count($out) >= self::MAX_BUSQUEDA) {
-                $truncado = true;
-                break;
-            }
-            $out[] = self::resumen($fila, $doc, $carpeta === null ? $visibles : null);
         }
 
         return ['data' => $out, 'truncado' => $truncado];
@@ -339,14 +348,18 @@ class VeolabWebDocumentos
      * Documentos.bas: ACC_DESTINO_SIN_PERMISO si DCT_CarpetaVisible falla): el destino tiene que
      * estar en una carpeta que el usuario ve, no basta con la del acceso.
      */
-    private static function preparar(array $ctx, object $fila, array $visibles): ?array
+    private static function preparar(array $ctx, object $fila, array $visibles, array $precargado = []): ?array
     {
         $doc = $fila;
         if (VeolabDocuments::isShortcut($fila)) {
-            $doc = VeolabDocuments::shortcutTarget($fila);
+            $doc = $precargado['destinos'][self::clave($fila->FAT2DEL ?? '', $fila->FAT2COD)] ?? null;
+            if ($doc === null || VeolabDocuments::isShortcut($doc)) {
+                $doc = VeolabDocuments::shortcutTarget($fila);   // sin precargar, o un acceso a otro acceso
+            }
             if (! $doc || (int) $doc->DIR2COD === 0
                 || ! isset($visibles[self::clave($doc->DIR2DEL, $doc->DIR2COD)])
-                || ! self::consulta($ctx)->where('DEL3COD', (string) $doc->DEL3COD)->where('FAT1COD', (int) $doc->FAT1COD)->exists()) {
+                || (! isset($precargado['permitidos'][self::clave($doc->DEL3COD, $doc->FAT1COD)])
+                    && ! self::consulta($ctx)->where('DEL3COD', (string) $doc->DEL3COD)->where('FAT1COD', (int) $doc->FAT1COD)->exists())) {
                 return null;
             }
         }
@@ -360,9 +373,10 @@ class VeolabWebDocumentos
         $version = VeolabDocumentControl::versionToOpen($doc, $ctx['control']);
         $fichaVersion = null;
         if ($version !== (int) $doc->VER2COD || $estado !== null) {
-            $fichaVersion = DB::connection('dynamic')->table('DOCVER')
-                ->where('DEL3COD', (string) $doc->DEL3COD)->where('FAT3COD', (int) $doc->FAT1COD)->where('VER1COD', $version)
-                ->first();
+            $fichaVersion = $precargado['versiones'][self::clave($doc->DEL3COD, $doc->FAT1COD)."\x1B".$version]
+                ?? DB::connection('dynamic')->table('DOCVER')
+                    ->where('DEL3COD', (string) $doc->DEL3COD)->where('FAT3COD', (int) $doc->FAT1COD)->where('VER1COD', $version)
+                    ->first();
             if (! $fichaVersion && $version !== (int) $doc->VER2COD) {
                 return null;
             }
@@ -371,6 +385,66 @@ class VeolabWebDocumentos
         $comprimido = $version === (int) $doc->VER2COD || ! $fichaVersion ? $doc->FATBZIP === 'T' : $fichaVersion->VERBZIP === 'T';
 
         return ['documento' => $doc, 'version' => $version, 'comprimido' => $comprimido, 'ficha_version' => $fichaVersion];
+    }
+
+    /**
+     * Lo que preparar() leería fila a fila de un lote de documentos, con una consulta para todos:
+     * destinos de los accesos directos, cuáles de ellos son documentos que el usuario puede ver
+     * (consulta()) y las versiones (DOCVER) que hacen falta. Solo coincidencias exactas: lo que no
+     * esté aquí, preparar() lo consulta como siempre.
+     */
+    private static function precargar(array $ctx, array $filas): array
+    {
+        $db = DB::connection('dynamic');
+        $out = ['destinos' => [], 'permitidos' => [], 'versiones' => []];
+
+        $atajos = array_values(array_filter($filas, fn ($f) => VeolabDocuments::isShortcut($f)));
+        if ($atajos !== []) {
+            $destinos = $db->table('DOCFAT')->where(function ($w) use ($atajos) {
+                foreach ($atajos as $f) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', (string) ($f->FAT2DEL ?? ''))->where('FAT1COD', (int) $f->FAT2COD));
+                }
+            })->get();
+            foreach ($destinos as $d) {
+                $out['destinos'][self::clave($d->DEL3COD, $d->FAT1COD)] = $d;
+            }
+            if ($destinos->isNotEmpty()) {
+                $permitidos = self::consulta($ctx)->where(function ($w) use ($destinos) {
+                    foreach ($destinos as $d) {
+                        $w->orWhere(fn ($o) => $o->where('DOCFAT.DEL3COD', (string) $d->DEL3COD)->where('DOCFAT.FAT1COD', (int) $d->FAT1COD));
+                    }
+                })->get(['DOCFAT.DEL3COD', 'DOCFAT.FAT1COD']);
+                foreach ($permitidos as $d) {
+                    $out['permitidos'][self::clave($d->DEL3COD, $d->FAT1COD)] = true;
+                }
+            }
+        }
+
+        // Las versiones que preparar() buscará: la que se abre de los controlados y de los que no abren la principal
+        $versiones = [];
+        foreach ($filas as $f) {
+            $doc = VeolabDocuments::isShortcut($f) ? ($out['destinos'][self::clave($f->FAT2DEL ?? '', $f->FAT2COD)] ?? null) : $f;
+            if ($doc === null || VeolabDocuments::isShortcut($doc)) {
+                continue;
+            }
+            $estado = VeolabDocumentControl::state($doc);
+            $version = VeolabDocumentControl::versionToOpen($doc, $ctx['control']);
+            if ($estado !== 'O' && ($version !== (int) $doc->VER2COD || $estado !== null)) {
+                $versiones[] = [(string) $doc->DEL3COD, (int) $doc->FAT1COD, $version];
+            }
+        }
+        if ($versiones !== []) {
+            $filasVersion = $db->table('DOCVER')->where(function ($w) use ($versiones) {
+                foreach ($versiones as [$del, $fat, $ver]) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('FAT3COD', $fat)->where('VER1COD', $ver));
+                }
+            })->get();
+            foreach ($filasVersion as $v) {
+                $out['versiones'][self::clave($v->DEL3COD, $v->FAT3COD)."\x1B".(int) $v->VER1COD] = $v;
+            }
+        }
+
+        return $out;
     }
 
     private static function resumen(object $fila, array $doc, ?array $carpetas): array
@@ -440,9 +514,8 @@ class VeolabWebDocumentos
             ->where(fn ($w2) => $deCliente($w2, 'LABOPE'))));
         // Sus facturas, contratos y presupuestos, y sus solicitudes y recogidas (el Explorador de Veolab 3
         // no filtra estas dos, pero allí no entran clientes; en bases sin esos enlaces, nada que filtrar)
-        $esquema = Schema::connection('dynamic');
         foreach ([['FACFAC', 'FAC'], ['FACCON', 'CON'], ['FACPRE', 'PRE'], ['LABSOL', 'SOL'], ['LABRCG', 'RCG']] as [$tabla, $p]) {
-            if (in_array($p, ['SOL', 'RCG'], true) && ! $esquema->hasColumn('DOCFAT', "{$p}2COD")) {
+            if (in_array($p, ['SOL', 'RCG'], true) && ! VeolabEsquema::tieneColumna('DOCFAT', "{$p}2COD")) {
                 continue;
             }
             $q->where(fn ($w) => $vacio($w, "{$p}2COD")->orWhereExists(fn ($e) => $e->from($tabla)

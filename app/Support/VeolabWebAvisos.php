@@ -12,7 +12,6 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Schema;
 use Minishlink\WebPush\Subscription;
 use Minishlink\WebPush\WebPush as ClientePush;
 
@@ -236,7 +235,7 @@ class VeolabWebAvisos
         }
         // Se mira antes si la columna existe (solo Veolab 3.1 la tiene): no basta con el error de la
         // consulta, porque SQLite devuelve el nombre de una columna inexistente como texto
-        if (! Schema::connection('dynamic')->hasColumn('ACCPAR', 'PARTPRU')) {
+        if (! VeolabEsquema::tieneColumna('ACCPAR', 'PARTPRU')) {
             return;
         }
         $carga = DB::connection('dynamic')->table('ACCPAR')->where('PAR1COD', 1)->value('PARTPRU');

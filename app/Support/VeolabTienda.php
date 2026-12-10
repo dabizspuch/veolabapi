@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 
 /**
  * Tienda online de Veolab Web (/api/tienda/{tienda}): cualquiera, sin cuenta,
@@ -37,6 +38,12 @@ class VeolabTienda
 
     public const MAXIMO_LINEAS = 30;
     public const MAXIMO_CANTIDAD = 1000;
+
+    /** Clientes que la tienda da de alta sola, como mucho, por día. */
+    public const MAXIMO_ALTAS_DIA = 50;
+
+    /** Pedidos por tienda y día, de todos los compradores (además del límite por IP). */
+    public const MAXIMO_PEDIDOS_DIA = 300;
 
     /**
      * El laboratorio de la tienda, con 'dynamic' ya conectada a su BD, o null si no existe o no
@@ -144,13 +151,13 @@ class VeolabTienda
     {
         $ctx = self::contexto($laboratorio);
         $comprador = self::comprador($datos['comprador'] ?? []);
-        [$cliente, $situacion] = self::clienteDelComprador($laboratorio, $comprador);
+        [$cliente, $situacion, $sugeridos] = self::clienteDelComprador($laboratorio, $comprador);
 
         $nota = match ($situacion) {
-            'encontrado' => '',
-            'creado'     => 'Pedido de la tienda online. Cliente dado de alta automáticamente con los datos del comprador: revísalo.',
-            'varios'     => 'Pedido de la tienda online. El email del comprador es de varios clientes: asígnale el suyo.',
-            default      => 'Pedido de la tienda online. El comprador no se ha podido identificar como cliente: complétalo con sus datos.',
+            'sugerido' => 'Pedido de la tienda online. Por su NIF, email o nombre podría ser del cliente '.$sugeridos
+                .'. No se asigna solo porque esos datos no se verifican: compruébalo con el comprador y asígnaselo.',
+            'creado'   => 'Pedido de la tienda online. Cliente dado de alta automáticamente con los datos del comprador: revísalo.',
+            default    => 'Pedido de la tienda online. El comprador no se ha podido identificar como cliente: complétalo con sus datos.',
         };
         $direccion = implode(', ', array_filter([$comprador['direccion'],
             trim($comprador['codigo_postal'].' '.$comprador['poblacion']), $comprador['provincia']]));
@@ -195,46 +202,67 @@ class VeolabTienda
     }
 
     /**
-     * Cliente del pedido y cómo se ha llegado a él: encontrado, creado, varios (el email es de
-     * varios clientes) o generico (sin datos suficientes o sin poder crearlo).
+     * Cliente del pedido, cómo se ha llegado a él y los clientes que podrían ser el comprador.
      *
-     * @return array{0: array{0: string, 1: string}, 1: string}
+     * Un cliente que ya existe nunca se asigna solo: el NIF, el email y el nombre los puede escribir
+     * cualquiera, y el pedido (con los datos de contacto de quien lo hace) acabaría en la ficha y en
+     * las solicitudes web de otro. Si alguno coincide, el pedido va al cliente de la tienda con los
+     * candidatos en la nota, para que el laboratorio lo compruebe y lo asigne (sugerido). Si no, se
+     * da de alta un cliente con los datos del comprador, con o sin NIF (creado), salvo que los
+     * códigos no sean automáticos o se hayan dado ya de alta demasiados hoy (generico).
+     *
+     * @return array{0: array{0: string, 1: string}, 1: string, 2: string}
      */
     private static function clienteDelComprador(User $laboratorio, array $comprador): array
     {
-        $db = DB::connection('dynamic');
         $tienda = self::clienteTienda($laboratorio);
+        $candidatos = self::clientesParecidos($comprador);
+        if ($candidatos !== []) {
+            $texto = implode(', ', array_map(fn ($c) => $c['codigo'].' «'.$c['nombre'].'»', array_slice($candidatos, 0, 3)))
+                .(count($candidatos) > 3 ? ' u otros' : '');
+
+            return [$tienda, 'sugerido', $texto];
+        }
+
+        // Tope de altas automáticas por tienda y día: un robot no llena la ficha de clientes
+        $altas = 'tienda-altas|'.$laboratorio->id.'|'.now()->format('Y-m-d');
+        if ($comprador['nombre'] === '' || ! VeolabCodes::autonumeric('SINCLI') || RateLimiter::tooManyAttempts($altas, self::MAXIMO_ALTAS_DIA)) {
+            return [$tienda, 'generico', ''];
+        }
+        RateLimiter::hit($altas, 86400);
+
+        return [self::crearCliente($laboratorio, $comprador), 'creado', ''];
+    }
+
+    /** Clientes activos cuyo NIF, alguno de sus emails o su nombre coinciden con los del comprador. */
+    private static function clientesParecidos(array $comprador): array
+    {
+        $db = DB::connection('dynamic');
         $activos = fn () => $db->table('SINCLI')->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'));
+        $columnas = ['DEL3COD', 'CLI1COD', 'CLICNOM'];
+        $filas = collect();
 
         if ($comprador['nif'] !== '') {
-            $porNif = $activos()->whereRaw("UPPER(REPLACE(REPLACE(REPLACE(CLICNIF, ' ', ''), '-', ''), '.', '')) = ?", [$comprador['nif']])
-                ->limit(2)->get(['DEL3COD', 'CLI1COD']);
-            if ($porNif->count() === 1) {
-                return [[(string) $porNif[0]->DEL3COD, (string) $porNif[0]->CLI1COD], 'encontrado'];
-            }
-            if ($porNif->count() > 1) {
-                return [$tienda, 'varios'];
-            }
+            $filas = $filas->merge($activos()->whereRaw("UPPER(REPLACE(REPLACE(REPLACE(CLICNIF, ' ', ''), '-', ''), '.', '')) = ?", [$comprador['nif']])
+                ->limit(5)->get($columnas));
         }
 
         // CLICEMA puede tener varios emails separados por «;», «,» o espacios
         $like = '%'.addcslashes($comprador['email'], '%_\\').'%';
-        $candidatos = $activos()->where('CLICEMA', 'like', $like)->limit(50)->get(['DEL3COD', 'CLI1COD', 'CLICEMA'])
+        $filas = $filas->merge($activos()->where('CLICEMA', 'like', $like)->limit(50)->get([...$columnas, 'CLICEMA'])
             ->filter(fn ($c) => in_array($comprador['email'],
-                array_map('mb_strtolower', preg_split('/[;,\s]+/', trim((string) $c->CLICEMA))), true))
-            ->values();
-        if ($candidatos->count() === 1) {
-            return [[(string) $candidatos[0]->DEL3COD, (string) $candidatos[0]->CLI1COD], 'encontrado'];
-        }
-        if ($candidatos->count() > 1) {
-            return [$tienda, 'varios'];
+                array_map('mb_strtolower', preg_split('/[;,\s]+/', trim((string) $c->CLICEMA))), true)));
+
+        // Por nombre: el de la empresa o el de la persona, igual que el nombre o la razón social
+        foreach (array_unique(array_filter([$comprador['empresa'], $comprador['nombre']])) as $nombre) {
+            $nombre = mb_strtoupper($nombre);
+            $filas = $filas->merge($activos()->where(fn ($w) => $w->whereRaw('UPPER(CLICNOM) = ?', [$nombre])
+                ->orWhereRaw('UPPER(CLICRAS) = ?', [$nombre]))->limit(5)->get($columnas));
         }
 
-        if ($comprador['nombre'] === '' || $comprador['nif'] === '' || ! VeolabCodes::autonumeric('SINCLI')) {
-            return [$tienda, 'generico'];
-        }
-
-        return [self::crearCliente($laboratorio, $comprador), 'creado'];
+        return $filas->unique(fn ($c) => $c->DEL3COD."\x1B".$c->CLI1COD)
+            ->map(fn ($c) => ['codigo' => trim((string) $c->CLI1COD), 'nombre' => trim((string) $c->CLICNOM)])
+            ->values()->all();
     }
 
     /** Alta del cliente del comprador, con la tarifa del cliente de la tienda (sus mismos precios). */

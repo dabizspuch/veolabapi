@@ -6,7 +6,6 @@ use App\Exceptions\BusinessRuleException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Presupuestos de Veolab Web (FACPRE con sus líneas FACLIP), con las reglas de Veolab 3
@@ -485,7 +484,7 @@ class VeolabWebPresupuestos
     private static function quitarSeguimiento(array $clave): void
     {
         $db = DB::connection('dynamic');
-        if (! Schema::connection('dynamic')->hasColumn('ACCNOT', 'PRE2COD')) {
+        if (! VeolabEsquema::tieneColumna('ACCNOT', 'PRE2COD')) {
             return;
         }
         $notificaciones = $db->table('ACCNOT')->where('NOTCTIP', 'P')

@@ -13,13 +13,19 @@ use Illuminate\Validation\Rule;
  */
 class WebMensajeController extends Controller
 {
-    /** GET /api/web/mensajes[?pagina=n]: la conversación; la primera página deja leídos los del laboratorio. */
+    /**
+     * GET /api/web/mensajes[?antes=id]: la conversación, la página más reciente o la anterior al mensaje
+     * «antes» (?pagina=n, la forma antigua, sigue valiendo). La más reciente deja leídos los del
+     * laboratorio, salvo si la petición llega desde otra web (un enlace o una imagen en otra página
+     * no debe dar por leído nada).
+     */
     public function index(Request $request)
     {
-        $datos = $request->validate(['pagina' => 'nullable|integer|between:1,10000']);
+        $datos = $request->validate(['pagina' => 'nullable|integer|between:1,10000', 'antes' => 'nullable|string|max:200']);
 
         return response()->json(VeolabWebMensajes::conversacion($this->contexto($request), (int) ($datos['pagina'] ?? 1),
-            $request->attributes->get('web_cuenta')));
+            $request->attributes->get('web_cuenta'), $datos['antes'] ?? null,
+            $request->headers->get('Sec-Fetch-Site') !== 'cross-site'));
     }
 
     /** POST /api/web/mensajes {texto, referencia?: {tipo, id}}: envía un mensaje al laboratorio. */

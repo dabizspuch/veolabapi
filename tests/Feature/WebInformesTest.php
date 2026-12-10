@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Support\VeolabAudit;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabWebInformes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -477,6 +478,8 @@ class WebInformesTest extends TestCase
                 $t->string($c)->nullable();
             }
         });
+        // La estructura de la base se recuerda: tras cambiarla, se olvida
+        VeolabEsquema::olvidar();
         $db->table('LABSER')->insert(['DEL3COD' => '', 'SER1COD' => 'S1', 'NOR2DEL' => '', 'NOR2COD' => 'RD']);
         $db->table('LABTYN')->insert(['TEC3DEL' => '', 'TEC3COD' => 'T2', 'NOR3DEL' => '', 'NOR3COD' => 'RD', 'TYNCRAN' => '[6,5;9,5]']);
         $db->table('LABTYN')->insert(['TEC3DEL' => '', 'TEC3COD' => 'T2', 'NOR3DEL' => '', 'NOR3COD' => 'OTRA', 'TYNCRAN' => '(&;8]']);

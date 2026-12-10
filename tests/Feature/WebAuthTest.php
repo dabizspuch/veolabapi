@@ -153,9 +153,12 @@ class WebAuthTest extends TestCase
         $this->entrar()->assertUnauthorized();
         $this->contratado = true;
 
+        // El módulo WEB se recuerda un minuto: se olvida para no esperar
         DB::connection('dynamic')->table('ACCMOD')->update(['MODBACT' => 'F']);
+        VeolabWebUser::reiniciar();
         $this->entrar()->assertUnauthorized();
         DB::connection('dynamic')->table('ACCMOD')->update(['MODBACT' => 'T']);
+        VeolabWebUser::reiniciar();
 
         DB::connection('dynamic')->table('ACCUSU')->update(['USUBBAJ' => 'T']);
         $this->entrar()->assertUnauthorized();

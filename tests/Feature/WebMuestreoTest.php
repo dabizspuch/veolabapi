@@ -209,6 +209,81 @@ class WebMuestreoTest extends TestCase
         $this->assertArrayNotHasKey('muestras', $semana['dias'][1]['visitas'][0]);
     }
 
+    public function test_la_semana_lee_todos_los_dias_a_la_vez_y_coincide_con_la_ruta_de_cada_dia(): void
+    {
+        $this->masRecogidas();
+        $this->entrarTecnico()->assertOk();
+
+        $conexion = DB::connection('dynamic');
+        $conexion->flushQueryLog();
+        $conexion->enableQueryLog();
+        $semana = $this->web()->getJson('/api/web/muestreo/semana?fecha=2026-12-08')->assertOk()->json();
+        $consultas = count($conexion->getQueryLog());
+        $conexion->disableQueryLog();
+
+        $resumenes = array_map(fn ($d) => array_map(fn ($v) => [$v['tipo'], $v['codigo'], $v['resumen']], $d['visitas']), $semana['dias']);
+        $resumen = fn (int $total, int $tomadas, int $no) => ['total' => $total, 'tomadas' => $tomadas, 'no_tomadas' => $no];
+        $this->assertSame([
+            [],
+            [['recogida', '5', $resumen(2, 0, 0)], ['recogida', 'A-6', $resumen(3, 0, 1)], ['cliente', null, $resumen(1, 0, 0)]],
+            [['cliente', null, $resumen(1, 0, 0)]],
+            [['recogida', '8', $resumen(1, 1, 0)], ['recogida', '7', $resumen(2, 1, 1)]],
+            [['cliente', null, $resumen(2, 1, 0)]],
+            [['cliente', null, $resumen(2, 1, 1)], ['cliente', null, $resumen(1, 1, 0)]],
+            [['recogida', '11', $resumen(1, 0, 0)]],
+        ], $resumenes);
+        // Cada día, lo mismo que su ruta
+        foreach ($semana['dias'] as $dia) {
+            $this->assertSame($dia['visitas'], $this->web()->getJson('/api/web/muestreo/ruta?fecha='.$dia['fecha'])->json('visitas'));
+        }
+        // Las mismas consultas haya las recogidas que haya: no una tanda por recogida ni por día
+        $this->assertLessThan(40, $consultas);   // día a día y recogida a recogida eran más de 80
+    }
+
+    /**
+     * Más recogidas de Marta en la semana: con serie y sin orden (6), dos el 11 en orden inverso a
+     * su hora (8 y 7), una anulada (9), una de Luis (10) y una al final del último día (11); con
+     * fechas anuladas, operaciones tomadas, anuladas y generadas desde la planificación, y tomas
+     * sueltas en otros días.
+     */
+    private function masRecogidas(): void
+    {
+        $db = DB::connection('dynamic');
+        $rcg = fn (int $cod, string $ser, string $fec, ?int $ord, int $emp = 7, ?string $est = null, string $cli = 'C00002') => ['DEL3COD' => '',
+            'RCG1SER' => $ser, 'RCG1COD' => $cod, 'RCGDFEC' => $fec, 'CLI2DEL' => '', 'CLI2COD' => $cli, 'EMP2DEL' => '', 'EMP2COD' => $emp,
+            'RCGNORD' => $ord, 'RCGCEST' => $est];
+        $db->table('LABRCG')->insert([
+            $rcg(6, 'A', '2026-12-09 07:00:00', null), $rcg(7, '', '2026-12-11 10:00:00', 2),
+            $rcg(8, '', '2026-12-11 09:00:00', 1, 7, null, 'C00001'), $rcg(9, '', '2026-12-12 09:00:00', 1, 7, 'A'),
+            $rcg(10, '', '2026-12-09 09:00:00', 0, 8), $rcg(11, '', '2026-12-14 23:59:59', null),
+        ]);
+        $fep = fn (int $plo, int $fep, string $cuando, array $mas = []) => $mas + ['PLO3DEL' => '', 'PLO3COD' => $plo, 'FEP1COD' => $fep,
+            'FEPTINI' => $cuando, 'FEPBCOM' => 'F', 'FEPCEST' => null, 'FEPCMOT' => null, 'FEPNORD' => null, 'EMP2DEL' => null,
+            'EMP2COD' => null, 'RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null];
+        $db->table('LABFEP')->insert([
+            $fep(20, 2, '2026-12-11 08:00:00', ['FEPCEST' => 'N', 'FEPCMOT' => 'Cerrado', 'RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 7]),
+            $fep(40, 2, '2026-12-09 11:00:00', ['RCG2DEL' => '', 'RCG2SER' => 'A', 'RCG2COD' => 6, 'FEPNORD' => 2]),
+            $fep(40, 3, '2026-12-09 10:00:00', ['RCG2DEL' => '', 'RCG2SER' => 'A', 'RCG2COD' => 6, 'FEPNORD' => 1]),
+            $fep(20, 3, '2026-12-12 09:00:00'),
+            $fep(20, 4, '2026-12-12 08:00:00', ['FEPNORD' => 1]),
+            $fep(10, 2, '2026-12-11 07:00:00', ['RCG2DEL' => '', 'RCG2COD' => 8]),
+            $fep(10, 3, '2026-12-13 07:00:00', ['EMP2DEL' => '', 'EMP2COD' => 7, 'FEPCEST' => 'N']),
+            $fep(30, 2, '2026-12-14 07:00:00', ['RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 11]),
+        ]);
+        $op = fn (int $cod, array $mas) => $mas + ['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => $cod, 'OPECDES' => "Toma {$cod}",
+            'OPENEST' => 0, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null,
+            'PLO2DEL' => null, 'PLO2COD' => null, 'FEP2COD' => null, 'EMP2DEL' => null, 'EMP2COD' => null, 'OPETREC' => null];
+        $db->table('LABOPE')->insert([
+            $op(20, ['RCG2DEL' => '', 'RCG2SER' => 'A', 'RCG2COD' => 6, 'OPEBANU' => 'T']),
+            $op(21, ['RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 7, 'OPENEST' => 1]),
+            $op(22, ['PLO2DEL' => '', 'PLO2COD' => 10, 'FEP2COD' => 2, 'OPENEST' => 1, 'RCG2DEL' => '', 'RCG2COD' => 8]),
+            $op(23, ['EMP2DEL' => '', 'EMP2COD' => 7, 'OPETREC' => '2026-12-13 10:00:00', 'CLI2COD' => 'C00001']),
+            $op(24, ['EMP2DEL' => '', 'EMP2COD' => 7, 'OPETREC' => '2026-12-13 09:00:00']),
+            $op(25, ['PLO2DEL' => '', 'PLO2COD' => 20, 'FEP2COD' => 3, 'OPETREC' => '2026-12-12 09:30:00']),
+        ]);
+        $db->table('LABOYS')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 21, 'SER3DEL' => '', 'SER3COD' => 'S1', 'OYSNPOS' => 1]);
+    }
+
     public function test_una_visita_con_sus_muestras(): void
     {
         $this->entrarTecnico()->assertOk();

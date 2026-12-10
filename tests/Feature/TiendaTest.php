@@ -128,32 +128,52 @@ class TiendaTest extends TestCase
         $this->assertTrue(DB::connection('dynamic')->table('ACCNOT')->where('SOL2SER', $s->SOL1SER)->where('SOL2COD', $s->SOL1COD)->where('NOTCTIP', 'L')->exists());
     }
 
-    public function test_el_comprador_que_ya_es_cliente_se_reconoce_por_nif_o_email(): void
+    public function test_un_cliente_que_ya_existe_solo_se_sugiere_nunca_se_asigna(): void
     {
+        $antes = DB::connection('dynamic')->table('SINCLI')->count();
+        // Por NIF: cualquiera puede escribir el de otro, así que no se le asigna
         $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['nif' => 'b12345678']))->assertCreated();
-        $this->assertSame('C00001', $this->ultimaSolicitud()->CLI2COD);
-        $this->assertNull($this->ultimaSolicitud()->SOLCNOI);
+        $s = $this->ultimaSolicitud();
+        $this->assertSame('C00002', $s->CLI2COD);
+        $this->assertStringContainsString('podría ser del cliente C00001', $s->SOLCNOI);
 
         // Por uno de sus emails (Veolab los guarda separados por «;»)
         $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['email' => 'OTRA@aguas.es'],
             ['uuid' => '11111111-2222-4333-8444-555555555555']))->assertCreated();
-        $this->assertSame('C00001', $this->ultimaSolicitud()->CLI2COD);
+        $this->assertSame('C00002', $this->ultimaSolicitud()->CLI2COD);
+        $this->assertStringContainsString('C00001', $this->ultimaSolicitud()->SOLCNOI);
+
+        // Por su nombre, sin distinguir mayúsculas
+        $nombre = DB::connection('dynamic')->table('SINCLI')->where('CLI1COD', 'C00001')->value('CLICNOM');
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['empresa' => mb_strtolower($nombre), 'email' => 'x@y.es'],
+            ['uuid' => '11111111-2222-4333-8444-666666666666']))->assertCreated();
+        $this->assertStringContainsString('C00001', $this->ultimaSolicitud()->SOLCNOI);
+        $this->assertSame($antes, DB::connection('dynamic')->table('SINCLI')->count());
     }
 
-    public function test_sin_datos_para_identificarlo_va_al_cliente_de_la_tienda(): void
+    public function test_sin_nif_tambien_da_de_alta_al_comprador(): void
     {
         $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
         $s = $this->ultimaSolicitud();
-        $this->assertSame('C00002', $s->CLI2COD);
-        $this->assertStringContainsString('no se ha podido identificar', $s->SOLCNOI);
-        $this->assertSame(0, DB::connection('dynamic')->table('SINCLI')->where('CLICEMA', 'marta@ejemplo.com')->count());
+        $cliente = DB::connection('dynamic')->table('SINCLI')->where('CLICEMA', 'marta@ejemplo.com')->first();
+        $this->assertNotNull($cliente);
+        $this->assertSame($cliente->CLI1COD, $s->CLI2COD);
+        $this->assertSame('', (string) $cliente->CLICNIF);
+        $this->assertStringContainsString('dado de alta automáticamente', $s->SOLCNOI);
+    }
+
+    public function test_recogida_sin_direccion_no_se_acepta(): void
+    {
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['envio' => 'R', 'fecha_recogida' => now()->addDay()->format('Y-m-d')]))
+            ->assertUnprocessable()->assertJsonValidationErrors(['comprador.direccion', 'comprador.poblacion']);
     }
 
     public function test_recogida_reintentos_y_errores(): void
     {
         // Muchos pedidos seguidos: sin el límite por IP (lo prueba el test siguiente)
         $this->withoutMiddleware(ThrottleRequests::class);
-        $datos = $this->pedido([], ['envio' => 'R', 'fecha_recogida' => now()->addDays(3)->format('Y-m-d'), 'franja' => 'Mañana']);
+        $dir = ['direccion' => 'Rúa Nova 1', 'poblacion' => 'Lugo'];
+        $datos = $this->pedido($dir, ['envio' => 'R', 'fecha_recogida' => now()->addDays(3)->format('Y-m-d'), 'franja' => 'Mañana']);
         $primera = $this->postJson('/api/tienda/pruebas/pedidos', $datos)->assertCreated()->json('pedido');
         // Mismo uuid: el mismo pedido, no otro
         $this->assertSame($primera, $this->postJson('/api/tienda/pruebas/pedidos', $datos)->assertCreated()->json('pedido'));
@@ -162,13 +182,13 @@ class TiendaTest extends TestCase
 
         // Un análisis que solo toma el laboratorio (S2) no se puede enviar: lo toma el laboratorio el día indicado
         $conS2 = ['lineas' => [['servicio' => $this->id(['', 'S2']), 'cantidad' => 1]]];
-        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => '77777777-2222-4333-8444-555555555555'] + $conS2))
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($dir, ['uuid' => '77777777-2222-4333-8444-555555555555'] + $conS2))
             ->assertUnprocessable()->assertJsonPath('codigo', 'tomaLaboratorio');
-        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => '66666666-2222-4333-8444-555555555555', 'envio' => 'L',
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($dir, ['uuid' => '66666666-2222-4333-8444-555555555555', 'envio' => 'L',
             'fecha_recogida' => now()->addDays(5)->format('Y-m-d')] + $conS2))->assertCreated()->assertJsonPath('importe', 50);
         $this->assertSame('L', $this->ultimaSolicitud()->SOLCTOM);
 
-        $otro = fn (array $cambios) => $this->pedido([], ['uuid' => '99999999-2222-4333-8444-555555555555'] + $cambios);
+        $otro = fn (array $cambios) => $this->pedido($dir, ['uuid' => '99999999-2222-4333-8444-555555555555'] + $cambios);
         // Recogida sin día, sin aceptar, campo trampa relleno o un servicio que no está a la venta
         $this->postJson('/api/tienda/pruebas/pedidos', $otro(['envio' => 'R']))->assertUnprocessable()->assertJsonValidationErrors('fecha_recogida');
         $this->postJson('/api/tienda/pruebas/pedidos', $otro(['acepto' => false]))->assertUnprocessable()->assertJsonValidationErrors('acepto');

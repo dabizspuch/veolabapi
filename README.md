@@ -378,7 +378,7 @@ email.
 
 | Método | Ruta | Uso |
 |---|---|---|
-| `GET` | `/api/web/mensajes` | 50 mensajes por página, la 1 la más reciente, en orden cronológico: `id`, `texto`, `fecha`, `propio`, `autor` (los del laboratorio), `leido` (los propios: cuándo los leyó el laboratorio) y `referencia {tipo: informe\|solicitud\|factura, id, codigo, existe, enlace}` o `null`. `hay_mas`, `escritura`, `referencias`. Filtro: `pagina`. |
+| `GET` | `/api/web/mensajes` | 50 mensajes por página, la 1 la más reciente, en orden cronológico: `id`, `texto`, `fecha`, `propio`, `autor` (los del laboratorio), `leido` (los propios: cuándo los leyó el laboratorio) y `referencia {tipo: informe\|solicitud\|factura, id, codigo (null si ya no la puede abrir), existe, enlace}` o `null`; `fecha` en ISO con desfase. `hay_mas`, `escritura`, `referencias`. `antes=id`: la página anterior a ese mensaje (por cursor: un mensaje nuevo no desplaza las antiguas); `pagina`, la forma antigua. La más reciente deja leídos los del laboratorio, salvo si llega desde otra web (`Sec-Fetch-Site: cross-site`). |
 | `POST` | `/api/web/mensajes` | `{texto (hasta 4000), referencia?: {tipo, id}}`: envía un mensaje; `201` con el mensaje. Como mucho 10 por minuto. |
 
 #### Avisos de Veolab Web

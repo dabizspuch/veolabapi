@@ -3,7 +3,6 @@
 namespace App\Support;
 
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Vista de un listado de Veolab Web personalizada por el usuario, guardada en
@@ -101,9 +100,6 @@ class VeolabWebVista
 
     private static function hayTabla(): bool
     {
-        static $cache = [];
-        $bd = (string) DB::connection('dynamic')->getDatabaseName();
-
-        return $cache[$bd] ??= Schema::connection('dynamic')->hasTable('ACCUYV');
+        return VeolabEsquema::tieneTabla('ACCUYV');
     }
 }

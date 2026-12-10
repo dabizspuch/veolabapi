@@ -690,7 +690,10 @@ class VeolabWebSolicitudes
         $texto = trim((string) ($filtros['q'] ?? ''));
         if ($texto !== '') {
             $like = '%'.addcslashes($texto, '%_\\').'%';
-            $q->where(fn ($w) => $w->where('SERCNOI', 'like', $like)->orWhere('SERCNOM', 'like', $like)
+            // Por el nombre que ve el cliente: el interno solo cuenta si no tiene otro (si no, la
+            // búsqueda delataría los nombres internos)
+            $q->where(fn ($w) => $w->where('SERCNOI', 'like', $like)
+                ->orWhere(fn ($o) => $o->where(fn ($v) => $v->whereNull('SERCNOI')->orWhere('SERCNOI', ''))->where('SERCNOM', 'like', $like))
                 ->orWhere('SER1COD', 'like', $like)->orWhere('SERCDEW', 'like', $like));
         }
         $matriz = (string) ($filtros['matriz'] ?? '');

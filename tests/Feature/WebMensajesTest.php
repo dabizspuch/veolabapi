@@ -163,6 +163,34 @@ class WebMensajesTest extends TestCase
         $this->assertNotNull($aviso->fresh()->leido);
     }
 
+    public function test_las_paginas_antiguas_van_por_cursor_y_no_se_repiten_al_llegar_otro(): void
+    {
+        $n = VeolabWebMensajes::POR_PAGINA + 5;
+        for ($i = 1; $i <= $n; $i++) {
+            $this->delLaboratorio($i, "M$i", sprintf('2026-01-01 10:%02d:00', $i));
+        }
+        $primera = $this->web()->getJson('/api/web/mensajes')->assertOk()->assertJsonPath('hay_mas', true);
+        $this->assertSame('M6', $primera->json('data.0.texto'));
+        $this->assertSame('2026-01-01T10:06:00+01:00', $primera->json('data.0.fecha'));
+        // Llega uno nuevo antes de pedir la anterior: con páginas por número, M6 saldría otra vez
+        $this->delLaboratorio(500, 'Nuevo', '2026-02-01 09:00:00');
+        $antes = $primera->json('data.0.id');
+        $r = $this->web()->getJson('/api/web/mensajes?antes='.$antes)->assertOk()->assertJsonPath('hay_mas', false);
+        $this->assertSame(['M1', 'M2', 'M3', 'M4', 'M5'], array_column($r->json('data'), 'texto'));
+        $this->web()->getJson('/api/web/mensajes?antes=nada')->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    public function test_desde_otra_web_no_deja_nada_leido_ni_muestra_lo_que_no_ve(): void
+    {
+        // Un mensaje del laboratorio sobre una operación de otro cliente
+        $this->delLaboratorio(90, 'Sobre otra', '2026-01-01 10:00:00', ['OPE2DEL' => '', 'OPE2SER' => 'A', 'OPE2COD' => 5]);
+        $this->web()->withHeader('Sec-Fetch-Site', 'cross-site')->getJson('/api/web/mensajes')->assertOk()
+            ->assertJsonPath('data.0.referencia.enlace', false)->assertJsonPath('data.0.referencia.codigo', null);
+        $this->assertNull(DB::connection('dynamic')->table('MENMEN')->where('MEN1COD', 90)->value('MENTLEI'));
+        $this->web()->withHeader('Sec-Fetch-Site', 'same-origin')->getJson('/api/web/mensajes')->assertOk();
+        $this->assertNotNull(DB::connection('dynamic')->table('MENMEN')->where('MEN1COD', 90)->value('MENTLEI'));
+    }
+
     public function test_sin_mensajeria_no_hay_conversacion(): void
     {
         DB::connection('dynamic')->table('ACCMOD')->where('MOD1COD', 'MEN')->update(['MODBACT' => 'F']);

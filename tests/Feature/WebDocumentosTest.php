@@ -7,6 +7,7 @@ use App\Support\VeolabDocumentControl;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
+use App\Support\VeolabWebDocumentos;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -368,6 +369,42 @@ class WebDocumentosTest extends TestCase
         $this->web()->get('/api/web/documentos/'.$this->id('', 1).'/contenido')->assertOk();
         $this->assertSame('Certificado ENAC.pdf',
             DB::connection('dynamic')->table('ACCAUD')->where('AUDCTAB', 'DOCFAT')->where('AUDCTIP', 'L')->value('AUDCFIL'));
+    }
+
+    public function test_una_carpeta_grande_se_prepara_por_lotes_y_tiene_tope(): void
+    {
+        // 60 accesos directos al controlado con otra edición en curso: el destino, si el cliente lo
+        // ve y su versión aprobada se leen una vez por lote, no por cada documento
+        $db = DB::connection('dynamic');
+        $base = (array) $db->table('DOCFAT')->where('FAT1COD', 17)->first();
+        $filas = [];
+        for ($i = 1; $i <= 60; $i++) {
+            $filas[] = ['FAT1COD' => 1000 + $i, 'FATCNOM' => sprintf('Acceso %02d', $i), 'FAT2COD' => 2] + $base;
+        }
+        $db->table('DOCFAT')->insert($filas);
+        $conexion = DB::connection('dynamic');
+        $conexion->flushQueryLog();
+        $conexion->enableQueryLog();
+        $data = $this->web()->getJson('/api/web/documentos?carpeta='.$this->id('', 101))->assertOk()->json('data');
+        $consultas = count($conexion->getQueryLog());
+        $conexion->disableQueryLog();
+        $accesos = array_values(array_filter($data, fn ($d) => str_starts_with($d['nombre'], 'Acceso')));
+        $this->assertCount(60, $accesos);
+        // Como el acceso que lleva a él: la edición aprobada
+        $this->assertSame(['Rev. 11', 512, '2026-09-02'], [$accesos[0]['edicion'], $accesos[0]['tamano'], $accesos[0]['modificado']]);
+        $this->assertLessThan(30, $consultas);
+
+        // Más de MAX_CARPETA documentos: los primeros, con el aviso de que hay más
+        $filas = [];
+        for ($i = 1; $i <= VeolabWebDocumentos::MAX_CARPETA; $i++) {
+            $filas[] = ['FAT1COD' => 5000 + $i, 'FATCNOM' => sprintf('Muchos %04d', $i), 'FAT2COD' => null] + $base;
+        }
+        foreach (array_chunk($filas, 50) as $lote) {
+            $db->table('DOCFAT')->insert($lote);
+        }
+        $r = $this->web()->getJson('/api/web/documentos?carpeta='.$this->id('', 101))->assertOk()->json();
+        $this->assertCount(VeolabWebDocumentos::MAX_CARPETA, $r['data']);
+        $this->assertTrue($r['truncado']);
     }
 
     public function test_sin_el_modulo_de_documentos_o_sin_permiso_no_hay_acceso(): void
