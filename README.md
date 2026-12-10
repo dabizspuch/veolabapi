@@ -301,7 +301,8 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   el de la planificación) o una operación no programada de la recogida. `estado`: `pendiente`,
   `tomada` (operación con fecha de recogida o recibida) o `no_tomada` (`FEPCEST = 'N'` o anulada).
 - **Tomar:** genera la operación desde su fecha (como `POST /planificaciones/generar`) o completa la
-  que ya existe, en estado registrada, con la fecha de recogida, el recolector, la posición, el `uuid`
+  que ya existe, en estado registrada, con la fecha de recogida, el recolector (el de la muestra, aunque
+  la tome quien organiza; si no tiene, quien la toma), la posición, el `uuid`
   del dispositivo (`OPECUUI`: repetir la toma no la duplica) y los campos de la toma. Auditoría a
   nombre de «Veolab Web: usuario».
 - **Campos de la toma:** los de la pestaña Recolección como los configura la delegación en «Campos»
@@ -313,12 +314,13 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
 | `GET` | `/api/web/muestreo` | `empleado {id, nombre}`, `organiza`, `escribe`, `geoposicion` (módulo GEO activo: si no, la web no pide la ubicación), `motivos` (`LABMOT`) y `recolectores` (si organiza). |
 | `GET` | `/api/web/muestreo/ruta?fecha=AAAA-MM-DD[&empleado=id]` | `fecha`, `empleado`, `visitas [{id, tipo (recogida, cliente), codigo, fecha, cliente {id, delegacion, codigo, nombre, direccion}, orden, llegada, salida, firma, observaciones, resumen {total, tomadas, no_tomadas}}]`. Las visitas «cliente» juntan las fechas previstas sueltas y las tomas del técnico ese día sin recogida ni planificación (nuevas tomas). |
 | `GET` | `/api/web/muestreo/semana?fecha=AAAA-MM-DD[&empleado=id]` | `desde`, `empleado`, `dias [{fecha, visitas}]`: los siete días desde la fecha, con las visitas como en la ruta. |
+| `GET` | `/api/web/muestreo/atrasadas?fecha=AAAA-MM-DD[&empleado=id]` | `desde`, `hasta`, `empleado`, `visitas`: las visitas de los 30 días antes de la fecha (hoy en el dispositivo) con alguna muestra por tomar, de la más antigua a la más reciente, como en la ruta. |
 | `GET` | `/api/web/muestreo/visitas/{id}` | La visita y sus `muestras [{id, tipo (prevista, no_programada), descripcion, lugar, prevista, hora, punto {nombre, ubicacion, latitud, longitud}, servicios, estado, motivo, observaciones, operacion}]`. |
 | `PUT` | `/api/web/muestreo/visitas/{id}` | `llegada`, `salida`, `firma`, `latitud`, `longitud` de una recogida. Sin el módulo GEO la posición no se guarda (se ignora). |
 | `GET` | `/api/web/muestreo/campos` | `campos [{id, nombre, tipo (texto, numero, fecha, lista, extenso), opciones, libre, obligatorio, predeterminado}]`. |
 | `POST` | `/api/web/muestreo/muestras/{id}/tomar` | `{uuid, tomada, latitud?, longitud?, campos: {id: valor}}` → `{operacion}`. `404` si no es suya o ya está tomada. La posición solo se guarda con el módulo GEO. |
 | `POST` | `/api/web/muestreo/muestras/{id}/no-tomada` | `{motivo, observaciones?, cuando?}`: solo muestras previstas sin operación. `DELETE` lo deshace. |
-| `POST` | `/api/web/muestreo/tomas` | Nueva toma sin programar: lo de tomar más `cliente`, `punto?`, `descripcion?` y `visita?` (si es una recogida, entra en ella). |
+| `POST` | `/api/web/muestreo/tomas` | Nueva toma sin programar: lo de tomar más `cliente`, `punto?`, `descripcion?` y `visita?` (si es una recogida, entra en ella). En una visita de otro recolector (quien organiza), la operación es a su nombre. |
 | `GET` | `/api/web/muestreo/clientes?q=` | Clientes (los asociados al empleado si los tiene), 30 como mucho. |
 | `GET` | `/api/web/muestreo/clientes/{id}/puntos` | Puntos de muestreo en vigor del cliente. |
 | `GET` | `/api/web/muestreo/cerca?latitud&longitud` | Los 20 puntos más cercanos (hasta 50 km), con `cliente` y `metros`. Vacío sin el módulo GEO. Las coordenadas de los puntos admiten coma decimal y la letra del hemisferio (`40.4168N`, `3.7038W`). |

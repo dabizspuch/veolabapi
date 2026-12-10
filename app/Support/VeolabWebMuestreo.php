@@ -42,6 +42,9 @@ class VeolabWebMuestreo
     /** Máximo de muestras previstas de un día que se leen (protección). */
     private const MAXIMO_DIA = 500;
 
+    /** Días hacia atrás en los que se buscan muestras atrasadas: más atrás son planificaciones que nadie cerró. */
+    public const DIAS_ATRASADAS = 30;
+
     /**
      * Contexto del usuario, o null si no puede usar el muestreo: empleado (o null si su usuario no
      * tiene ficha de empleado), si organiza, si escribe, si se guarda la posición (módulo GEO) y la
@@ -118,6 +121,34 @@ class VeolabWebMuestreo
             'empleado' => self::empleado($empleado),
             'visitas' => self::visitasDias($empleado, [$fecha])[$fecha],
         ];
+    }
+
+    /**
+     * Lo atrasado antes de $hoy (Y-m-d, el día del dispositivo): las visitas de los últimos
+     * DIAS_ATRASADAS días con alguna muestra aún por tomar (ni tomada ni «no se pudo tomar»), de la
+     * más antigua a la más reciente, sin las muestras. Null si no hay recolector.
+     */
+    public static function atrasadas(array $ctx, string $hoy, ?string $empleadoId): ?array
+    {
+        $empleado = self::recolectorPedido($ctx, $empleadoId);
+        if ($empleado === null) {
+            return null;
+        }
+        $dia = new \DateTimeImmutable($hoy);
+        $fechas = [];
+        for ($i = self::DIAS_ATRASADAS; $i >= 1; $i--) {
+            $fechas[] = $dia->modify("-{$i} days")->format('Y-m-d');
+        }
+        $visitas = [];
+        foreach (self::visitasDias($empleado, $fechas) as $delDia) {
+            foreach ($delDia as $v) {
+                if ($v['resumen']['total'] - $v['resumen']['tomadas'] - $v['resumen']['no_tomadas'] > 0) {
+                    $visitas[] = $v;
+                }
+            }
+        }
+
+        return ['desde' => reset($fechas), 'hasta' => end($fechas), 'empleado' => self::empleado($empleado), 'visitas' => $visitas];
     }
 
     /**
@@ -355,14 +386,16 @@ class VeolabWebMuestreo
         if ($clave === null) {
             return null;
         }
-        $operacion = self::datosOperacion($ctx, $datos, $idioma);
 
+        // La operación queda a nombre del recolector de la muestra (el dueño de la ruta), aunque la
+        // tome quien organiza: quién la tomó de verdad queda en la auditoría
         if ($clave[0] === 'F') {
             [, $del, $plo, $fep] = $clave;
             $fecha = self::fechaDeMuestra($ctx, $id, false, true);
             if ($fecha === null) {
                 return null;
             }
+            $operacion = self::datosOperacion($ctx, $datos, $idioma, self::recolectorDeFecha($fecha));
             if ($fecha->FEPBCOM !== 'T') {
                 return self::conOperaciones($ctx, fn ($c) => $c->generateFromPlanning(self::peticion('POST', [],
                     ['delegacion' => $del, 'codigo' => $plo, 'fecha' => $fep, 'operacion' => $operacion])));
@@ -376,6 +409,7 @@ class VeolabWebMuestreo
             if ($op !== null && ! self::puedeVer($ctx, self::recolectorDeOperacion($op))) {
                 return null;
             }
+            $operacion = self::datosOperacion($ctx, $datos, $idioma, $op === null ? null : self::recolectorDeOperacion($op));
         }
         if ($op === null || $op->OPEBANU === 'T' || (int) $op->OPENEST >= 1 || $op->OPETREC !== null
             || trim((string) ($op->OPECUUI ?? '')) !== '') {
@@ -417,7 +451,26 @@ class VeolabWebMuestreo
             || ! self::clientePermitido($ctx, $cliente)) {
             return null;
         }
-        $operacion = self::datosOperacion($ctx, $datos, $idioma) + [
+        // En una visita de otro (quien organiza cubre su ruta), la toma es de esa ruta: a nombre de su recolector
+        $recogida = null;
+        $recolector = $ctx['empleado'];
+        if (! empty($datos['visita'])) {
+            $visita = self::claveVisita((string) $datos['visita']);
+            if ($visita !== null && $visita[0] === 'R') {
+                $fila = VeolabCollections::find($visita[1], $visita[2], $visita[3]);
+                if ($fila === null || ! self::puedeVer($ctx, [(string) $fila->EMP2DEL, (int) $fila->EMP2COD])) {
+                    return null;
+                }
+                $recogida = $visita;
+                $recolector = [(string) $fila->EMP2DEL, (int) $fila->EMP2COD];
+            } elseif ($visita !== null && $visita[0] === 'C') {
+                if (! self::puedeVer($ctx, [$visita[1], $visita[2]])) {
+                    return null;
+                }
+                $recolector = [$visita[1], $visita[2]];
+            }
+        }
+        $operacion = self::datosOperacion($ctx, $datos, $idioma, (int) $recolector[1] > 0 ? $recolector : null) + [
             'delegacion' => $ctx['delegacion'],
             'tipo' => 'E',
             'cliente_delegacion' => $cliente[0],
@@ -433,15 +486,8 @@ class VeolabWebMuestreo
         if (! empty($datos['descripcion'])) {
             $operacion['descripcion'] = mb_substr(trim((string) $datos['descripcion']), 0, 255);
         }
-        if (! empty($datos['visita'])) {
-            $visita = self::claveVisita((string) $datos['visita']);
-            if ($visita !== null && $visita[0] === 'R') {
-                $recogida = VeolabCollections::find($visita[1], $visita[2], $visita[3]);
-                if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
-                    return null;
-                }
-                $operacion += ['recogida_delegacion' => $visita[1], 'recogida_serie' => $visita[2], 'recogida_codigo' => $visita[3]];
-            }
+        if ($recogida !== null) {
+            $operacion += ['recogida_delegacion' => $recogida[1], 'recogida_serie' => $recogida[2], 'recogida_codigo' => $recogida[3]];
         }
 
         return self::conOperaciones($ctx, fn ($c) => $c->store(self::peticion('POST', [], $operacion)));
@@ -572,10 +618,11 @@ class VeolabWebMuestreo
     }
 
     /**
-     * Datos de la operación de una toma: fecha y hora, recolector (la ficha de empleado y su nombre),
-     * posición, uuid y los campos de la toma (solo los que se pueden rellenar).
+     * Datos de la operación de una toma: fecha y hora, recolector (la ficha de empleado y su nombre:
+     * el de la muestra o, si no tiene, quien la toma), posición, uuid y los campos de la toma (solo
+     * los que se pueden rellenar).
      */
-    private static function datosOperacion(array $ctx, array $datos, int $idioma): array
+    private static function datosOperacion(array $ctx, array $datos, int $idioma, ?array $recolector = null): array
     {
         $validos = [];
         foreach (self::campos($ctx, $idioma) as $c) {
@@ -586,10 +633,11 @@ class VeolabWebMuestreo
             'estado' => 0,
             'fecha_recogida' => (new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H:i:s'),
         ];
-        if ($ctx['empleado'] !== null) {
-            $operacion['empleado_recolector_delegacion'] = $ctx['empleado'][0];
-            $operacion['empleado_recolector_codigo'] = $ctx['empleado'][1];
-            $operacion['recolector'] = mb_substr(self::empleado($ctx['empleado'])['nombre'], 0, 100);
+        $recolector = $recolector !== null && (int) $recolector[1] > 0 ? $recolector : $ctx['empleado'];
+        if ($recolector !== null) {
+            $operacion['empleado_recolector_delegacion'] = $recolector[0];
+            $operacion['empleado_recolector_codigo'] = $recolector[1];
+            $operacion['recolector'] = mb_substr(self::empleado($recolector)['nombre'], 0, 100);
         }
         if ($ctx['geoposicion'] && isset($datos['latitud'], $datos['longitud'])) {
             $operacion['latitud'] = mb_substr(number_format((float) $datos['latitud'], 6, '.', ''), 0, 20);
@@ -1183,13 +1231,17 @@ class VeolabWebMuestreo
         if ($f === null || (! $paraTomar && ($f->FEPBCOM === 'T' || (($f->FEPCEST ?? null) === 'N') !== $anulada))) {
             return null;
         }
-        $recolector = match (true) {
+        return self::puedeVer($ctx, self::recolectorDeFecha($f)) ? $f : null;
+    }
+
+    /** Recolector de una fecha leída por fechaDeMuestra: el de su recogida, el suyo o el de su planificación. */
+    private static function recolectorDeFecha(object $f): array
+    {
+        return match (true) {
             (int) ($f->RCGEMPCOD ?? 0) > 0 => [(string) $f->RCGEMPDEL, (int) $f->RCGEMPCOD],
             (int) ($f->EMP2COD ?? 0) > 0 => [(string) $f->EMP2DEL, (int) $f->EMP2COD],
             default => [(string) $f->PLOEMPDEL, (int) $f->PLOEMPCOD],
         };
-
-        return self::puedeVer($ctx, $recolector) ? $f : null;
     }
 
     /** ¿Puede ver (y, con permiso de escritura, tocar) lo de ese recolector? */

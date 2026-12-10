@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\OperacionController;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
 use App\Support\VeolabWebInformes;
@@ -419,5 +420,128 @@ class WebMuestreoTest extends TestCase
         $this->assertSame([], $this->web()->getJson('/api/web/muestreo/clientes?q=aguas')->json('clientes'));
         $this->assertSame([], $this->web()->getJson('/api/web/muestreo/cerca?latitud=43.0&longitud=-7.55')->json('puntos'));
         $this->web()->getJson('/api/web/muestreo/clientes/'.VeolabWebInformes::id(['', 'C00001']).'/puntos')->assertNotFound();
+    }
+    public function test_las_muestras_atrasadas(): void
+    {
+        $db = DB::connection('dynamic');
+        $fep = fn (int $plo, int $cod, string $cuando, array $mas = []) => $mas + ['PLO3DEL' => '', 'PLO3COD' => $plo, 'FEP1COD' => $cod,
+            'FEPTINI' => $cuando, 'FEPBCOM' => 'F', 'FEPCEST' => null, 'EMP2DEL' => null, 'EMP2COD' => null,
+            'RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null];
+        $db->table('LABFEP')->insert([
+            $fep(20, 5, '2026-12-05 09:00:00'),                       // por tomar: atrasada
+            $fep(20, 6, '2026-12-06 09:00:00', ['FEPCEST' => 'N']),   // no se pudo tomar
+            $fep(40, 7, '2026-11-01 09:00:00'),                       // más de 30 días
+            $fep(30, 8, '2026-12-07 09:00:00'),                       // de Luis
+            $fep(10, 9, '2026-12-08 09:00:00', ['RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 12]),  // tomada
+        ]);
+        $db->table('LABRCG')->insert(['DEL3COD' => '', 'RCG1SER' => '', 'RCG1COD' => 12, 'RCGDFEC' => '2026-12-08 00:00:00',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'EMP2DEL' => '', 'EMP2COD' => 7, 'RCGNORD' => 1]);
+        $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 30, 'OPENEST' => 1, 'OPEBANU' => 'F',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'PLO2DEL' => '', 'PLO2COD' => 10, 'FEP2COD' => 9, 'RCG2DEL' => '', 'RCG2SER' => '', 'RCG2COD' => 12]);
+        $this->entrarTecnico()->assertOk();
+
+        $atrasadas = $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09')->assertOk()->json();
+        $this->assertSame(['2026-11-09', '2026-12-08'], [$atrasadas['desde'], $atrasadas['hasta']]);
+        $this->assertCount(1, $atrasadas['visitas']);
+        $this->assertSame(['cliente', '2026-12-05T00:00:00', 'Bodegas Sur'],
+            [$atrasadas['visitas'][0]['tipo'], $atrasadas['visitas'][0]['fecha'], $atrasadas['visitas'][0]['cliente']['nombre']]);
+        // Su visita se abre como cualquier otra
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$atrasadas['visitas'][0]['id'])->assertOk()
+            ->assertJsonPath('muestras.0.estado', 'pendiente');
+
+        // Marcada «no se pudo tomar», deja de estar atrasada
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$atrasadas['visitas'][0]['id'])->json('muestras.0.id');
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado'])->assertNoContent();
+        $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09')->assertJsonCount(0, 'visitas');
+        // Sin permiso para ver la de otro
+        $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09&empleado='.VeolabWebInformes::id(['', 8]))->assertNotFound();
+    }
+
+    /** Operaciones falsas: guardan lo que se les pide en lugar de crear la operación. */
+    private function operacionesFalsas(): object
+    {
+        $falsas = new class
+        {
+            public array $peticiones = [];
+
+            private function responder(string $metodo, $request)
+            {
+                $this->peticiones[] = [$metodo, $request->json()->all()];
+
+                return response()->json(['data' => ['delegacion' => '', 'serie' => '', 'codigo' => 99]], 201);
+            }
+
+            public function generateFromPlanning($request)
+            {
+                return $this->responder('generar', $request);
+            }
+
+            public function store($request)
+            {
+                return $this->responder('crear', $request);
+            }
+
+            public function update($request)
+            {
+                return $this->responder('modificar', $request);
+            }
+        };
+        $this->app->instance(OperacionController::class, $falsas);
+
+        return $falsas;
+    }
+
+    public function test_quien_organiza_toma_a_nombre_del_recolector_de_la_ruta(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'PLA', 'MODBACT' => 'T']);
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_PLA', 'PYFNACC' => 3]);
+        // Los campos de la toma, sin configurar, y sus nombres
+        $tablas = [
+            'LABAUT' => [['DEL3COD', 'AUTCTIP', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTBCAT'], ['AUT1COD', 'AUTNORD']],
+            'LABCON' => [['CONCCAO'], ['CON1COD']],
+            'IDICAD' => [['CAD1COD', 'CADCDES'], ['IDI3COD']],
+        ];
+        foreach ($tablas as $tabla => [$textos, $numeros]) {
+            if (Schema::connection('dynamic')->hasTable($tabla)) {
+                continue;
+            }
+            Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($textos, $numeros) {
+                foreach ($textos as $c) {
+                    $t->string($c)->nullable();
+                }
+                foreach ($numeros as $c) {
+                    $t->integer($c)->nullable();
+                }
+            });
+        }
+        $falsas = $this->operacionesFalsas();
+        $this->entrarTecnico()->assertOk();
+
+        // Marta (7) organiza y toma la muestra prevista de Luis (8): la planificación 30
+        $luis = VeolabWebInformes::id(['', 8]);
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09&empleado='.$luis)->json('visitas.0.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", [
+            'uuid' => '3f2b8c1e-0000-4000-8000-000000000002', 'tomada' => '2026-12-09T10:00:00',
+        ])->assertOk();
+        [$metodo, $cuerpo] = $falsas->peticiones[0];
+        $this->assertSame('generar', $metodo);
+        $this->assertSame([8, 'Luis'], [$cuerpo['operacion']['empleado_recolector_codigo'], $cuerpo['operacion']['recolector']]);
+
+        // Una nueva toma en una visita de Luis, también a su nombre
+        $this->web()->postJson('/api/web/muestreo/tomas', [
+            'uuid' => '3f2b8c1e-0000-4000-8000-000000000003', 'tomada' => '2026-12-09T10:30:00',
+            'cliente' => VeolabWebInformes::id(['', 'C00002']), 'visita' => $visita,
+        ])->assertCreated();
+        [$metodo, $cuerpo] = $falsas->peticiones[1];
+        $this->assertSame(['crear', 8], [$metodo, $cuerpo['empleado_recolector_codigo']]);
+
+        // Y en la suya, a nombre de Marta
+        $this->web()->postJson('/api/web/muestreo/tomas', [
+            'uuid' => '3f2b8c1e-0000-4000-8000-000000000004', 'tomada' => '2026-12-09T11:00:00',
+            'cliente' => VeolabWebInformes::id(['', 'C00002']),
+        ])->assertCreated();
+        $this->assertSame(7, $falsas->peticiones[2][1]['empleado_recolector_codigo']);
     }
 }

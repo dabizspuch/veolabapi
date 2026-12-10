@@ -115,6 +115,7 @@ Route::prefix('web')->group(function () {
         Route::get('/muestreo', [WebMuestreoController::class, 'inicio']);
         Route::get('/muestreo/ruta', [WebMuestreoController::class, 'ruta']);
         Route::get('/muestreo/semana', [WebMuestreoController::class, 'semana']);
+        Route::get('/muestreo/atrasadas', [WebMuestreoController::class, 'atrasadas']);
         Route::get('/muestreo/campos', [WebMuestreoController::class, 'campos']);
         Route::get('/muestreo/clientes', [WebMuestreoController::class, 'clientes']);
         Route::get('/muestreo/clientes/{id}/puntos', [WebMuestreoController::class, 'puntos']);

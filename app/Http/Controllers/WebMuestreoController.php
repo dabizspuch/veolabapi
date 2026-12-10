@@ -32,6 +32,22 @@ class WebMuestreoController extends Controller
         return response()->json($ruta);
     }
 
+    /**
+     * GET /api/web/muestreo/atrasadas?fecha=Y-m-d[&empleado=id]: las visitas de los 30 días antes de
+     * la fecha (hoy en el dispositivo) con muestras aún por tomar.
+     */
+    public function atrasadas(Request $request)
+    {
+        $datos = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+            'empleado' => 'nullable|string|max:200',
+        ]);
+        $atrasadas = VeolabWebMuestreo::atrasadas($this->contexto($request), $datos['fecha'], $datos['empleado'] ?? null);
+        abort_if($atrasadas === null, 404, 'Tu usuario no tiene ficha de empleado');
+
+        return response()->json($atrasadas);
+    }
+
     /** GET /api/web/muestreo/semana?fecha=&empleado=: las visitas de los siete días desde la fecha. */
     public function semana(Request $request)
     {
