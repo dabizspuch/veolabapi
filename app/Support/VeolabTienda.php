@@ -32,6 +32,9 @@ class VeolabTienda
     public const PATRON_IDENTIFICADOR = '/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/';
 
     /** Máximo de análisis distintos y de unidades por análisis en un pedido. */
+    /** Observaciones del cliente genérico que crea veolab:web-tienda (así se reconoce). */
+    public const OBS_GENERICO = 'Cliente genérico de la tienda online de Veolab Web: pedidos de compradores sin identificar';
+
     public const MAXIMO_LINEAS = 30;
     public const MAXIMO_CANTIDAD = 1000;
 
@@ -243,13 +246,7 @@ class VeolabTienda
         $tarifa = $db->table('SINCLI')->where('DEL3COD', $tienda[0])->where('CLI1COD', $tienda[1])->first(['TAR2DEL', 'TAR2COD']);
 
         return $db->transaction(function () use ($db, $delegacion, $tarifa, $comprador) {
-            $multiple = VeolabCodes::multiple('SINCLI');
-            for ($intento = 0; $intento < 1000; $intento++) {
-                $codigo = (string) VeolabCodes::next('SINCLI', '', $delegacion, $multiple);
-                if (! $db->table('SINCLI')->where('DEL3COD', $delegacion)->where('CLI1COD', $codigo)->exists()) {
-                    break;
-                }
-            }
+            $codigo = self::codigoLibre($delegacion);
             $nombre = $comprador['empresa'] !== '' ? $comprador['empresa'] : $comprador['nombre'];
             $db->table('SINCLI')->insert([
                 'DEL3COD' => $delegacion,
@@ -273,6 +270,58 @@ class VeolabTienda
             ]);
 
             return [$delegacion, $codigo];
+        });
+    }
+
+    /** Siguiente código de cliente libre del contador de Veolab (ACCCLT). */
+    private static function codigoLibre(string $delegacion): string
+    {
+        $db = DB::connection('dynamic');
+        $multiple = VeolabCodes::multiple('SINCLI');
+        for ($intento = 0; $intento < 1000; $intento++) {
+            $codigo = (string) VeolabCodes::next('SINCLI', '', $delegacion, $multiple);
+            if (! $db->table('SINCLI')->where('DEL3COD', $delegacion)->where('CLI1COD', $codigo)->exists()) {
+                return $codigo;
+            }
+        }
+        throw new \RuntimeException('No se encuentra un código de cliente libre');
+    }
+
+    /**
+     * Cliente genérico de la tienda («Venta web»), para activarla sin indicar uno: el de los
+     * pedidos cuyo comprador no se identifica, sin tarifa (precios normales de los análisis).
+     * Si ya existe uno creado así, lo reutiliza. Va en la delegación que usan los clientes del
+     * laboratorio. Devuelve [delegación, código, creado].
+     *
+     * @return array{0: string, 1: string, 2: bool}
+     */
+    public static function clienteGenerico(): array
+    {
+        $db = DB::connection('dynamic');
+        $existente = $db->table('SINCLI')->where('CLICOBS', self::OBS_GENERICO)->where(fn ($q) => $q->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'))
+            ->orderBy('CLI1COD')->first(['DEL3COD', 'CLI1COD']);
+        if ($existente) {
+            return [(string) $existente->DEL3COD, (string) $existente->CLI1COD, false];
+        }
+        $delegacion = (string) ($db->table('SINCLI')->select('DEL3COD')->groupBy('DEL3COD')
+            ->orderByRaw('COUNT(*) DESC')->value('DEL3COD') ?? '');
+        if (! VeolabCodes::autonumeric('SINCLI')) {
+            throw new \RuntimeException('Los códigos de cliente no son automáticos: crea el cliente en Veolab e indícalo con --cliente');
+        }
+
+        return $db->transaction(function () use ($db, $delegacion) {
+            $codigo = self::codigoLibre($delegacion);
+            $db->table('SINCLI')->insert([
+                'DEL3COD' => $delegacion,
+                'CLI1COD' => $codigo,
+                'CLICNOM' => 'Venta web',
+                'CLICRAS' => 'Venta web',
+                'CLIDALT' => now()->format('Y-m-d'),
+                'CLIBBAJ' => 'F',
+                'CLICOBS' => self::OBS_GENERICO,
+            ]);
+
+            return [$delegacion, $codigo, true];
         });
     }
 

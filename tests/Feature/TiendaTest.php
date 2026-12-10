@@ -191,4 +191,25 @@ class TiendaTest extends TestCase
         // Ver el catálogo sigue funcionando
         $this->getJson('/api/tienda/pruebas')->assertOk();
     }
+
+    public function test_la_orden_activa_la_tienda_y_crea_su_cliente_generico_si_no_se_indica(): void
+    {
+        $this->laboratorio->forceFill(['tienda' => null, 'tienda_activa' => false, 'tienda_cliente_delegacion' => null, 'tienda_cliente_codigo' => null])->save();
+        $this->artisan('veolab:web-tienda', ['bd' => 'pruebas', 'identificador' => 'mi-lab'])->assertSuccessful();
+        $generico = DB::connection('dynamic')->table('SINCLI')->where('CLICNOM', 'Venta web')->get();
+        $this->assertCount(1, $generico);
+        $this->laboratorio->refresh();
+        $this->assertSame([true, 'mi-lab', $generico[0]->CLI1COD], [$this->laboratorio->tienda_activa, $this->laboratorio->tienda, $this->laboratorio->tienda_cliente_codigo]);
+        $this->getJson('/api/tienda/mi-lab')->assertOk();
+
+        // Otra vez, sin cliente: reutiliza el que creó, no hace otro
+        $this->laboratorio->forceFill(['tienda_cliente_codigo' => null])->save();
+        $this->artisan('veolab:web-tienda', ['bd' => 'pruebas'])->assertSuccessful();
+        $this->assertSame(1, DB::connection('dynamic')->table('SINCLI')->where('CLICNOM', 'Venta web')->count());
+        $this->assertSame($generico[0]->CLI1COD, $this->laboratorio->refresh()->tienda_cliente_codigo);
+
+        // Con --cliente, el indicado
+        $this->artisan('veolab:web-tienda', ['bd' => 'pruebas', '--cliente' => 'C00002'])->assertSuccessful();
+        $this->assertSame('C00002', $this->laboratorio->refresh()->tienda_cliente_codigo);
+    }
 }

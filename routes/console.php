@@ -108,7 +108,7 @@ Artisan::command('veolab:web-privacidad {bd : Nombre de la BD del laboratorio} {
     $this->info("Política de privacidad de {$bd} en Veolab Web: ".($url === '' ? 'sin enlace' : $url));
 })->purpose('Indica la política de privacidad del laboratorio (responsable del tratamiento) que enlaza Veolab Web');
 
-Artisan::command('veolab:web-tienda {bd : Nombre de la BD del laboratorio} {identificador? : Identificador público de la URL (veolab.es/tienda/<identificador>)} {--cliente= : Cliente de la tienda: código, o delegación/código} {--delegacion= : Delegación de los pedidos y del catálogo (vacía: la común)} {--desactivar : Cierra la tienda (conserva su configuración)}', function (string $bd, ?string $identificador = null) {
+Artisan::command('veolab:web-tienda {bd : Nombre de la BD del laboratorio} {identificador? : Identificador público de la URL (veolab.es/tienda/<identificador>)} {--cliente= : Cliente genérico de la tienda: código, o delegación/código; sin indicar, se crea «Venta web»} {--delegacion= : Delegación de los pedidos y del catálogo (vacía: la común)} {--desactivar : Cierra la tienda (conserva su configuración)}', function (string $bd, ?string $identificador = null) {
     $laboratorio = User::where('name', $bd)->first();
     if (! $laboratorio) {
         $this->error("No existe el laboratorio {$bd}");
@@ -139,13 +139,19 @@ Artisan::command('veolab:web-tienda {bd : Nombre de la BD del laboratorio} {iden
     } else {
         [$cliDel, $cliCod] = [(string) $laboratorio->tienda_cliente_delegacion, (string) $laboratorio->tienda_cliente_codigo];
     }
-    if ($cliCod === '') {
-        $this->error('Indica el cliente de la tienda con --cliente (sus precios y el de los pedidos sin cliente identificado)');
-
-        return 1;
-    }
     $delegacion = $this->option('delegacion') ?? (string) $laboratorio->tienda_delegacion;
     VeolabTenant::conectar($bd);
+    if ($cliCod === '') {
+        // Sin cliente indicado: el genérico «Venta web» (se crea la primera vez)
+        try {
+            [$cliDel, $cliCod, $creado] = VeolabTienda::clienteGenerico();
+        } catch (\RuntimeException $e) {
+            $this->error($e->getMessage());
+
+            return 1;
+        }
+        $this->line($creado ? "Creado el cliente {$cliCod} «Venta web»" : "Se usa el cliente {$cliCod} «Venta web», que ya existía");
+    }
     $fila = DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliDel)->where('CLI1COD', $cliCod)->first(['CLICNOM', 'CLIBBAJ']);
     if (! $fila || $fila->CLIBBAJ === 'T') {
         $this->error("No existe el cliente {$cliDel}/{$cliCod} o está de baja");
