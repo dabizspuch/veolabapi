@@ -1132,6 +1132,61 @@ class VeolabWebSolicitudes
         });
     }
 
+    /**
+     * Pedido de la tienda online (VeolabTienda): solicitud de origen T, pendiente y sin pagar, con
+     * los análisis y cantidades del carrito y sin muestras (las anuncia el comprador después). El
+     * catálogo y los precios son los de la tienda ($ctx, su cliente genérico); la solicitud va al
+     * cliente del comprador ($cliente), encontrado o creado por VeolabTienda. $comprador: los datos
+     * tal como los dio, que se guardan también en SOLCJSO. $nota: para el laboratorio (SOLCNOI).
+     *
+     * @return array{id: string, pedido: string, importe: float, lineas: array}
+     */
+    public static function crearPedidoTienda(array $ctx, array $cliente, array $datos, array $comprador, string $nota, int $idioma): array
+    {
+        $delegacion = $ctx['delegacion'];
+        $preparado = self::preparar($ctx, $ctx['clientes'][0], $delegacion, $datos, $idioma, true);
+        $db = DB::connection('dynamic');
+
+        return $db->transaction(function () use ($ctx, $cliente, $delegacion, $datos, $comprador, $nota, $preparado, $db) {
+            $serie = self::serie($delegacion);
+            do {
+                $codigo = VeolabCodes::next('LABSOL', $serie, $delegacion);
+            } while ($db->table('LABSOL')->where('DEL3COD', $delegacion)->where('SOL1SER', $serie)->where('SOL1COD', $codigo)->exists());
+
+            $pedido = VeolabCodes::format('LABSOL', (string) $codigo, $delegacion, $serie);
+            $tarifa = $db->table('SINCLI')->where('DEL3COD', $cliente[0])->where('CLI1COD', $cliente[1])->first(['TAR2DEL', 'TAR2COD']);
+            $lineas = array_map(fn ($l) => [
+                'servicio' => VeolabWebInformes::id([(string) $l['servicio']->DEL3COD, (string) $l['servicio']->SER1COD]),
+                'nombre'   => self::nombreServicio($l['servicio']),
+                'cantidad' => $l['cantidad'],
+                'precio'   => $l['precio'],
+                'importe'  => self::totalLinea($l['precio'], $l['descuento'], $l['cantidad']),
+            ], $preparado['lineas']);
+
+            $db->table('LABSOL')->insert(self::columnasCabecera($datos, $preparado) + [
+                'DEL3COD' => $delegacion,
+                'SOL1SER' => $serie,
+                'SOL1COD' => $codigo,
+                'SOLTFEC' => now()->format('Y-m-d H:i:s'),
+                'SOLCORI' => 'T',
+                'SOLCEST' => 'P',
+                'SOLCPED' => mb_substr($pedido, 0, 50),
+                'SOLBPAG' => 'F',
+                'SOLCNOI' => $nota === '' ? null : $nota,
+                'SOLCJSO' => json_encode(['comprador' => $comprador, 'lineas' => $lineas], JSON_UNESCAPED_UNICODE),
+                'CLI2DEL' => $cliente[0],
+                'CLI2COD' => $cliente[1],
+                'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
+                'TAR2COD' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (int) $tarifa->TAR2COD : null,
+            ]);
+            $clave = [$delegacion, $serie, $codigo];
+            self::guardarDetalle($clave, $preparado);
+            self::notificarNueva($clave, $cliente, (string) ($datos['descripcion'] ?? ''), ['', '']);
+
+            return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas];
+        });
+    }
+
     /** Sustituye los datos de una solicitud pendiente y sin operaciones. */
     public static function editar(Request $request, array $ctx, string $id, array $datos, int $idioma): bool
     {
@@ -1247,7 +1302,8 @@ class VeolabWebSolicitudes
      * Comprueba lo recibido y lo deja listo para guardar: servicios del catálogo, precios del
      * cliente, muestras con sus campos normalizados y obligatorios cubiertos.
      */
-    private static function preparar(array $ctx, array $cliente, string $delegacion, array $datos, int $idioma): array
+    private static function preparar(array $ctx, array $cliente, string $delegacion, array $datos, int $idioma,
+        bool $muestrasDespues = false): array
     {
         $lineasPedidas = $datos['lineas'] ?? [];
         $claves = [];
@@ -1296,6 +1352,10 @@ class VeolabWebSolicitudes
             $porLinea[(int) $m['linea']][] = $m;
         }
         foreach ($lineas as $i => $linea) {
+            // Pedido de la tienda: las muestras las anuncia después, desde su cuenta
+            if ($muestrasDespues) {
+                break;
+            }
             $deLinea = $porLinea[$i] ?? [];
             if (count($deLinea) !== $linea['cantidad']) {
                 $nombre = self::nombreServicio($linea['servicio']);

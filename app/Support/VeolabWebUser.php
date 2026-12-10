@@ -299,7 +299,7 @@ class VeolabWebUser
         self::$conEmail = [];
     }
 
-    private static function moduloWeb(): bool
+    public static function moduloWeb(): bool
     {
         return DB::connection('dynamic')->table('ACCMOD')->where('MOD1COD', 'WEB')->where('MODBACT', 'T')->exists();
     }

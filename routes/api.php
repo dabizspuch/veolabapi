@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\TiendaController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
 use App\Http\Controllers\WebPresupuestoController;
@@ -32,6 +33,20 @@ Route::post('/refresh', [AuthController::class, 'refresh'])->middleware('auth:sa
 | desde los dominios de SANCTUM_STATEFUL_DOMAINS. Estas rutas aplican el
 | perfil y el cliente del usuario; una sesión web no puede usar /api/v2.
 */
+/*
+|--------------------------------------------------------------------------
+| Tienda online de Veolab Web (sin sesión)
+|--------------------------------------------------------------------------
+| Cualquiera ve el catálogo del laboratorio y hace un pedido, que entra como
+| solicitud de la tienda. {tienda} es el identificador público (users.tienda).
+*/
+Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function () {
+    Route::get('/', [TiendaController::class, 'show']);
+    Route::get('/servicios', [TiendaController::class, 'servicios']);
+    Route::get('/logo', [TiendaController::class, 'logo']);
+    Route::post('/pedidos', [TiendaController::class, 'pedido'])->middleware('throttle:tienda-pedido');
+});
+
 Route::prefix('web')->group(function () {
     Route::post('/login', [WebAuthController::class, 'login'])->middleware('throttle:web-login');
     Route::post('/enlace', [WebAuthController::class, 'enlace'])->middleware('throttle:web-enlace');

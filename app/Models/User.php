@@ -44,6 +44,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'web_avisos_email' => 'boolean',
+            'tienda_activa' => 'boolean',
         ];
     }
 }

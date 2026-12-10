@@ -7,6 +7,7 @@ use App\Models\WebUsuario;
 use App\Support\VeolabLicense;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
+use App\Support\VeolabTienda;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
@@ -106,6 +107,63 @@ Artisan::command('veolab:web-privacidad {bd : Nombre de la BD del laboratorio} {
     $laboratorio->forceFill(['web_privacidad_url' => $url === '' ? null : $url])->save();
     $this->info("Política de privacidad de {$bd} en Veolab Web: ".($url === '' ? 'sin enlace' : $url));
 })->purpose('Indica la política de privacidad del laboratorio (responsable del tratamiento) que enlaza Veolab Web');
+
+Artisan::command('veolab:web-tienda {bd : Nombre de la BD del laboratorio} {identificador? : Identificador público de la URL (veolab.es/tienda/<identificador>)} {--cliente= : Cliente de la tienda: código, o delegación/código} {--delegacion= : Delegación de los pedidos y del catálogo (vacía: la común)} {--desactivar : Cierra la tienda (conserva su configuración)}', function (string $bd, ?string $identificador = null) {
+    $laboratorio = User::where('name', $bd)->first();
+    if (! $laboratorio) {
+        $this->error("No existe el laboratorio {$bd}");
+
+        return 1;
+    }
+    if ($this->option('desactivar')) {
+        $laboratorio->forceFill(['tienda_activa' => false])->save();
+        $this->info("Tienda de {$bd} desactivada");
+
+        return 0;
+    }
+    $identificador = mb_strtolower(trim((string) ($identificador ?? $laboratorio->tienda)));
+    if (! VeolabTienda::identificadorValido($identificador)) {
+        $this->error('El identificador lleva solo minúsculas, números y guiones (sin empezar ni acabar en guion), hasta 50 caracteres');
+
+        return 1;
+    }
+    if (User::where('tienda', $identificador)->where('id', '<>', $laboratorio->id)->exists()) {
+        $this->error("El identificador {$identificador} ya es de otro laboratorio");
+
+        return 1;
+    }
+    $cliente = $this->option('cliente');
+    if ($cliente !== null) {
+        $partes = explode('/', (string) $cliente, 2);
+        [$cliDel, $cliCod] = count($partes) === 2 ? [trim($partes[0]), trim($partes[1])] : ['', trim($partes[0])];
+    } else {
+        [$cliDel, $cliCod] = [(string) $laboratorio->tienda_cliente_delegacion, (string) $laboratorio->tienda_cliente_codigo];
+    }
+    if ($cliCod === '') {
+        $this->error('Indica el cliente de la tienda con --cliente (sus precios y el de los pedidos sin cliente identificado)');
+
+        return 1;
+    }
+    $delegacion = $this->option('delegacion') ?? (string) $laboratorio->tienda_delegacion;
+    VeolabTenant::conectar($bd);
+    $fila = DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $cliDel)->where('CLI1COD', $cliCod)->first(['CLICNOM', 'CLIBBAJ']);
+    if (! $fila || $fila->CLIBBAJ === 'T') {
+        $this->error("No existe el cliente {$cliDel}/{$cliCod} o está de baja");
+
+        return 1;
+    }
+    $laboratorio->forceFill([
+        'tienda'                    => $identificador,
+        'tienda_activa'             => true,
+        'tienda_cliente_delegacion' => $cliDel,
+        'tienda_cliente_codigo'     => $cliCod,
+        'tienda_delegacion'         => $delegacion,
+    ])->save();
+    $this->info("Tienda de {$bd} activa en /tienda/{$identificador}, con el cliente {$cliCod} ({$fila->CLICNOM})");
+    if (! VeolabServicioWeb::contratado($bd)) {
+        $this->warn('Aviso: el laboratorio no tiene Veolab Web contratado; la tienda no se verá hasta que lo tenga');
+    }
+})->purpose('Activa la tienda online de Veolab Web de un laboratorio, o la desactiva');
 
 Artisan::command('veolab:web-borrar {bd : Nombre de la BD del laboratorio} {email? : Cuenta que se borra; sin email, todas las del laboratorio (fin del servicio)}', function (string $bd, ?string $email = null) {
     $laboratorio = User::where('name', $bd)->first();

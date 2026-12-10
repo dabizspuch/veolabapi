@@ -59,6 +59,14 @@ class AppServiceProvider extends ServiceProvider
         // Muestreo: al recuperar la conexión, el dispositivo envía de golpe las tomas guardadas
         RateLimiter::for('web-muestreo', fn (Request $request) => Limit::perMinute(120)->by($cuentaWeb($request)));
 
+        // Tienda online, sin sesión: por IP. Consultar el catálogo es frecuente (búsqueda al
+        // escribir); los pedidos, pocos: 5 cada 10 minutos y 20 al día por IP.
+        RateLimiter::for('tienda', fn (Request $request) => Limit::perMinute(120)->by('tienda|'.$request->ip()));
+        RateLimiter::for('tienda-pedido', fn (Request $request) => [
+            Limit::perMinutes(10, 5)->by('tienda-pedido|'.$request->ip()),
+            Limit::perDay(20)->by('tienda-pedido-dia|'.$request->ip()),
+        ]);
+
         // Mensajes de validación con el nombre del campo tal como se envía.
         Validator::resolver(fn ($translator, $data, $rules, $messages, $attributes) =>
             new ApiValidator($translator, $data, $rules, $messages, $attributes));
