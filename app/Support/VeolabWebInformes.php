@@ -179,7 +179,7 @@ class VeolabWebInformes
             // Los clientes cuyas operaciones ve: el suyo y sus subclientes (null: personal del laboratorio)
             'clientes'         => $cliente === null ? null : self::conSubclientes($cliente),
             // Personal con clientes asociados: solo ellos y lo que no es de ningún cliente (SES_ClienteAsociado)
-            'asociados'        => (int) $usuario->USUNTIP === 0 ? self::asociados($usuario) : null,
+            'asociados'        => (int) $usuario->USUNTIP !== 1 ? self::asociados($usuario) : null,
             'delegacion'       => (string) $usuario->DEL3COD,
             'empleado'         => ($usuario->EMP2COD ?? null) !== null
                 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null,

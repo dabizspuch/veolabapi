@@ -132,6 +132,13 @@ class WebMuestreoTest extends TestCase
         $this->web()->getJson('/api/web/muestreo')->assertForbidden();
     }
 
+    public function test_un_usuario_otro_tiene_muestreo_como_el_personal(): void
+    {
+        DB::connection('dynamic')->table('ACCUSU')->where('USUNTIP', 0)->update(['USUNTIP' => 2]);
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertOk()->assertJsonPath('empleado.nombre', 'Marta');
+    }
+
     public function test_sin_permiso_de_muestreo_no_entra(): void
     {
         DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 0]);

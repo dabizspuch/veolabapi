@@ -80,7 +80,17 @@ class WebAuthTest extends TestCase
         $this->entrar()->assertOk()
             ->assertJsonPath('delegacion.nombre', 'Central')
             ->assertJsonPath('delegacion.razon_social', 'Laboratorio Ejemplo, S.L.')
+            ->assertJsonPath('delegacion.laboratorio', 'Laboratorio Ejemplo, S.L.')
             ->assertJsonPath('responsable.nombre', 'Laboratorio Ejemplo, S.L.');
+    }
+
+    public function test_sin_razon_social_el_laboratorio_es_la_delegacion_o_la_empresa_registrada(): void
+    {
+        // «Central» es el nombre de serie: se usa la empresa registrada
+        $this->entrar()->assertOk()->assertJsonPath('delegacion.laboratorio', 'Laboratorio Registrado, S.A.');
+
+        DB::connection('dynamic')->table('ACCDEL')->update(['DELCNOM' => 'Laboratorio de Vigo']);
+        $this->web()->getJson('/api/web/me')->assertJsonPath('delegacion.laboratorio', 'Laboratorio de Vigo');
     }
 
     public function test_entra_con_email_y_contrasena_y_devuelve_el_usuario(): void
@@ -89,14 +99,14 @@ class WebAuthTest extends TestCase
             'email'       => 'cliente@ejemplo.com',
             'nombre'      => 'Cliente Uno',
             'laboratorio' => VeolabWebUser::idLaboratorio(WebUsuario::where('email', 'cliente@ejemplo.com')->first()),
-            'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'razon_social' => '', 'logo' => null],
+            'delegacion'  => ['codigo' => '', 'nombre' => 'Central', 'razon_social' => '', 'laboratorio' => 'Laboratorio Registrado, S.A.', 'logo' => null],
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
             'tiene_contrasena' => true,
             'avisos'      => ['email' => 'inmediato', 'email_laboratorio' => true, 'push' => null],
             'inicio'      => null,
             'condiciones' => ['version' => '1.0', 'aceptadas' => true],
-            'responsable' => ['nombre' => 'Central', 'nif' => '', 'direccion' => '', 'email' => '', 'telefono' => '', 'privacidad_url' => null],
+            'responsable' => ['nombre' => 'Laboratorio Registrado, S.A.', 'nif' => '', 'direccion' => '', 'email' => '', 'telefono' => '', 'privacidad_url' => null],
         ]);
         $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('email', 'cliente@ejemplo.com');
         $this->assertNotNull(WebUsuario::first()->ultimo_acceso);

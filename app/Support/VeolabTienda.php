@@ -119,7 +119,7 @@ class VeolabTienda
 
         return [
             'identificador'  => (string) $laboratorio->tienda,
-            'nombre'         => $dato('DELCRAS') ?: $dato('DELCNOM'),
+            'nombre'         => VeolabWebUser::nombreLaboratorio($fila),
             'nif'            => $dato('DELCNIF'),
             'direccion'      => implode(', ', array_filter([$dato('DELCDIR'), trim($dato('DELCCOP').' '.$dato('DELCPOB')), $dato('DELCPRO')])),
             'email'          => $dato('DELCEMA'),

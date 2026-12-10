@@ -160,12 +160,14 @@ class VeolabWebUser
             // Identificador opaco del laboratorio (la web lo usa como clave de lo que guarda en el
             // dispositivo); nunca users.name, que es el usuario con el que se entra con su token
             'laboratorio'       => self::idLaboratorio($cuenta),
-            // nombre: el interno de la delegación; razon_social: el que la web enseña al cliente (vacía
-            // si no la tiene); logo: versión del logotipo (para la caché de la web) o null si no tiene
+            // nombre: el interno de la delegación; razon_social: la suya (vacía si no la tiene);
+            // laboratorio: cómo la web nombra al laboratorio (nombreLaboratorio); logo: versión del
+            // logotipo (para la caché de la web) o null si no tiene
             'delegacion'        => [
                 'codigo'       => (string) $usuario->DEL3COD,
                 'nombre'       => trim((string) ($delegacion['DELCNOM'] ?? '')),
                 'razon_social' => trim((string) ($delegacion['DELCRAS'] ?? '')),
+                'laboratorio'  => self::nombreLaboratorio($delegacion),
                 'logo'   => ($logo = self::logoDe($usuario)) ? substr(md5($logo['contenido']), 0, 12) : null,
             ],
             'tipo'              => match ((int) $usuario->USUNTIP) {
@@ -217,7 +219,7 @@ class VeolabWebUser
         ]));
 
         return [
-            'nombre'         => $dato('DELCRAS') ?: $dato('DELCNOM'),
+            'nombre'         => self::nombreLaboratorio($fila),
             'nif'            => $dato('DELCNIF'),
             'direccion'      => $direccion,
             'email'          => $dato('DELCEMA'),
@@ -226,6 +228,28 @@ class VeolabWebUser
                 ? $dato('DELCPRI')
                 : User::whereKey($cuenta->laboratorio_id)->value('web_privacidad_url'),
         ];
+    }
+
+    /**
+     * Cómo se nombra al laboratorio ante el usuario: la razón social de la delegación; si no la
+     * tiene, su nombre, salvo que falte o sea el de serie («Central»); y si no, la empresa con la
+     * que está registrado Veolab (ACCPAR.PARCEMP). Vacío si tampoco hay esta.
+     */
+    public static function nombreLaboratorio(array $delegacion): string
+    {
+        $razonSocial = trim((string) ($delegacion['DELCRAS'] ?? ''));
+        if ($razonSocial !== '') {
+            return $razonSocial;
+        }
+        $nombre = trim((string) ($delegacion['DELCNOM'] ?? ''));
+        if ($nombre !== '' && mb_strtolower($nombre) !== 'central') {
+            return $nombre;
+        }
+        try {
+            return trim((string) DB::connection('dynamic')->table('ACCPAR')->value('PARCEMP'));
+        } catch (\Throwable) {
+            return ''; // base sin datos de registro
+        }
     }
 
     /** Tipos de imagen del logotipo, por sus primeros bytes. */

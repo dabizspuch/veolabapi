@@ -27,7 +27,7 @@ use Illuminate\Support\Facades\Schema;
  * en Veolab. Sin él no se guarda la posición de la llegada ni de las tomas y no hay puntos cercanos:
  * el laboratorio decide si localiza a sus técnicos.
  *
- * Quién: un empleado con acceso a Muestreo (LAB_MUE) y su ficha de empleado (ACCUSU.EMP2*) ve lo
+ * Quién: personal o un usuario «otro» con acceso a Muestreo (LAB_MUE) y su ficha de empleado (ACCUSU.EMP2*) ve lo
  * suyo. Con acceso al planificador (LAB_PLA, módulo PLA) organiza: ve la ruta de cualquier
  * recolector y puede actuar en ella. Escribir exige modificar (escritura) en Muestreo.
  * Necesita la estructura de Veolab Web de la base (recogidas y estado de las fechas).
@@ -50,7 +50,8 @@ class VeolabWebMuestreo
      */
     public static function contexto(object $usuario): ?array
     {
-        if ((int) ($usuario->USUNTIP ?? 1) !== 0 || ! self::estructura()) {
+        // Personal y usuarios «otro» (externos que trabajan como personal); nunca un cliente
+        if ((int) ($usuario->USUNTIP ?? 1) === 1 || ! self::estructura()) {
             return null;
         }
         $db = DB::connection('dynamic');

@@ -98,6 +98,7 @@ trait LaboratorioWeb
             $t->integer('PAR1COD');
             $t->integer('PARNAUN')->default(0);
             $t->string('PARBAUL')->default('F');
+            $t->string('PARCEMP')->nullable();
         });
         // Registro de cambios (Auditoría del sistema)
         $esquema->create('ACCSES', function (Blueprint $t) {
@@ -141,7 +142,7 @@ trait LaboratorioWeb
 
         $db = DB::connection('dynamic');
         $db->table('ACCMOD')->insert(['MOD1COD' => 'WEB', 'MODBACT' => 'T']);
-        $db->table('ACCPAR')->insert(['PAR1COD' => 1]);
+        $db->table('ACCPAR')->insert(['PAR1COD' => 1, 'PARCEMP' => ' Laboratorio Registrado, S.A. ']);
         $db->table('ACCDEL')->insert(['DEL1COD' => '', 'DELCNOM' => 'Central']);
         $db->table('ACCUSU')->insert([
             'DEL3COD' => '', 'USU1COD' => 'cliente1', 'USUCNOM' => 'Cliente Uno', 'USUNTIP' => 1, 'USUBBAJ' => 'F',

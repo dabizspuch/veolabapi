@@ -83,7 +83,7 @@ class WebLegalTest extends TestCase
 
     public function test_me_identifica_al_laboratorio_responsable(): void
     {
-        $this->entrar()->assertOk()->assertJsonPath('responsable.nombre', 'Central')
+        $this->entrar()->assertOk()->assertJsonPath('responsable.nombre', 'Laboratorio Registrado, S.A.')
             ->assertJsonPath('responsable.privacidad_url', null);
 
         $this->artisan('veolab:web-privacidad pruebas http://sin-cifrar.example/privacidad')->assertExitCode(1);

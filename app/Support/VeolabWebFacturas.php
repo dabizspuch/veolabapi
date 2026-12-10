@@ -67,7 +67,8 @@ class VeolabWebFacturas
 
         // Personal con clientes asociados: solo los suyos (SES_ClienteAsociado)
         $asociados = null;
-        if ($tipo === 0 && ($usuario->EMP2COD ?? null) !== null) {
+        // Igual para los usuarios «otro» (externos que trabajan como personal)
+        if ($tipo !== 1 && ($usuario->EMP2COD ?? null) !== null) {
             $lista = $db->table('GRHCLI')->where('EMP3DEL', (string) $usuario->EMP2DEL)->where('EMP3COD', (int) $usuario->EMP2COD)
                 ->get(['CLI3DEL', 'CLI3COD'])->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
             $asociados = $lista === [] ? null : $lista;
