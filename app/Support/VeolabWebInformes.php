@@ -1104,6 +1104,15 @@ class VeolabWebInformes
 
     // --- Consultas ------------------------------------------------------------------------------
 
+    /** ¿Ve el usuario la operación con ese id? (para ligarle un mensaje, VeolabWebMensajes) */
+    public static function operacionVisible(array $ctx, string $id): bool
+    {
+        $clave = self::claveDeId($id);
+
+        return $clave !== null && self::operaciones($ctx)->where('OPE.DEL3COD', $clave[0])->where('OPE.OPE1SER', $clave[1])
+            ->where('OPE.OPE1COD', $clave[2])->exists();
+    }
+
     /** Operaciones que el usuario puede ver (alias OPE). */
     private static function operaciones(array $ctx): Builder
     {

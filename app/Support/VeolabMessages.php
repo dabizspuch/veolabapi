@@ -23,11 +23,15 @@ class VeolabMessages
         return VeolabVersion::isV3() && VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'MEN');
     }
 
-    /** Mensaje del usuario cliente al laboratorio, con su aviso; nada si la mensajería no está disponible. */
-    public static function fromCustomer(string $delegation, string $user, string $text): void
+    /**
+     * Mensaje del usuario cliente al laboratorio, con su aviso; nada si la mensajería no está disponible.
+     * $reference: columnas de la operación, solicitud o factura sobre la que trata (OPE2*, SOL2* o FAC2*,
+     * Veolab 3.1). Devuelve el código del mensaje, o null si no se envió.
+     */
+    public static function fromCustomer(string $delegation, string $user, string $text, array $reference = []): ?int
     {
         if (! self::customerDeskAvailable() || trim($text) === '') {
-            return;
+            return null;
         }
         $db = DB::connection('dynamic');
         $date = (string) $db->selectOne('SELECT CURRENT_TIMESTAMP AS n')->n;
@@ -42,8 +46,10 @@ class VeolabMessages
             'USD2DEL' => '',
             'USD2COD' => '',
             'MENCTIP' => 'C',
-        ]);
+        ] + $reference);
         self::notifyCustomerDesk($delegation, $date, $delegation, $code);
+
+        return $code;
     }
 
     /** Aviso a los empleados que atienden a clientes: los de la delegación del cliente y los comunes. */

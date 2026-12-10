@@ -7,6 +7,7 @@ use App\Models\WebUsuario;
 use App\Support\ServerError;
 use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebInformes;
+use App\Support\VeolabWebMensajes;
 use App\Support\VeolabWebSolicitudes;
 use App\Support\VeolabWebUser;
 use Illuminate\Console\Command;
@@ -20,7 +21,7 @@ class WebAvisos extends Command
 {
     protected $signature = 'veolab:web-avisos {--resumen : Envía el resumen diario por email en vez de los avisos inmediatos}';
 
-    protected $description = 'Busca informes nuevos y decisiones sobre solicitudes de los clientes de Veolab Web y avisa por email y push';
+    protected $description = 'Busca informes nuevos, decisiones sobre solicitudes y mensajes del laboratorio de los clientes de Veolab Web y avisa por email y push';
 
     public function handle(): int
     {
@@ -36,9 +37,9 @@ class WebAvisos extends Command
                 if (! $usuario || (int) $usuario->USUNTIP !== 1) {
                     continue;
                 }
-                // Informes, Solicitudes o los dos: sin ninguno de los dos no hay nada que avisar
+                // Informes, Solicitudes o Mensajes: sin ninguno no hay nada que avisar
                 $ctx = VeolabWebInformes::contexto($usuario);
-                if ($ctx === null && VeolabWebSolicitudes::contexto($usuario) === null) {
+                if ($ctx === null && VeolabWebSolicitudes::contexto($usuario) === null && VeolabWebMensajes::contexto($usuario) === null) {
                     continue;
                 }
                 $avisos += VeolabWebAvisos::revisar($cuenta, $ctx, $usuario);

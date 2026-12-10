@@ -1,0 +1,288 @@
+<?php
+
+namespace App\Support;
+
+use App\Exceptions\BusinessRuleException;
+use App\Models\WebUsuario;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Mensajes de Veolab Web: la conversación de un usuario cliente con el laboratorio, sobre la
+ * mensajería de Veolab 3 (MENMEN tipo C, Mensajeria.frm), sin tablas propias:
+ *
+ *  - Solo usuarios cliente (con cliente), con el módulo MEN activo y licenciado, Veolab 3 o posterior
+ *    (antes no hay buzón de clientes) y la funcionalidad MEN_MEN en su perfil: lectura para leer,
+ *    escritura para escribir. Sin mensajería no hay alternativa por correo (decisión de producto).
+ *  - Sus mensajes van al buzón del laboratorio (destino vacío) y avisan (ACCAVI tipo M) a los
+ *    empleados que atienden a clientes (VeolabMessages); los del laboratorio le llegan con destino él.
+ *  - Cada mensaje puede tratar de una operación (su informe), una solicitud o una factura que el usuario
+ *    ve (MENMEN.OPE2*, SOL2* y FAC2*, Veolab 3.1; antes, sin referencias). La mensajería de Veolab lo
+ *    muestra con enlace a la ficha y la respuesta hereda la referencia.
+ *  - Al abrir la conversación, los mensajes del laboratorio quedan leídos por él (MENTLEI, USL2*), como
+ *    al abrirla en Veolab, y sus avisos de la campana también.
+ *
+ * Requiere la conexión 'dynamic' apuntando a la BD del laboratorio.
+ */
+class VeolabWebMensajes
+{
+    public const POR_PAGINA = 50;
+
+    /** Largo máximo de un mensaje (MENCDES es text; la ventana de Veolab no tiene límite). */
+    public const MAX_TEXTO = 4000;
+
+    public const TIPOS = ['informe', 'solicitud', 'factura'];
+
+    /** ¿Tiene MENMEN las columnas de las referencias? Por base de datos. */
+    private static array $conReferencias = [];
+
+    // ------------------------------------------------------------------
+    // Contexto
+
+    /** Lo que puede hacer el usuario de Veolab (fila de ACCUSU), o null sin acceso a los mensajes. */
+    public static function contexto(object $usuario): ?array
+    {
+        if ((int) $usuario->USUNTIP !== 1 || trim((string) ($usuario->CLI2COD ?? '')) === '') {
+            return null;
+        }
+        if (! VeolabMessages::customerDeskAvailable()) {
+            return null;
+        }
+        $valor = (int) (DB::connection('dynamic')->table('ACCPYF')->where('DEL3COD', (string) ($usuario->PER2DEL ?? ''))
+            ->where('PER3COD', (int) ($usuario->PER2COD ?? 0))->where('FUN3COD', 'MEN_MEN')->value('PYFNACC') ?? 0);
+        $acceso = VeolabPermissions::access($valor);
+        if ($acceso === null) {
+            return null;
+        }
+
+        return [
+            'usuario'     => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
+            'escritura'   => $acceso === 'E',
+            'referencias' => self::conReferencias(),
+            'fila'        => $usuario,
+        ];
+    }
+
+    private static function conReferencias(): bool
+    {
+        $bd = DB::connection('dynamic')->getDatabaseName();
+
+        return self::$conReferencias[$bd] ??= Schema::connection('dynamic')->hasColumn('MENMEN', 'OPE2COD')
+            && Schema::connection('dynamic')->hasColumn('MENMEN', 'SOL2COD') && Schema::connection('dynamic')->hasColumn('MENMEN', 'FAC2COD');
+    }
+
+    /** Para los tests: olvida lo que se sabe del esquema. */
+    public static function reiniciar(): void
+    {
+        self::$conReferencias = [];
+    }
+
+    // ------------------------------------------------------------------
+    // Conversación
+
+    /** Los mensajes del usuario con el laboratorio (alias M), con el nombre de quien escribe. */
+    private static function mensajes(array $ctx): Builder
+    {
+        [$del, $cod] = $ctx['usuario'];
+        $q = DB::connection('dynamic')->table('MENMEN as M')
+            ->leftJoin('ACCUSU as ORI', function ($j) {
+                $j->on('ORI.DEL3COD', '=', 'M.USO2DEL')->on('ORI.USU1COD', '=', 'M.USO2COD');
+            })
+            ->where(function ($w) use ($del, $cod) {
+                $w->where(fn ($o) => $o->where('M.USO2DEL', $del)->where('M.USO2COD', $cod))
+                    ->orWhere(fn ($o) => $o->where('M.USD2DEL', $del)->where('M.USD2COD', $cod));
+            });
+        $campos = ['M.DEL3COD', 'M.MEN1COD', 'M.MENCDES', 'M.MENTENV', 'M.MENTLEI', 'M.USO2DEL', 'M.USO2COD', 'ORI.USUCNOM as AUTOR'];
+        if ($ctx['referencias']) {
+            // Para saber si lo ligado sigue existiendo
+            $q->leftJoin('LABOPE as OPE', function ($j) {
+                $j->on('OPE.DEL3COD', '=', 'M.OPE2DEL')->on('OPE.OPE1SER', '=', 'M.OPE2SER')->on('OPE.OPE1COD', '=', 'M.OPE2COD');
+            })->leftJoin('LABSOL as SOL', function ($j) {
+                $j->on('SOL.DEL3COD', '=', 'M.SOL2DEL')->on('SOL.SOL1SER', '=', 'M.SOL2SER')->on('SOL.SOL1COD', '=', 'M.SOL2COD');
+            })->leftJoin('FACFAC as FAC', function ($j) {
+                $j->on('FAC.DEL3COD', '=', 'M.FAC2DEL')->on('FAC.FAC1SER', '=', 'M.FAC2SER')->on('FAC.FAC1COD', '=', 'M.FAC2COD');
+            });
+            array_push($campos, 'M.OPE2DEL', 'M.OPE2SER', 'M.OPE2COD', 'M.SOL2DEL', 'M.SOL2SER', 'M.SOL2COD',
+                'M.FAC2DEL', 'M.FAC2SER', 'M.FAC2COD', 'OPE.OPE1COD as EXIOPE', 'SOL.SOL1COD as EXISOL', 'FAC.FAC1COD as EXIFAC');
+        }
+
+        return $q->select($campos);
+    }
+
+    /**
+     * Página de la conversación (la 1, la más reciente), en orden cronológico. La primera página deja
+     * leídos los mensajes del laboratorio y sus avisos.
+     */
+    public static function conversacion(array $ctx, int $pagina, ?WebUsuario $cuenta = null): array
+    {
+        if ($pagina === 1) {
+            self::marcarLeidos($ctx, $cuenta);
+        }
+        $filas = self::mensajes($ctx)->orderByDesc('M.MENTENV')->orderByDesc('M.MEN1COD')
+            ->offset(($pagina - 1) * self::POR_PAGINA)->limit(self::POR_PAGINA + 1)->get();
+        $hayMas = $filas->count() > self::POR_PAGINA;
+        $visibles = [];
+
+        return [
+            'data'        => $filas->take(self::POR_PAGINA)->reverse()->values()
+                ->map(fn ($m) => self::mensaje($ctx, $m, $visibles))->all(),
+            'hay_mas'     => $hayMas,
+            'escritura'   => $ctx['escritura'],
+            'referencias' => $ctx['referencias'],
+        ];
+    }
+
+    /** Un mensaje para la web. $visibles: caché de qué referencias puede abrir el usuario. */
+    private static function mensaje(array $ctx, object $m, array &$visibles): array
+    {
+        $propio = (string) $m->USO2DEL === $ctx['usuario'][0] && (string) $m->USO2COD === $ctx['usuario'][1];
+
+        return [
+            'id'         => VeolabWebInformes::id([(string) $m->DEL3COD, (int) $m->MEN1COD]),
+            'texto'      => (string) $m->MENCDES,
+            'fecha'      => self::iso($m->MENTENV),
+            'propio'     => $propio,
+            // Quién del laboratorio escribe (sus mensajes) y si el laboratorio ha leído los del usuario
+            'autor'      => $propio ? null : (trim((string) ($m->AUTOR ?? '')) ?: null),
+            'leido'      => $propio ? self::iso($m->MENTLEI) : null,
+            'referencia' => $ctx['referencias'] ? self::referencia($ctx, $m, $visibles) : null,
+        ];
+    }
+
+    /** La operación, solicitud o factura del mensaje: tipo, id de la web, código y si se puede abrir. */
+    private static function referencia(array $ctx, object $m, array &$visibles): ?array
+    {
+        [$tipo, $tabla, $clave, $existe] = match (true) {
+            $m->OPE2COD !== null => ['informe', 'LABOPE', [(string) $m->OPE2DEL, (string) $m->OPE2SER, (int) $m->OPE2COD], $m->EXIOPE !== null],
+            $m->SOL2COD !== null => ['solicitud', 'LABSOL', [(string) $m->SOL2DEL, (string) $m->SOL2SER, (int) $m->SOL2COD], $m->EXISOL !== null],
+            $m->FAC2COD !== null => ['factura', 'FACFAC', [(string) $m->FAC2DEL, (string) $m->FAC2SER, (int) $m->FAC2COD], $m->EXIFAC !== null],
+            default              => [null, null, null, false],
+        };
+        if ($tipo === null) {
+            return null;
+        }
+        $id = VeolabWebInformes::id($clave);
+
+        return [
+            'tipo'    => $tipo,
+            'id'      => $id,
+            'codigo'  => VeolabCodes::format($tabla, (string) $clave[2], $clave[0], $clave[1]),
+            'existe'  => $existe,
+            // Se enlaza solo si el usuario la ve ahora (su perfil puede haber cambiado desde que escribió)
+            'enlace'  => $existe && ($visibles[$tipo.$id] ??= self::visible($ctx, $tipo, $id)),
+        ];
+    }
+
+    /** ¿Ve el usuario esa operación, solicitud o factura? */
+    public static function visible(array $ctx, string $tipo, string $id): bool
+    {
+        $usuario = $ctx['fila'];
+        $modulo = match ($tipo) {
+            'informe'   => VeolabWebInformes::contexto($usuario),
+            'solicitud' => VeolabWebSolicitudes::contexto($usuario),
+            'factura'   => VeolabWebFacturas::contexto($usuario),
+            default     => null,
+        };
+        if ($modulo === null) {
+            return false;
+        }
+
+        return match ($tipo) {
+            'informe'   => VeolabWebInformes::operacionVisible($modulo, $id),
+            'solicitud' => VeolabWebSolicitudes::visible($modulo, $id),
+            'factura'   => VeolabWebFacturas::visible($modulo, $id),
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Envío y lectura
+
+    /**
+     * Envía un mensaje al laboratorio, opcionalmente sobre algo que el usuario ve ($referencia: tipo e
+     * id de la web). Devuelve el mensaje como lo da la conversación, o un error de negocio.
+     */
+    public static function enviar(array $ctx, string $texto, ?array $referencia): array
+    {
+        $columnas = [];
+        if ($referencia !== null) {
+            if (! $ctx['referencias']) {
+                throw new BusinessRuleException('La versión de Veolab del laboratorio no admite mensajes sobre un informe, una solicitud o una factura', 'mensajes_sin_referencias');
+            }
+            $clave = VeolabWebInformes::claveDeId((string) $referencia['id']);
+            if ($clave === null || ! self::visible($ctx, (string) $referencia['tipo'], (string) $referencia['id'])) {
+                throw new BusinessRuleException('No se encuentra aquello sobre lo que escribes', 'mensajes_referencia');
+            }
+            $prefijo = ['informe' => 'OPE', 'solicitud' => 'SOL', 'factura' => 'FAC'][$referencia['tipo']];
+            $columnas = ["{$prefijo}2DEL" => $clave[0], "{$prefijo}2SER" => $clave[1], "{$prefijo}2COD" => $clave[2]];
+        }
+
+        [$del, $cod] = $ctx['usuario'];
+        $codigo = DB::connection('dynamic')->transaction(fn () => VeolabMessages::fromCustomer($del, $cod, $texto, $columnas));
+        abort_if($codigo === null, 403, 'La mensajería no está disponible');
+
+        $visibles = [];
+
+        return self::mensaje($ctx, self::mensajes($ctx)->where('M.DEL3COD', $del)->where('M.MEN1COD', $codigo)->first(), $visibles);
+    }
+
+    /**
+     * Los mensajes del laboratorio quedan leídos por el usuario, como al abrir la conversación en Veolab;
+     * se quitan sus avisos de Veolab (ACCAVI, que solo usa el escritorio) y los de la campana.
+     */
+    public static function marcarLeidos(array $ctx, ?WebUsuario $cuenta): void
+    {
+        [$del, $cod] = $ctx['usuario'];
+        $db = DB::connection('dynamic');
+        $pendientes = self::delLaboratorioSinLeer($ctx);
+        if ((clone $pendientes)->exists()) {
+            $ahora = (string) $db->selectOne('SELECT CURRENT_TIMESTAMP AS n')->n;
+            $pendientes->update(['MENTLEI' => $ahora, 'USL2DEL' => $del, 'USL2COD' => $cod]);
+            $db->table('ACCAVI')->where('AVICTIP', 'M')->where('USU2DEL', $del)->where('USU2COD', $cod)->delete();
+        }
+        $cuenta?->avisos()->where('tipo', 'mensaje')->whereNull('leido')->update(['leido' => now()]);
+    }
+
+    /** Mensajes del laboratorio al usuario sin leer. */
+    private static function delLaboratorioSinLeer(array $ctx): Builder
+    {
+        [$del, $cod] = $ctx['usuario'];
+
+        return DB::connection('dynamic')->table('MENMEN')->where('USD2DEL', $del)->where('USD2COD', $cod)->whereNull('MENTLEI');
+    }
+
+    /**
+     * Mensajes del laboratorio sin leer de los últimos $dias, para los avisos (VeolabWebAvisos): id,
+     * fecha (de la BD), autor y la referencia (tipo y código) si la tienen.
+     */
+    public static function paraAvisar(array $ctx, int $dias): array
+    {
+        [$del, $cod] = $ctx['usuario'];
+        $desde = now('Europe/Madrid')->subDays($dias)->format('Y-m-d H:i:s');
+        $visibles = [];
+
+        return self::mensajes($ctx)->where('M.USD2DEL', $del)->where('M.USD2COD', $cod)->whereNull('M.MENTLEI')
+            ->where('M.MENTENV', '>=', $desde)->orderByDesc('M.MENTENV')->orderByDesc('M.MEN1COD')->limit(50)->get()
+            ->map(function ($m) use ($ctx, &$visibles) {
+                $datos = self::mensaje($ctx, $m, $visibles);
+
+                return [
+                    'mensaje'    => $datos['id'],
+                    'fecha'      => str_replace('T', ' ', (string) $datos['fecha']),
+                    'autor'      => $datos['autor'],
+                    'referencia' => $datos['referencia'] === null ? null
+                        : ['tipo' => $datos['referencia']['tipo'], 'codigo' => $datos['referencia']['codigo']],
+                ];
+            })->all();
+    }
+
+    /** Fecha y hora de la BD en ISO (AAAA-MM-DDTHH:MM:SS, hora de España), o null. */
+    private static function iso(mixed $valor): ?string
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+
+        return str_replace(' ', 'T', substr((string) $valor, 0, 19));
+    }
+}

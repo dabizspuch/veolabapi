@@ -355,13 +355,39 @@ del portal antiguo. Solo consulta, con las reglas del Explorador de documentos d
 | `GET` | `/api/web/documentos` | `?carpeta=` (sus documentos; `404` si no la ve) o `?q=` (nombre o descripción en todas, hasta 200, con `carpeta {id, nombre}` y `truncado`). Cada uno: `id`, `nombre` (con extensión), `tipo`, `descripcion`, `modificado`, `tamano` (bytes), `edicion` (controlados) y `ver` (se puede abrir en el navegador). |
 | `GET` | `/api/web/documentos/{id}/contenido` | El documento (`?descargar=1` para descargarlo). `404` si no lo ve. |
 
+#### Mensajes de Veolab Web
+
+La conversación de un usuario cliente con el laboratorio, sobre la mensajería de Veolab 3 (`MENMEN`
+tipo `C`, la ventana Mensajería del escritorio), sin tablas propias. Solo usuarios cliente con
+cliente, con el módulo MEN activo (y licencia), Veolab 3 o posterior y `MEN_MEN` en el perfil:
+lectura para leer, escritura para escribir (si no, `403`). Sin mensajería no hay alternativa por
+email.
+
+- Los mensajes del usuario van al buzón del laboratorio (destino vacío) y avisan (`ACCAVI` tipo `M`)
+  a los empleados que atienden mensajes de clientes: `MEN_MEN` con privilegio especial 1 o 2, de la
+  delegación del usuario o comunes (como `VeolabMessages`, que usan también los Presupuestos).
+- Cada mensaje puede tratar de un análisis (operación), una solicitud o una factura que el usuario ve
+  (`MENMEN.OPE2*`, `SOL2*`, `FAC2*`, Veolab 3.1; antes, sin referencias: `referencias: false` y `422`
+  `mensajes_sin_referencias` si se envía una). Lo que no ve da `422` `mensajes_referencia`. Veolab
+  muestra la referencia con enlace a la ficha y la respuesta la hereda.
+- Abrir la conversación (página 1) deja leídos por el usuario los mensajes del laboratorio
+  (`MENTLEI`, `USL2*`), quita sus `ACCAVI` y deja leídos sus avisos de la campana.
+- Avisos: la tarea `veolab:web-avisos` crea un aviso `mensaje` por mensaje del laboratorio sin leer
+  (`mensaje`, `autor`, `referencia {tipo, codigo}`; nunca el texto), en la campana y por push; por
+  email no.
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/api/web/mensajes` | 50 mensajes por página, la 1 la más reciente, en orden cronológico: `id`, `texto`, `fecha`, `propio`, `autor` (los del laboratorio), `leido` (los propios: cuándo los leyó el laboratorio) y `referencia {tipo: informe\|solicitud\|factura, id, codigo, existe, enlace}` o `null`. `hay_mas`, `escritura`, `referencias`. Filtro: `pagina`. |
+| `POST` | `/api/web/mensajes` | `{texto (hasta 4000), referencia?: {tipo, id}}`: envía un mensaje; `201` con el mensaje. Como mucho 10 por minuto. |
+
 #### Avisos de Veolab Web
 
 Avisos de informes nuevos y notificaciones de Veolab para los clientes: en la campana, por email y como notificación push.
 
 - La tarea `veolab:web-avisos` (programada cada 15 minutos; requiere el cron de
   `php artisan schedule:run`) revisa las cuentas activas de clientes que ya han entrado alguna vez
-  y tienen Informes o Solicitudes (con solo Solicitudes, solo las decisiones sobre ellas).
+  y tienen Informes, Solicitudes o Mensajes (con solo uno, solo sus avisos).
   Busca sus informes «nuevos» (los que marca la web) y guarda un aviso por informe en `web_avisos`.
   La primera vez solo toma la foto: lo que ya tenía queda en la campana como leído y no se avisa.
   Si la base se ha recargado con los datos de prueba de Veolab 3.1 (`ACCPAR.PARTPRU` posterior a

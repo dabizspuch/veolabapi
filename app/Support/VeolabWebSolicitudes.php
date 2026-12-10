@@ -393,6 +393,12 @@ class VeolabWebSolicitudes
         return round($importe, 2);
     }
 
+    /** ¿Ve el usuario la solicitud con ese id? (para ligarle un mensaje, VeolabWebMensajes) */
+    public static function visible(array $ctx, string $id): bool
+    {
+        return self::buscar($ctx, $id) !== null;
+    }
+
     /** La solicitud con ese id si el usuario la ve, o null. */
     private static function buscar(array $ctx, string $id): ?object
     {

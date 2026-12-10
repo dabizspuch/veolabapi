@@ -77,6 +77,10 @@ class VeolabWebAvisos
         if ($ctxSolicitudes !== null) {
             $nuevos += self::revisarSolicitudes($cuenta, $ctxSolicitudes, $foto, $ahora);
         }
+        $ctxMensajes = $usuario ? VeolabWebMensajes::contexto($usuario) : null;
+        if ($ctxMensajes !== null) {
+            $nuevos += self::revisarMensajes($cuenta, $ctxMensajes, $foto, $ahora);
+        }
 
         $existentes = $avisables === [] ? collect() : $cuenta->avisos()->where('tipo', 'informe')
             ->whereIn('clave', array_column($avisables, 'informe'))->pluck('clave')->flip();
@@ -359,6 +363,45 @@ class VeolabWebAvisos
         return $nuevos;
     }
 
+    /**
+     * Mensajes del laboratorio sin leer (VeolabWebMensajes): un aviso por mensaje, en la campana y por
+     * push, nunca por email (es una conversación). Al abrir los mensajes quedan leídos.
+     */
+    private static function revisarMensajes(WebUsuario $cuenta, array $ctx, ?string $foto, Carbon $ahora): int
+    {
+        $mensajes = VeolabWebMensajes::paraAvisar($ctx, self::DIAS_CAMPANA);
+        if ($mensajes === []) {
+            return 0;
+        }
+        $existentes = $cuenta->avisos()->where('tipo', 'mensaje')->whereIn('clave', array_column($mensajes, 'mensaje'))
+            ->pluck('clave')->flip();
+        $nuevos = 0;
+        $filas = [];
+        foreach ($mensajes as $m) {
+            if (isset($existentes[$m['mensaje']])) {
+                continue;
+            }
+            $silencioso = $foto === null || substr($m['fecha'], 0, 10) < $foto;
+            $nuevos += $silencioso ? 0 : 1;
+            $filas[] = [
+                'web_usuario_id' => $cuenta->id,
+                'tipo'           => 'mensaje',
+                'clave'          => $m['mensaje'],
+                'operacion'      => null,
+                'datos'          => json_encode(array_intersect_key($m, array_flip(['mensaje', 'autor', 'referencia']))),
+                'leido'          => $silencioso ? $ahora : null,
+                'email_enviado'  => $ahora,
+                'push_enviado'   => $silencioso ? $ahora : null,
+                'created_at'     => $silencioso
+                    ? Carbon::parse($m['fecha'], 'Europe/Madrid')->setTimezone(config('app.timezone')) : $ahora,
+                'updated_at'     => $ahora,
+            ];
+        }
+        WebAviso::insertOrIgnore($filas);
+
+        return $nuevos;
+    }
+
     private static function pendientes(WebUsuario $cuenta, string $columna): Collection
     {
         return $cuenta->avisos()->whereNull($columna)->whereNull('leido')
@@ -395,23 +438,44 @@ class VeolabWebAvisos
                     'C'     => 'Solicitud cancelada',
                     default => 'Solicitud aceptada',
                 }, 'Solicitud '.($d['codigo'] ?? '')],
+                // Nunca el texto del mensaje: solo quién escribe y sobre qué
+                'mensaje'   => ['Mensaje nuevo del laboratorio', implode(' · ', array_filter([$d['autor'] ?? null,
+                    self::textoReferencia($d['referencia'] ?? null)]))],
                 default     => ['Nuevo informe disponible', 'Informe '.($d['codigo'] ?? '')],
             };
 
             return [
                 'titulo'   => $titulo,
                 'texto'    => implode(' · ', array_filter([$codigo, $d['descripcion'] ?? null])),
-                'ruta'     => $a->tipo === 'solicitud' ? '/solicitudes/'.($d['solicitud'] ?? '') : '/informes/'.$a->operacion,
-                'etiqueta' => $a->tipo === 'solicitud' ? 'veolab-solicitudes' : 'veolab-informes',
+                'ruta'     => match ($a->tipo) {
+                    'solicitud' => '/solicitudes/'.($d['solicitud'] ?? ''),
+                    'mensaje'   => '/mensajes',
+                    default     => '/informes/'.$a->operacion,
+                },
+                'etiqueta' => match ($a->tipo) {
+                    'solicitud' => 'veolab-solicitudes',
+                    'mensaje'   => 'veolab-mensajes',
+                    default     => 'veolab-informes',
+                },
+            ];
+        }
+        if ($avisos->every(fn ($a) => $a->tipo === 'mensaje')) {
+            return [
+                'titulo'   => $avisos->count().' mensajes nuevos del laboratorio',
+                'texto'    => $avisos->map(fn ($a) => $a->datos['autor'] ?? null)->filter()->unique()->take(3)->join(', '),
+                'ruta'     => '/mensajes',
+                'etiqueta' => 'veolab-mensajes',
             ];
         }
         if (! $avisos->every(fn ($a) => $a->tipo === 'informe')) {
             // Un análisis puede tener varios avisos (recibida, marcas, informe): cada uno, una vez
             $analisis = $avisos->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->unique()->values();
             $solicitudes = $avisos->where('tipo', 'solicitud')->map(fn ($a) => $a->datos['codigo'] ?? '')->filter()->values();
+            $mensajes = $avisos->where('tipo', 'mensaje')->count();
             $texto = array_filter([
                 $analisis->isNotEmpty() ? 'Análisis '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : '') : null,
                 $solicitudes->isNotEmpty() ? 'Solicitud '.$solicitudes->take(3)->join(', ').($solicitudes->count() > 3 ? '…' : '') : null,
+                $mensajes > 0 ? ($mensajes === 1 ? '1 mensaje' : "{$mensajes} mensajes") : null,
             ]);
 
             return [
@@ -458,6 +522,21 @@ class VeolabWebAvisos
         }
 
         return $enviadas;
+    }
+
+    /** «Análisis 2026/1234» para la referencia de un mensaje ({tipo, codigo}), o null. */
+    private static function textoReferencia(?array $referencia): ?string
+    {
+        if ($referencia === null) {
+            return null;
+        }
+
+        return match ($referencia['tipo'] ?? '') {
+            'informe'   => 'Análisis ',
+            'solicitud' => 'Solicitud ',
+            'factura'   => 'Factura ',
+            default     => '',
+        }.($referencia['codigo'] ?? '');
     }
 
     private static function pushConfigurado(): bool

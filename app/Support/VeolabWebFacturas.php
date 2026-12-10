@@ -285,6 +285,12 @@ class VeolabWebFacturas
         return $vence !== null && $vence <= substr(self::hoy(), 0, 10) ? 'vencida' : 'pendiente';
     }
 
+    /** ¿Ve el usuario la factura con ese id? (para ligarle un mensaje, VeolabWebMensajes) */
+    public static function visible(array $ctx, string $id): bool
+    {
+        return self::buscar($ctx, $id) !== null;
+    }
+
     /** La factura con ese id si el usuario la ve, o null. */
     private static function buscar(array $ctx, string $id): ?object
     {
