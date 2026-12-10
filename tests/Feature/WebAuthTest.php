@@ -93,6 +93,27 @@ class WebAuthTest extends TestCase
         $this->web()->getJson('/api/web/me')->assertJsonPath('delegacion.laboratorio', 'Laboratorio de Vigo');
     }
 
+    public function test_sin_delegacion_propia_usa_los_datos_de_la_central(): void
+    {
+        // Como Veolab de una sola delegación: los usuarios en la común (vacía) y ACCDEL solo con la central
+        Schema::connection('dynamic')->table('ACCDEL', function (Blueprint $t) {
+            $t->string('DELCRAS')->nullable();
+            $t->string('DELCEMA')->nullable();
+        });
+        $db = DB::connection('dynamic');
+        $db->table('ACCDEL')->delete();
+        $db->table('ACCDEL')->insert(['DEL1COD' => 'CENTRAL', 'DELCNOM' => 'Delegación Central', 'DELCEMA' => 'lab@ejemplo.com']);
+        $this->entrar()->assertOk()
+            ->assertJsonPath('delegacion.codigo', '')
+            ->assertJsonPath('delegacion.laboratorio', 'Laboratorio Registrado, S.A.')
+            ->assertJsonPath('responsable.email', 'lab@ejemplo.com');
+
+        $db->table('ACCDEL')->update(['DELCRAS' => 'IberoGen']);
+        $this->web()->getJson('/api/web/me')
+            ->assertJsonPath('delegacion.laboratorio', 'IberoGen')
+            ->assertJsonPath('responsable.nombre', 'IberoGen');
+    }
+
     public function test_entra_con_email_y_contrasena_y_devuelve_el_usuario(): void
     {
         $this->entrar()->assertOk()->assertExactJson([

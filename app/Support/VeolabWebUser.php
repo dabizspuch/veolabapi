@@ -139,7 +139,7 @@ class VeolabWebUser
     {
         $db = DB::connection('dynamic');
 
-        $delegacion = (array) ($db->table('ACCDEL')->where('DEL1COD', $usuario->DEL3COD)->first() ?? []);
+        $delegacion = self::filaDelegacion((string) $usuario->DEL3COD);
 
         // Las funcionalidades de un módulo desactivado o sin licencia no cuentan: cada módulo de la
         // API también lo comprueba, y la web no debe ofrecer en el menú lo que luego le niega
@@ -210,7 +210,7 @@ class VeolabWebUser
      */
     public static function responsable(WebUsuario $cuenta, string $delegacion): array
     {
-        $fila = (array) (DB::connection('dynamic')->table('ACCDEL')->where('DEL1COD', $delegacion)->first() ?? []);
+        $fila = self::filaDelegacion($delegacion);
         $dato = fn (string $columna) => trim((string) ($fila[$columna] ?? ''));
         $direccion = implode(', ', array_filter([
             $dato('DELCDIR'),
@@ -231,6 +231,20 @@ class VeolabWebUser
     }
 
     /**
+     * Fila ACCDEL con los datos del laboratorio para un usuario de esa delegación. Los usuarios
+     * de la delegación común (vacía, que no está en ACCDEL) usan los de la primera delegación (la
+     * central), como la tienda; vacía si el laboratorio no tiene ninguna.
+     */
+    public static function filaDelegacion(string $codigo): array
+    {
+        $db = DB::connection('dynamic');
+        $fila = $db->table('ACCDEL')->where('DEL1COD', $codigo)->first()
+            ?? ($codigo === '' ? $db->table('ACCDEL')->orderBy('DEL1COD')->first() : null);
+
+        return (array) ($fila ?? []);
+    }
+
+    /**
      * Cómo se nombra al laboratorio ante el usuario: la razón social de la delegación; si no la
      * tiene, su nombre, salvo que falte o sea el de serie («Central»); y si no, la empresa con la
      * que está registrado Veolab (ACCPAR.PARCEMP). Vacío si tampoco hay esta.
@@ -242,7 +256,8 @@ class VeolabWebUser
             return $razonSocial;
         }
         $nombre = trim((string) ($delegacion['DELCNOM'] ?? ''));
-        if ($nombre !== '' && mb_strtolower($nombre) !== 'central') {
+        // Los de serie («Central» y el «Delegación Central» de predef.sql) no lo nombran
+        if ($nombre !== '' && ! in_array(mb_strtolower($nombre), ['central', 'delegación central'], true)) {
             return $nombre;
         }
         try {
