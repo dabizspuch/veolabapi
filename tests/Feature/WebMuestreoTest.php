@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\OperacionController;
+use App\Http\Controllers\ResultadoController;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
 use App\Support\VeolabWebInformes;
@@ -66,6 +67,11 @@ class WebMuestreoTest extends TestCase
             'GRHCLI' => ['s' => ['EMP3DEL', 'CLI3DEL', 'CLI3COD'], 'i' => ['EMP3COD']],
             'LABMOT' => ['s' => ['DEL3COD', 'MOTCVAL'], 'i' => ['MOT1COD']],
             'ACCCFC' => ['s' => ['CFCCNOM'], 'i' => []],
+            'LABTEC' => ['s' => ['DEL3COD', 'TEC1COD', 'TECCNOM', 'TECCUNI', 'TECBCAM'], 'i' => []],
+            'LABPYT' => ['s' => ['PLO3DEL', 'TEC3DEL', 'TEC3COD'], 'i' => ['PLO3COD', 'PYTNORD']],
+            'LABCOT' => ['s' => ['TEC3DEL', 'TEC3COD', 'COTCTIP', 'COTCSEL', 'COTCFOM', 'COTBEDI', 'COTBACT'], 'i' => ['COT1COD']],
+            'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI'], 'i' => ['OPE3COD', 'RESNORD']],
+            'LABCOR' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL'], 'i' => ['OPE3COD', 'COR1COD']],
         ];
         foreach ($tablas as $tabla => $tipos) {
             Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($tipos) {
@@ -457,6 +463,38 @@ class WebMuestreoTest extends TestCase
         $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09&empleado='.VeolabWebInformes::id(['', 8]))->assertNotFound();
     }
 
+    /** Tablas de los campos de la toma (sin configurar) y de sus nombres; con la marca «Se toma en campo». */
+    private function tablasCampos(): void
+    {
+        // Los campos de la toma, sin configurar, y sus nombres
+        $tablas = [
+            'LABAUT' => [['DEL3COD', 'AUTCTIP', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTBCAT', 'AUTBCAM'], ['AUT1COD', 'AUTNORD']],
+            'LABCON' => [['CONCCAO'], ['CON1COD']],
+            'IDICAD' => [['CAD1COD', 'CADCDES'], ['IDI3COD']],
+        ];
+        foreach ($tablas as $tabla => [$textos, $numeros]) {
+            if (Schema::connection('dynamic')->hasTable($tabla)) {
+                continue;
+            }
+            Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($textos, $numeros) {
+                foreach ($textos as $c) {
+                    $t->string($c)->nullable();
+                }
+                foreach ($numeros as $c) {
+                    $t->integer($c)->nullable();
+                }
+            });
+        }
+        if (! Schema::connection('dynamic')->hasTable('LABAYS')) {
+            Schema::connection('dynamic')->create('LABAYS', function (Blueprint $t) {
+                $t->string('AUT3DEL')->nullable();
+                $t->integer('AUT3COD')->nullable();
+                $t->string('SER3DEL')->nullable();
+                $t->string('SER3COD')->nullable();
+            });
+        }
+    }
+
     /** Operaciones falsas: guardan lo que se les pide en lugar de crear la operación. */
     private function operacionesFalsas(): object
     {
@@ -464,9 +502,14 @@ class WebMuestreoTest extends TestCase
         {
             public array $peticiones = [];
 
+            public ?\Closure $alGenerar = null;
+
             private function responder(string $metodo, $request)
             {
                 $this->peticiones[] = [$metodo, $request->json()->all()];
+                if ($metodo === 'generar' && $this->alGenerar) {
+                    ($this->alGenerar)($request->json()->all());
+                }
 
                 return response()->json(['data' => ['delegacion' => '', 'serie' => '', 'codigo' => 99]], 201);
             }
@@ -496,25 +539,7 @@ class WebMuestreoTest extends TestCase
         $db = DB::connection('dynamic');
         $db->table('ACCMOD')->insert(['MOD1COD' => 'PLA', 'MODBACT' => 'T']);
         $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_PLA', 'PYFNACC' => 3]);
-        // Los campos de la toma, sin configurar, y sus nombres
-        $tablas = [
-            'LABAUT' => [['DEL3COD', 'AUTCTIP', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTBCAT'], ['AUT1COD', 'AUTNORD']],
-            'LABCON' => [['CONCCAO'], ['CON1COD']],
-            'IDICAD' => [['CAD1COD', 'CADCDES'], ['IDI3COD']],
-        ];
-        foreach ($tablas as $tabla => [$textos, $numeros]) {
-            if (Schema::connection('dynamic')->hasTable($tabla)) {
-                continue;
-            }
-            Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($textos, $numeros) {
-                foreach ($textos as $c) {
-                    $t->string($c)->nullable();
-                }
-                foreach ($numeros as $c) {
-                    $t->integer($c)->nullable();
-                }
-            });
-        }
+        $this->tablasCampos();
         $falsas = $this->operacionesFalsas();
         $this->entrarTecnico()->assertOk();
 
@@ -543,5 +568,113 @@ class WebMuestreoTest extends TestCase
             'cliente' => VeolabWebInformes::id(['', 'C00002']),
         ])->assertCreated();
         $this->assertSame(7, $falsas->peticiones[2][1]['empleado_recolector_codigo']);
+    }
+    public function test_los_campos_que_se_toman_en_campo(): void
+    {
+        $this->tablasCampos();
+        $db = DB::connection('dynamic');
+        $aut = fn (int $cod, string $nom, string $tipo, ?string $campo, string $form = '') => ['DEL3COD' => '', 'AUT1COD' => $cod, 'AUTCNOM' => $nom,
+            'AUTCTIP' => 'O', 'AUTCTDD' => $tipo, 'AUTCFOR' => $form, 'AUTBBAJ' => 'F', 'AUTNORD' => $cod, 'AUTBCAM' => $campo];
+        $db->table('LABAUT')->insert([
+            $aut(1, 'Turbidez', 'N', null), $aut(2, 'Lote del proveedor', 'T', null), $aut(3, 'Olor', 'T', null),
+            $aut(10, '', 'X', null, 'OPECPHS'), $aut(11, '', 'X', null, 'OPECPED'),
+        ]);
+        $db->table('LABAYS')->insert(['AUT3DEL' => '', 'AUT3COD' => 3, 'SER3DEL' => '', 'SER3COD' => 'S1']);
+        $this->entrarTecnico()->assertOk();
+
+        // Sin ninguno marcado, todos los activos
+        $campos = collect($this->web()->getJson('/api/web/muestreo/campos')->assertOk()->json('campos'))->keyBy('id');
+        $this->assertTrue($campos->has('A:Lote del proveedor'));
+        $this->assertTrue($campos->has('F:OPECPED'));
+        $this->assertTrue($campos['A:Turbidez']['medida']);
+        $this->assertFalse($campos['A:Lote del proveedor']['medida']);
+        $this->assertTrue($campos['F:OPECPHS']['medida']);
+        $this->assertSame([VeolabWebInformes::id(['', 'S1'])], $campos['A:Olor']['servicios']);
+
+        // Con alguno marcado, solo los marcados
+        $db->table('LABAUT')->whereIn('AUT1COD', [1, 3, 10])->update(['AUTBCAM' => 'T']);
+        $ids = array_column($this->web()->getJson('/api/web/muestreo/campos')->json('campos'), 'id');
+        $this->assertEqualsCanonicalizing(['A:Turbidez', 'A:Olor', 'F:OPECPHS'], $ids);
+    }
+
+    /** Técnicas de la planificación 20: pH in situ (de campo, numérica) y Hierro (de laboratorio). */
+    private function tecnicasInSitu(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABTEC')->insert([
+            ['DEL3COD' => '', 'TEC1COD' => 'PH', 'TECCNOM' => 'pH in situ', 'TECCUNI' => 'ud. pH', 'TECBCAM' => 'T'],
+            ['DEL3COD' => '', 'TEC1COD' => 'FE', 'TECCNOM' => 'Hierro', 'TECCUNI' => 'mg/l', 'TECBCAM' => null],
+        ]);
+        $db->table('LABPYT')->insert([
+            ['PLO3DEL' => '', 'PLO3COD' => 20, 'TEC3DEL' => '', 'TEC3COD' => 'PH', 'PYTNORD' => 1],
+            ['PLO3DEL' => '', 'PLO3COD' => 20, 'TEC3DEL' => '', 'TEC3COD' => 'FE', 'PYTNORD' => 2],
+        ]);
+        $col = fn (string $tec, int $n, string $tipo, string $edi = 'T', ?string $fom = null) => ['TEC3DEL' => '', 'TEC3COD' => $tec, 'COT1COD' => $n,
+            'COTCTIP' => $tipo, 'COTCSEL' => null, 'COTCFOM' => $fom, 'COTBEDI' => $edi, 'COTBACT' => 'T'];
+        $db->table('LABCOT')->insert([$col('PH', 1, 'N'), $col('PH', 2, 'N', 'T', 'A*2'), $col('FE', 1, 'N')]);
+        $db->table('LABPYS')->insert(['PLO3DEL' => '', 'PLO3COD' => 20, 'SER3DEL' => '', 'SER3COD' => 'S1', 'PYSNPOS' => 1]);
+    }
+
+    public function test_las_medidas_en_campo_de_una_muestra_prevista(): void
+    {
+        $this->tecnicasInSitu();
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->assertOk()->json('muestras.0');
+
+        $this->assertSame([['id' => VeolabWebInformes::id(['', 'PH']), 'nombre' => 'pH in situ', 'unidad' => 'ud. pH', 'tipo' => 'numero', 'opciones' => []]],
+            $muestra['medidas']);
+        $this->assertSame([VeolabWebInformes::id(['', 'S1'])], $muestra['claves_servicios']);
+    }
+
+    public function test_al_tomar_las_medidas_se_graban_como_resultados(): void
+    {
+        $this->tecnicasInSitu();
+        $this->tablasCampos();
+        $db = DB::connection('dynamic');
+        $falsas = $this->operacionesFalsas();
+        // La operación generada, con sus técnicas, como la crearía la API
+        $falsas->alGenerar = function (array $cuerpo) use ($db) {
+            $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 99, 'OPENEST' => 0, 'OPEBANU' => 'F',
+                'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'PLO2DEL' => '', 'PLO2COD' => 20, 'FEP2COD' => 1, 'EMP2DEL' => '', 'EMP2COD' => 7,
+                'OPETREC' => $cuerpo['operacion']['fecha_recogida'], 'OPECUUI' => $cuerpo['operacion']['uuid']]);
+            foreach ([['PH', 'pH in situ'], ['FE', 'Hierro']] as $n => [$tec, $nom]) {
+                $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => $tec, 'RESCNOM' => $nom, 'RESNORD' => $n + 1]);
+            }
+        };
+        $resultados = new class
+        {
+            public array $peticiones = [];
+
+            public function update($request)
+            {
+                $this->peticiones[] = [$request->query(), $request->json()->all()];
+
+                return response()->json(['message' => 'ok']);
+            }
+        };
+        $this->app->instance(ResultadoController::class, $resultados);
+        $this->entrarTecnico()->assertOk();
+
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+        $toma = ['uuid' => '3f2b8c1e-0000-4000-8000-000000000010', 'tomada' => '2026-12-09T10:20:00',
+            'medidas' => [VeolabWebInformes::id(['', 'PH']) => '7,4', VeolabWebInformes::id(['', 'FE']) => '0,2']];
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $toma)->assertOk();
+
+        $this->assertCount(1, $resultados->peticiones);
+        [$claves, $cuerpo] = $resultados->peticiones[0];
+        $this->assertSame('99', (string) $claves['operacion_codigo']);
+        // Solo la técnica de campo (Hierro es de laboratorio), en su primera columna sin fórmula
+        $this->assertSame([[
+            'tecnica_delegacion' => '', 'tecnica_codigo' => 'PH', 'valores' => ['A' => '7,4'],
+            'fecha_inicio' => '2026-12-09 10:20:00', 'fecha_fin' => '2026-12-09 10:20:00',
+            'analista_delegacion' => '', 'analista_codigo' => 7,
+        ]], $cuerpo['tecnicas']);
+
+        // Un reintento: con el valor ya grabado no se vuelve a escribir
+        $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => 'PH', 'COR1COD' => 1, 'CORCVAL' => '7,4']);
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $toma)->assertOk();
+        $this->assertCount(1, $resultados->peticiones);
     }
 }

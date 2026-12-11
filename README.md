@@ -308,6 +308,15 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
 - **Campos de la toma:** los de la pestaña Recolección como los configura la delegación en «Campos»
   (ocultos fuera; sin configurar, los nuevos de la 3.0 ocultos) y los autodefinibles de operación,
   en su orden. `obligatorio`: lo exige `CONCCAO` para recibir; la toma no lo impide.
+  Con la casilla «Se toma en campo» (`LABAUT.AUTBCAM`) marcada en alguno, solo los marcados; sin
+  ninguna, todos los activos. `medida`: temperatura, cloro, pH, conductividad y autodefinibles
+  numéricos. `servicios`: los autodefinibles ligados a servicios (`LABAYS`) solo van en las muestras
+  que llevan alguno (la muestra trae `claves_servicios`).
+- **Medidas in situ:** las técnicas con «In situ» (`LABTEC.TECBCAM`) de cada muestra por tomar
+  (`medidas [{id, nombre, unidad, tipo, opciones}]`, de su operación o de su planificación). Al
+  tomar, `medidas: {id: valor}` se graban como resultados (primera columna editable sin fórmula),
+  con las reglas de `PUT /resultados`: analista el recolector, fechas las de la toma; no mueven las
+  fechas de la operación. Un reintento solo rellena las celdas vacías.
 
 | Método | Ruta | Uso |
 |---|---|---|

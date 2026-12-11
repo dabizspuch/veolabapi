@@ -188,6 +188,8 @@ class WebMuestreoController extends Controller
             'latitud' => 'nullable|numeric|between:-90,90',
             'longitud' => 'nullable|numeric|between:-180,180',
             'campos' => 'nullable|array',
+            'medidas' => 'nullable|array',
+            'medidas.*' => 'nullable|string|max:255',
         ]);
     }
 

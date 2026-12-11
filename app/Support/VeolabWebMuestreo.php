@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\OperacionController;
+use App\Http\Controllers\ResultadoController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -177,6 +178,16 @@ class VeolabWebMuestreo
     /** Una visita con sus muestras, o null si no existe o no es del usuario. */
     public static function visita(array $ctx, string $id): ?array
     {
+        $visita = self::visitaSinMedidas($ctx, $id);
+        if ($visita !== null) {
+            $visita['muestras'] = self::conMedidas($visita['muestras'] ?? []);
+        }
+
+        return $visita;
+    }
+
+    private static function visitaSinMedidas(array $ctx, string $id): ?array
+    {
         $clave = self::claveVisita($id);
         if ($clave === null) {
             return null;
@@ -273,14 +284,25 @@ class VeolabWebMuestreo
      * laboratorio en «Campos») y los autodefinibles de operación, en su orden. Obligatorio = lo
      * exige Veolab para recibir la muestra (LABCON.CONCCAO): se avisa, no se impide.
      */
-    public static function campos(array $ctx, int $idioma): array
+    public static function campos(array $ctx, int $idioma, bool $soloDeCampo = true): array
     {
         $db = DB::connection('dynamic');
         $delegaciones = array_unique(['', $ctx['delegacion']]);
+        $conMarca = VeolabEsquema::tieneColumna('LABAUT', 'AUTBCAM');
         $filas = $db->table('LABAUT')->where('AUTCTIP', 'O')->whereIn('DEL3COD', $delegaciones)
             ->where(fn ($w) => $w->whereNull('AUTBCAT')->orWhere('AUTBCAT', '<>', 'T'))
             ->orderBy('DEL3COD')->orderBy('AUTNORD')->orderBy('AUT1COD')
-            ->get(['DEL3COD', 'AUT1COD', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTNORD']);
+            ->get(array_merge(['DEL3COD', 'AUT1COD', 'AUTCNOM', 'AUTCTDD', 'AUTCFOR', 'AUTBBAJ', 'AUTCPRE', 'AUTNORD'], $conMarca ? ['AUTBCAM'] : []));
+        // «Se toma en campo» (LABAUT.AUTBCAM, en los autodefinibles y en la configuración de los campos
+        // fijos): con alguno marcado, la toma pide solo los marcados; sin ninguno, todos los activos
+        $deCampo = fn (?object $f) => $f !== null && ($f->AUTBCAM ?? null) === 'T';
+        $filtrar = $soloDeCampo && $conMarca && $filas->contains(fn ($f) => $deCampo($f) && $f->AUTBBAJ !== 'T');
+        $ligados = [];
+        if (VeolabEsquema::tieneTabla('LABAYS')) {
+            foreach ($db->table('LABAYS')->whereIn('AUT3DEL', $delegaciones)->get(['AUT3DEL', 'AUT3COD', 'SER3DEL', 'SER3COD']) as $l) {
+                $ligados[$l->AUT3DEL."\x1B".(int) $l->AUT3COD][] = self::id([(string) $l->SER3DEL, (string) $l->SER3COD]);
+            }
+        }
         $obligatorios = array_flip(array_filter(array_map('trim', explode(';',
             (string) $db->table('LABCON')->where('CON1COD', 1)->value('CONCCAO')))));
 
@@ -299,7 +321,7 @@ class VeolabWebMuestreo
             $posicion++;
             $f = $config[$columna] ?? null;
             $oculto = $f ? $f->AUTBBAJ === 'T' : in_array($columna, VeolabCustomFields::RECOLLECTION_FIELDS, true);
-            if ($oculto) {
+            if ($oculto || ($filtrar && ! $deCampo($f))) {
                 continue;
             }
             $predeterminado = trim((string) ($f->AUTCPRE ?? ''));
@@ -311,6 +333,8 @@ class VeolabWebMuestreo
                 },
                 'opciones' => self::sugerencias($columna),
                 'libre' => true,
+                'medida' => in_array($columna, self::MEDIDAS_FIJAS, true),
+                'servicios' => [],
                 'obligatorio' => isset($obligatorios[$columna]),
                 'predeterminado' => str_starts_with($predeterminado, '=') ? '' : $predeterminado,
                 '_orden' => [$f && $f->AUTNORD !== null ? (int) $f->AUTNORD : 100000 + $posicion, 0],
@@ -319,7 +343,7 @@ class VeolabWebMuestreo
         // Autodefinibles en vigor (los de la delegación prevalecen por nombre), salvo ficheros
         $porNombre = [];
         foreach ($filas as $f) {
-            if ($f->AUTCTDD === 'X' || $f->AUTCTDD === 'F' || $f->AUTBBAJ === 'T') {
+            if ($f->AUTCTDD === 'X' || $f->AUTCTDD === 'F' || $f->AUTBBAJ === 'T' || ($filtrar && ! $deCampo($f))) {
                 continue;
             }
             $porNombre[mb_strtolower(trim((string) $f->AUTCNOM))] = $f;
@@ -339,6 +363,9 @@ class VeolabWebMuestreo
                 },
                 'opciones' => $opciones,
                 'libre' => true, // el seleccionable de Veolab admite texto libre
+                'medida' => $f->AUTCTDD === 'N',
+                // Ligado a servicios (LABAYS): solo en las muestras que llevan alguno, como en las solicitudes
+                'servicios' => $ligados[$f->DEL3COD."\x1B".(int) $f->AUT1COD] ?? [],
                 'obligatorio' => isset($obligatorios['AU_'.$f->DEL3COD.'_'.(int) $f->AUT1COD.'.OYACVAL']),
                 'predeterminado' => str_starts_with($predeterminado, '=') ? '' : $predeterminado,
                 '_orden' => [$f->AUTNORD !== null ? (int) $f->AUTNORD : 200000, 1],
@@ -380,6 +407,9 @@ class VeolabWebMuestreo
             return null;
         }
         if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
+            // Un reintento: las medidas que no llegaron a grabarse (solo en celdas vacías)
+            self::guardarMedidas($ctx, (string) $datos['uuid'], $datos, true);
+
             return $hecha;
         }
         $clave = self::claveMuestra($id);
@@ -397,8 +427,11 @@ class VeolabWebMuestreo
             }
             $operacion = self::datosOperacion($ctx, $datos, $idioma, self::recolectorDeFecha($fecha));
             if ($fecha->FEPBCOM !== 'T') {
-                return self::conOperaciones($ctx, fn ($c) => $c->generateFromPlanning(self::peticion('POST', [],
+                $codigo = self::conOperaciones($ctx, fn ($c) => $c->generateFromPlanning(self::peticion('POST', [],
                     ['delegacion' => $del, 'codigo' => $plo, 'fecha' => $fep, 'operacion' => $operacion])));
+                self::guardarMedidas($ctx, (string) $datos['uuid'], $datos);
+
+                return $codigo;
             }
             $op = DB::connection('dynamic')->table('LABOPE')->where('PLO2DEL', $del)->where('PLO2COD', $plo)->where('FEP2COD', $fep)
                 ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPENEST', 'OPETREC', 'OPEBANU', 'OPECUUI']);
@@ -423,6 +456,7 @@ class VeolabWebMuestreo
         // El uuid de una operación ya creada no se cambia por la API general: se anota aparte
         DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $op->DEL3COD)->where('OPE1SER', $op->OPE1SER)
             ->where('OPE1COD', $op->OPE1COD)->where(fn ($q) => $q->whereNull('OPECUUI')->orWhere('OPECUUI', ''))->update(['OPECUUI' => $uuid]);
+        self::guardarMedidas($ctx, $uuid, $datos);
 
         return $codigo;
     }
@@ -603,6 +637,9 @@ class VeolabWebMuestreo
         'OPECCRE' => 'condiciones_recepcion', 'OPECPED' => 'pedido', 'OPECIAC' => 'informacion_cliente',
     ];
 
+    /** Campos fijos que son medidas en campo (temperatura, cloro libre, pH y conductividad). */
+    private const MEDIDAS_FIJAS = ['OPECTEM', 'OPECCLO', 'OPECPHS', 'OPECCDT'];
+
     /** Sugerencias de lugar, envase y temperatura (texto libre permitido). */
     private const SUGERENCIAS = ['OPECLUR' => ['LABLUG', 'LUGCVAL'], 'OPECENV' => ['LABENV', 'ENVCVAL'], 'OPECTEM' => ['LABTEM', 'TEMCVAL']];
 
@@ -625,7 +662,7 @@ class VeolabWebMuestreo
     private static function datosOperacion(array $ctx, array $datos, int $idioma, ?array $recolector = null): array
     {
         $validos = [];
-        foreach (self::campos($ctx, $idioma) as $c) {
+        foreach (self::campos($ctx, $idioma, false) as $c) {
             $validos[$c['id']] = $c;
         }
         $operacion = [
@@ -663,6 +700,189 @@ class VeolabWebMuestreo
         }
 
         return $operacion;
+    }
+
+    /**
+     * Parámetros que se miden en campo (LABTEC.TECBCAM) y servicios de cada muestra por tomar: los
+     * de su operación si ya la tiene (LABRES, LABOYS) o los de su planificación (LABPYT, LABPYS). Cada
+     * medida es la primera columna editable de la técnica, sin fórmula.
+     */
+    private static function conMedidas(array $muestras): array
+    {
+        $hayInSitu = VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM');
+        foreach ($muestras as &$m) {
+            $m['medidas'] = [];
+            $m['claves_servicios'] = [];
+            if ($m['estado'] !== self::PENDIENTE || ($clave = self::claveMuestra($m['id'])) === null) {
+                continue;
+            }
+            $op = self::operacionDeMuestra($clave);
+            [$tecnicas, $servicios] = $op !== null ? self::tecnicasOperacion($op) : self::tecnicasPlanificacion($clave[1], $clave[2]);
+            $m['claves_servicios'] = array_map(fn ($s) => self::id($s), $servicios);
+            if ($hayInSitu) {
+                $m['medidas'] = self::medidas(array_filter($tecnicas, fn ($t) => $t->TECBCAM === 'T'));
+            }
+        }
+
+        return $muestras;
+    }
+
+    /** Operación ya creada de una muestra ([del, ser, cod]) o null. */
+    private static function operacionDeMuestra(array $clave): ?array
+    {
+        if ($clave[0] === 'O') {
+            return [$clave[1], $clave[2], (int) $clave[3]];
+        }
+        $op = DB::connection('dynamic')->table('LABOPE')->where('PLO2DEL', $clave[1])->where('PLO2COD', $clave[2])
+            ->where('FEP2COD', $clave[3])->where(fn ($w) => $w->whereNull('OPEBANU')->orWhere('OPEBANU', '<>', 'T'))
+            ->orderBy('OPE1COD')->first(['DEL3COD', 'OPE1SER', 'OPE1COD']);
+
+        return $op === null ? null : [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD];
+    }
+
+    /** Técnicas (con su marca de campo) y servicios de una operación. */
+    private static function tecnicasOperacion(array $op): array
+    {
+        $db = DB::connection('dynamic');
+        $campo = VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM') ? 't.TECBCAM' : DB::raw('NULL as TECBCAM');
+        $tecnicas = $db->table('LABRES as r')
+            ->leftJoin('LABTEC as t', fn ($j) => $j->on('t.DEL3COD', '=', 'r.TEC3DEL')->on('t.TEC1COD', '=', 'r.TEC3COD'))
+            ->where('r.OPE3DEL', $op[0])->where('r.OPE3SER', $op[1])->where('r.OPE3COD', $op[2])
+            ->orderBy('r.RESNORD')->get(['r.TEC3DEL', 'r.TEC3COD', 'r.RESCNOM as TECCNOM', 'r.RESCUNI as TECCUNI', $campo])->all();
+        $servicios = $db->table('LABOYS')->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])->where('OPE3COD', $op[2])
+            ->orderBy('OYSNPOS')->get(['SER3DEL', 'SER3COD'])->map(fn ($s) => [(string) $s->SER3DEL, (string) $s->SER3COD])->all();
+
+        return [$tecnicas, $servicios];
+    }
+
+    /** Técnicas (con su marca de campo) y servicios de una planificación. */
+    private static function tecnicasPlanificacion(string $del, int $plo): array
+    {
+        $db = DB::connection('dynamic');
+        $campo = VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM') ? 't.TECBCAM' : DB::raw('NULL as TECBCAM');
+        $tecnicas = $db->table('LABPYT as y')
+            ->join('LABTEC as t', fn ($j) => $j->on('t.DEL3COD', '=', 'y.TEC3DEL')->on('t.TEC1COD', '=', 'y.TEC3COD'))
+            ->where('y.PLO3DEL', $del)->where('y.PLO3COD', $plo)
+            ->orderBy('y.PYTNORD')->get(['y.TEC3DEL', 'y.TEC3COD', 't.TECCNOM', 't.TECCUNI', $campo])->all();
+        $servicios = $db->table('LABPYS')->where('PLO3DEL', $del)->where('PLO3COD', $plo)
+            ->orderBy('PYSNPOS')->get(['SER3DEL', 'SER3COD'])->map(fn ($s) => [(string) $s->SER3DEL, (string) $s->SER3COD])->all();
+
+        return [$tecnicas, $servicios];
+    }
+
+    /** Las medidas de unas técnicas: la columna que se pide de cada una, si tiene alguna que se pueda rellenar. */
+    private static function medidas(array $tecnicas): array
+    {
+        $out = [];
+        foreach ($tecnicas as $t) {
+            $col = self::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD);
+            if ($col === null) {
+                continue;
+            }
+            $lista = (string) ($col->COTCSEL ?? '');
+            $opciones = $lista === '' ? [] : array_values(array_filter(array_map('trim',
+                explode(str_contains($lista, ';') ? ';' : ',', $lista)), fn ($v) => $v !== ''));
+            $out[] = [
+                'id' => self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD]),
+                'nombre' => trim((string) $t->TECCNOM),
+                'unidad' => trim((string) ($t->TECCUNI ?? '')) ?: null,
+                'tipo' => match ((string) $col->COTCTIP) {
+                    'N' => 'numero', 'F' => 'fecha', 'H' => 'hora', 'C' => 'casilla', default => $opciones !== [] ? 'lista' : 'texto'
+                },
+                'opciones' => $opciones,
+            ];
+        }
+
+        return $out;
+    }
+
+    /** Primera columna activa y editable de la técnica, sin fórmula (LABCOT), o null. */
+    private static function columnaMedida(string $del, string $cod): ?object
+    {
+        return DB::connection('dynamic')->table('LABCOT')->where('TEC3DEL', $del)->where('TEC3COD', $cod)
+            ->where('COTBACT', 'T')->where('COTBEDI', 'T')
+            ->where(fn ($w) => $w->whereNull('COTCFOM')->orWhere('COTCFOM', ''))
+            ->orderBy('COT1COD')->first(['COT1COD', 'COTCTIP', 'COTCSEL']);
+    }
+
+    /**
+     * Graba las medidas en campo de la toma (`medidas`: id de técnica => valor) como resultados de
+     * su operación, con las reglas de la API de resultados (formato, fórmulas, marcas): analista el
+     * recolector de la operación y fechas las de la toma. Solo técnicas de la operación que se miden
+     * en campo. En un reintento ($soloVacias), solo donde aún no hay valor.
+     *
+     * @throws BusinessRuleException
+     */
+    private static function guardarMedidas(array $ctx, string $uuid, array $datos, bool $soloVacias = false): void
+    {
+        $medidas = array_filter((array) ($datos['medidas'] ?? []), fn ($v) => is_string($v) && trim($v) !== '');
+        if ($medidas === [] || ! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $op = $db->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD', 'OPETREC']);
+        if ($op === null) {
+            return;
+        }
+        [$tecnicas] = self::tecnicasOperacion([(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD]);
+        $deCampo = [];
+        foreach ($tecnicas as $t) {
+            if ($t->TECBCAM === 'T') {
+                $deCampo[self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD])] = $t;
+            }
+        }
+        $cuando = $op->OPETREC !== null ? substr((string) $op->OPETREC, 0, 19)
+            : (new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H:i:s');
+        $lineas = [];
+        foreach ($medidas as $id => $valor) {
+            $t = $deCampo[$id] ?? null;   // un parámetro quitado de la muestra después de descargarla: se ignora
+            $col = $t === null ? null : self::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD);
+            if ($col === null) {
+                continue;
+            }
+            $letra = VeolabResults::letter((int) $col->COT1COD);
+            if ($soloVacias && trim((string) $db->table('LABCOR')->where('OPE3DEL', $op->DEL3COD)->where('OPE3SER', $op->OPE1SER)
+                ->where('OPE3COD', $op->OPE1COD)->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD)
+                ->where('COR1COD', $col->COT1COD)->value('CORCVAL')) !== '') {
+                continue;
+            }
+            $linea = ['tecnica_delegacion' => (string) $t->TEC3DEL, 'tecnica_codigo' => (string) $t->TEC3COD,
+                'valores' => [$letra => self::valorMedida(trim($valor), (string) $col->COTCTIP)],
+                'fecha_inicio' => $cuando, 'fecha_fin' => $cuando];
+            if ((int) $op->EMP2COD > 0) {
+                $linea += ['analista_delegacion' => (string) $op->EMP2DEL, 'analista_codigo' => (int) $op->EMP2COD];
+            }
+            $lineas[] = $linea;
+        }
+        if ($lineas === []) {
+            return;
+        }
+        VeolabAudit::actingAs($ctx['actor']);
+        try {
+            $respuesta = app(ResultadoController::class)->update(Request::create('/?'.http_build_query([
+                'operacion_delegacion' => (string) $op->DEL3COD, 'operacion_serie' => (string) $op->OPE1SER, 'operacion_codigo' => (int) $op->OPE1COD,
+            ]), 'PUT', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode(['tecnicas' => $lineas])));
+        } finally {
+            VeolabAudit::actingAs(null);
+        }
+        if ($respuesta->getStatusCode() >= 300) {
+            $json = $respuesta->getData(true);
+            $errores = isset($json['errors']) ? ': '.implode(' ', array_merge(...array_values($json['errors']))) : '';
+            throw new BusinessRuleException('Medidas en campo: '.($json['message'] ?? 'no se pudieron grabar').$errores);
+        }
+    }
+
+    /** Valor de una medida como lo espera la columna: fecha dd/mm/aaaa y casilla T/F. */
+    private static function valorMedida(string $valor, string $tipo): string
+    {
+        if ($tipo === 'F' && preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $valor, $m)) {
+            return "{$m[3]}/{$m[2]}/{$m[1]}";
+        }
+        if ($tipo === 'C') {
+            return in_array(mb_strtolower($valor), ['t', 'true', '1', 'sí', 'si'], true) ? 'T' : 'F';
+        }
+
+        return $valor;
     }
 
     /** Código de la operación ya tomada con ese uuid, o null. */
