@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabDocuments;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabWebMuestreo;
 use Illuminate\Http\Request;
@@ -135,6 +136,17 @@ class WebMuestreoController extends Controller
         abort_if($png === null, 404, 'Sin firma');
 
         return response($png, 200, ['Content-Type' => 'image/png', 'Cache-Control' => 'private, no-cache']);
+    }
+
+    /** GET /api/web/muestreo/visitas/{id}/actas/{acta}: un acta guardada de la visita (PDF). */
+    public function acta(Request $request, string $id, string $acta)
+    {
+        $documento = VeolabWebMuestreo::actaVisita($this->contexto($request), $id, $acta);
+        abort_if($documento === null, 404, 'Acta no encontrada');
+        $respuesta = VeolabDocuments::download($documento, (int) $documento->VER2COD, $documento->FATBZIP === 'T', true);
+        $respuesta->headers->set('Cache-Control', 'private, no-store');
+
+        return $respuesta;
     }
 
     /**

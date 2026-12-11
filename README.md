@@ -336,6 +336,8 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   `tipo: acta` y `visita` (solo de una recogida): va a sus documentos como «Acta AAAA-MM-DD HH.MM.SS».
   Para el acta, cada muestra tomada del detalle de la visita trae `tomada` (OPETREC) y `medido`
   (`[{nombre, unidad, valor}]`, lo grabado de los parámetros que se miden en campo).
+  El detalle de la visita trae también `actas` (`[{id, nombre}]`, las guardadas en sus documentos,
+  la más reciente primero) y `GET /api/web/muestreo/visitas/{id}/actas/{acta}` da el PDF.
 
 | Método | Ruta | Uso |
 |---|---|---|

@@ -866,5 +866,15 @@ class WebMuestreoTest extends TestCase
             'toma' => '3f2b8c1e-0000-4000-8000-000000000030'] + $acta)->assertNotFound();
         $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000035',
             'contenido' => base64_encode($jpeg)] + $acta)->assertStatus(422);
+
+        // La visita lista sus actas guardadas (no las fotos ni lo de otras recogidas)
+        Schema::connection('dynamic')->table('DOCFAT', function (Blueprint $t) {
+            $t->integer('FAT1COD')->nullable();
+        });
+        $db->table('DOCFAT')->where('FATCNOM', 'Acta 2026-12-09 11.00.00')->update(['FAT1COD' => 7]);
+        $actas = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('actas');
+        $this->assertSame([['id' => VeolabWebInformes::id(['', 7]), 'nombre' => 'Acta 2026-12-09 11.00.00']], $actas);
+        // Un documento que no es un acta de esta visita no se entrega
+        $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/actas/'.VeolabWebInformes::id(['', 8]))->assertNotFound();
     }
 }

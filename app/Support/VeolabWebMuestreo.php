@@ -319,6 +319,44 @@ class VeolabWebMuestreo
     }
 
     /**
+     * Actas de la visita ya guardadas en los documentos de la recogida (PDF «Acta …», sin accesos
+     * directos), de la más reciente a la más antigua.
+     */
+    private static function actasRecogida(string $del, string $ser, int $cod): array
+    {
+        if (! VeolabEsquema::tieneTabla('DOCFAT')) {
+            return [];
+        }
+        $consulta = DB::connection('dynamic')->table('DOCFAT')->where('DEL3COD', $del)->where('RCG2SER', $ser)->where('RCG2COD', $cod)
+            ->where('FATCTIP', 'pdf')->where('FATCNOM', 'like', 'Acta %');
+        VeolabDocuments::whereNotShortcut($consulta);
+
+        return $consulta->orderByDesc('FATCNOM')->limit(20)->get(['DEL3COD', 'FAT1COD', 'FATCNOM'])
+            ->map(fn ($d) => ['id' => self::id([(string) $d->DEL3COD, (int) $d->FAT1COD]), 'nombre' => trim((string) $d->FATCNOM)])
+            ->all();
+    }
+
+    /** Un acta guardada de la visita (su fila de DOCFAT), si el usuario ve la visita. */
+    public static function actaVisita(array $ctx, string $visita, string $acta): ?object
+    {
+        $clave = self::claveVisita($visita);
+        if ($clave === null || $clave[0] !== 'R') {
+            return null;
+        }
+        $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+        if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+            return null;
+        }
+        $ids = array_column(self::actasRecogida($clave[1], $clave[2], $clave[3]), 'id');
+        $doc = VeolabWebInformes::claveDe($acta, 2);
+        if (! in_array($acta, $ids, true) || $doc === null) {
+            return null;
+        }
+
+        return DB::connection('dynamic')->table('DOCFAT')->where('DEL3COD', (string) $doc[0])->where('FAT1COD', (int) $doc[1])->first();
+    }
+
+    /**
      * Foto hecha en campo, como documento de Veolab: la de una toma va a los documentos de su
      * operación (la de esa muestra) y la de una visita, a los de su recogida. Se crea con las reglas
      * de POST /documentos (carpeta raíz de la tabla, compresión, auditoría). Un reintento no la
@@ -1278,6 +1316,7 @@ class VeolabWebMuestreo
             // La firma dibujada (GET …/firma) y si la base de datos la guarda
             'firma_imagen' => VeolabCollections::hasSignature($del, $ser, $cod),
             'firma_dibujada' => VeolabCollections::signatureAvailable(),
+            'actas' => self::actasRecogida($del, $ser, $cod),
         ] : []);
     }
 
