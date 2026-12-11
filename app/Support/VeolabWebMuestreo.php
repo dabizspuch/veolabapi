@@ -403,7 +403,9 @@ class VeolabWebMuestreo
             return null;
         }
 
-        // Los campos de la toma con valor, en el orden en que se piden (fijos y autodefinibles)
+        // Los campos de la toma con valor, en el orden en que se piden (fijos y autodefinibles); para
+        // corregirlos, todos los valores como los pide el formulario (fechas AAAA-MM-DD)
+        $valores = [];
         $autodefinibles = [];
         foreach (VeolabEsquema::tieneTabla('LABOYA') ? VeolabCustomFields::stored('LABOPE', $op, $op[0]) : [] as $valor) {
             $autodefinibles[mb_strtolower(trim((string) $valor['def']->AUTCNOM))] = $valor['value'];
@@ -415,8 +417,10 @@ class VeolabWebMuestreo
                 : (string) ($autodefinibles[mb_strtolower(substr($c['id'], 2))] ?? '');
             if (trim($valor) !== '') {
                 $campos[] = ['nombre' => $c['nombre'], 'valor' => trim($valor)];
+                $valores[$c['id']] = $c['tipo'] === 'fecha' ? self::fechaFormulario(trim($valor)) : trim($valor);
             }
         }
+        $corregible = $ctx['escribe'] && (int) $fila->OPENEST === 0 && $fila->OPETREC !== null;
 
         $etiquetas = [];
         if (VeolabEsquema::tieneTabla(VeolabLabels::TABLE)) {
@@ -433,7 +437,81 @@ class VeolabWebMuestreo
             'campos' => $campos,
             'etiquetas' => $etiquetas,
             'fotos' => self::fotosGuardadas($op[0], ['OPE2SER' => $op[1], 'OPE2COD' => $op[2]]),
+            // Se corrige mientras la muestra no se ha recibido en el laboratorio (registrada)
+            'corregible' => $corregible,
+            'valores' => $corregible ? (object) $valores : (object) [],
+            'medidas' => $corregible ? self::medidasParaCorregir($op) : [],
         ] + self::datosDeLaToma($op, VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM'));
+    }
+
+    /** «11/12/2026» o «2026-12-11 00:00:00» → «2026-12-11»; otro texto, tal cual. */
+    private static function fechaFormulario(string $valor): string
+    {
+        if (preg_match('/^(\d{2})\/(\d{2})\/(\d{4})/', $valor, $m)) {
+            return "{$m[3]}-{$m[2]}-{$m[1]}";
+        }
+
+        return preg_match('/^\d{4}-\d{2}-\d{2}/', $valor) ? substr($valor, 0, 10) : $valor;
+    }
+
+    /** Los parámetros in situ de la operación con lo medido, como los pide el formulario. */
+    private static function medidasParaCorregir(array $op): array
+    {
+        if (! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        [$tecnicas] = self::tecnicasOperacion($op);
+        $medidas = self::medidas(array_filter($tecnicas, fn ($t) => $t->TECBCAM === 'T'));
+        foreach ($medidas as &$m) {
+            [$del, $cod] = VeolabWebInformes::claveDe($m['id'], 2) ?? ['', ''];
+            $col = self::columnaMedida((string) $del, (string) $cod);
+            $valor = $col === null ? '' : trim((string) $db->table('LABCOR')->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])
+                ->where('OPE3COD', $op[2])->where('TEC3DEL', $del)->where('TEC3COD', $cod)->where('COR1COD', $col->COT1COD)->value('CORCVAL'));
+            $m['valor'] = match ($m['tipo']) {
+                'fecha' => self::fechaFormulario($valor),
+                'casilla' => $valor === 'T' ? 'T' : '',
+                default => $valor,
+            };
+        }
+
+        return $medidas;
+    }
+
+    /**
+     * Corrige lo anotado al tomar una muestra (fecha y hora, campos de la toma y medidas en campo)
+     * mientras no se ha recibido en el laboratorio: la operación sigue registrada. Con las reglas de
+     * la API de operaciones y su auditoría, a nombre del usuario de la web. Null si no está tomada o
+     * no la ve; false si ya no se puede corregir.
+     *
+     * @throws BusinessRuleException
+     */
+    public static function corregirToma(array $ctx, string $id, array $datos, int $idioma): ?bool
+    {
+        $clave = self::claveMuestra($id);
+        $op = $clave === null ? null : self::operacionDeMuestra($clave);
+        if ($op === null) {
+            return null;
+        }
+        $fila = DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])
+            ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPENEST', 'OPETREC', 'OPEBANU', 'EMP2DEL', 'EMP2COD']);
+        if ($fila === null || $fila->OPEBANU === 'T' || ! self::puedeVer($ctx, [(string) $fila->EMP2DEL, (int) $fila->EMP2COD])) {
+            return null;
+        }
+        if (! $ctx['escribe'] || (int) $fila->OPENEST !== 0 || $fila->OPETREC === null) {
+            return false;
+        }
+        // Solo la fecha y hora y los campos de la toma: ni recolector, ni posición, ni estado
+        $completa = self::datosOperacion($ctx, ['uuid' => ''] + $datos, $idioma, [(string) $fila->EMP2DEL, (int) $fila->EMP2COD]);
+        $operacion = array_intersect_key($completa, array_flip(array_merge(['fecha_recogida', 'autodefinibles'], array_values(self::CAMPOS_FIJOS))));
+        self::conOperaciones($ctx, fn ($c) => $c->update(self::peticion('PUT',
+            ['delegacion' => $op[0], 'serie' => $op[1], 'codigo' => $op[2]], $operacion)), $op);
+        if (array_key_exists('medidas', $datos)) {
+            $fila->OPETREC = $operacion['fecha_recogida'];
+            self::guardarMedidas($ctx, '', $datos, false, $fila);
+        }
+
+        return true;
     }
 
     /** Un acta guardada de la visita (su fila de DOCFAT), si el usuario ve la visita. */
@@ -557,7 +635,6 @@ class VeolabWebMuestreo
         // «Se toma en campo» (LABAUT.AUTBCAM, en los autodefinibles y en la configuración de los campos
         // fijos): con alguno marcado, la toma pide solo los marcados; sin ninguno, todos los activos
         $deCampo = fn (?object $f) => $f !== null && ($f->AUTBCAM ?? null) === 'T';
-        $filtrar = $soloDeCampo && $conMarca && $filas->contains(fn ($f) => $deCampo($f) && $f->AUTBBAJ !== 'T');
         $ligados = [];
         if (VeolabEsquema::tieneTabla('LABAYS')) {
             foreach ($db->table('LABAYS')->whereIn('AUT3DEL', $delegaciones)->get(['AUT3DEL', 'AUT3COD', 'SER3DEL', 'SER3COD']) as $l) {
@@ -573,6 +650,27 @@ class VeolabWebMuestreo
         foreach ($filas as $f) {
             if ($f->AUTCTDD === 'X') {
                 $config[strtoupper(trim((string) $f->AUTCFOR))] = $f;
+            }
+        }
+        // Autodefinibles en vigor (los de la delegación prevalecen por nombre), salvo ficheros
+        $porNombre = [];
+        foreach ($filas as $f) {
+            if ($f->AUTCTDD === 'X' || $f->AUTCTDD === 'F') {
+                continue;
+            }
+            $porNombre[mb_strtolower(trim((string) $f->AUTCNOM))] = $f;
+        }
+        $porNombre = array_filter($porNombre, fn ($f) => $f->AUTBBAJ !== 'T');
+        // Solo se filtra si la marca está en algún campo que de verdad se vería: contando también las filas
+        // tapadas por la de la delegación, de baja o de campos que ya no existen, la toma quedaba sin campos
+        $filtrar = false;
+        if ($soloDeCampo && $conMarca) {
+            foreach (array_keys(self::CAMPOS_FIJOS) as $columna) {
+                $f = $config[$columna] ?? null;
+                $filtrar = $filtrar || ($deCampo($f) && $f->AUTBBAJ !== 'T');
+            }
+            foreach ($porNombre as $f) {
+                $filtrar = $filtrar || $deCampo($f);
             }
         }
         $nombres = VeolabLanguage::texts(array_map(fn ($c) => 'CAM_LABOPE'.$c, array_keys(self::CAMPOS_FIJOS)), $idioma);
@@ -601,15 +699,10 @@ class VeolabWebMuestreo
                 '_orden' => [$f && $f->AUTNORD !== null ? (int) $f->AUTNORD : 100000 + $posicion, 0],
             ];
         }
-        // Autodefinibles en vigor (los de la delegación prevalecen por nombre), salvo ficheros
-        $porNombre = [];
-        foreach ($filas as $f) {
-            if ($f->AUTCTDD === 'X' || $f->AUTCTDD === 'F' || $f->AUTBBAJ === 'T' || ($filtrar && ! $deCampo($f))) {
+        foreach ($porNombre as $f) {
+            if ($filtrar && ! $deCampo($f)) {
                 continue;
             }
-            $porNombre[mb_strtolower(trim((string) $f->AUTCNOM))] = $f;
-        }
-        foreach ($porNombre as $f) {
             $predeterminado = trim((string) ($f->AUTCPRE ?? ''));
             $opciones = [];
             if ($f->AUTCTDD === 'S') {
@@ -1196,14 +1289,16 @@ class VeolabWebMuestreo
      *
      * @throws BusinessRuleException
      */
-    private static function guardarMedidas(array $ctx, string $uuid, array $datos, bool $soloVacias = false): void
+    private static function guardarMedidas(array $ctx, string $uuid, array $datos, bool $soloVacias = false, ?object $op = null): void
     {
-        $medidas = array_filter((array) ($datos['medidas'] ?? []), fn ($v) => is_string($v) && trim($v) !== '');
+        // Al corregir ($op dado) se envían todas: una vacía borra lo medido
+        $medidas = array_filter((array) ($datos['medidas'] ?? []), fn ($v) => ($v === null && $op !== null)
+            || (is_string($v) && ($op !== null || trim($v) !== '')));
         if ($medidas === [] || ! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
             return;
         }
         $db = DB::connection('dynamic');
-        $op = $db->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD', 'OPETREC']);
+        $op ??= $db->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD', 'OPETREC']);
         if ($op === null) {
             return;
         }
@@ -1230,7 +1325,7 @@ class VeolabWebMuestreo
                 continue;
             }
             $linea = ['tecnica_delegacion' => (string) $t->TEC3DEL, 'tecnica_codigo' => (string) $t->TEC3COD,
-                'valores' => [$letra => self::valorMedida(trim($valor), (string) $col->COTCTIP)],
+                'valores' => [$letra => self::valorMedida(trim((string) $valor), (string) $col->COTCTIP)],
                 'fecha_inicio' => $cuando, 'fecha_fin' => $cuando];
             if ((int) $op->EMP2COD > 0) {
                 $linea += ['analista_delegacion' => (string) $op->EMP2DEL, 'analista_codigo' => (int) $op->EMP2COD];
@@ -1258,6 +1353,9 @@ class VeolabWebMuestreo
     /** Valor de una medida como lo espera la columna: fecha dd/mm/aaaa y casilla T/F. */
     private static function valorMedida(string $valor, string $tipo): string
     {
+        if ($valor === '') {
+            return '';
+        }
         if ($tipo === 'F' && preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $valor, $m)) {
             return "{$m[3]}/{$m[2]}/{$m[1]}";
         }

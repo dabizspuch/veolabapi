@@ -343,6 +343,10 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   `recolector`, `tomada`, `medido`, `campos` (`[{nombre, valor}]`, los de la toma con valor),
   `etiquetas` y `fotos` (`[{id, nombre}]`); el detalle de la visita a una recogida trae también sus
   `fotos`. `GET /api/web/muestreo/fotos/{id}` da el JPEG (solo fotos de tomas o visitas que se ven).
+- **Corregir la toma:** mientras la muestra no se ha recibido en el laboratorio (operación registrada),
+  la toma trae `corregible`, `valores` (por id de campo) y `medidas` (in situ, con `valor`), y
+  `PUT /api/web/muestreo/muestras/{id}/toma {tomada, campos?, medidas?}` corrige la fecha y hora, los
+  campos y lo medido (vacío borra) con las reglas y la auditoría de las operaciones; recibida, 409.
 
 | Método | Ruta | Uso |
 |---|---|---|

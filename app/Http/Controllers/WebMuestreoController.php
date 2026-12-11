@@ -147,6 +147,31 @@ class WebMuestreoController extends Controller
         return response()->json($toma);
     }
 
+    /**
+     * PUT /api/web/muestreo/muestras/{id}/toma: corrige lo anotado al tomarla (tomada, campos,
+     * medidas) mientras la muestra no se ha recibido en el laboratorio; devuelve la toma.
+     */
+    public function corregirToma(Request $request, string $id)
+    {
+        $datos = $request->validate([
+            'tomada' => 'required|date',
+            'campos' => 'nullable|array',
+            'medidas' => 'nullable|array',
+            'medidas.*' => 'nullable|string|max:255',
+        ]);
+        $ctx = $this->contexto($request);
+        $idioma = VeolabLanguage::fromRequest($request);
+        try {
+            $hecho = VeolabWebMuestreo::corregirToma($ctx, $id, $datos, $idioma);
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_if($hecho === null, 404, 'Toma no encontrada');
+        abort_if($hecho === false, 409, 'La muestra ya se ha recibido en el laboratorio: la corrige el laboratorio');
+
+        return response()->json(VeolabWebMuestreo::tomaDeMuestra($ctx, $id, $idioma));
+    }
+
     /** GET /api/web/muestreo/fotos/{id}: una foto guardada de una toma o de una visita (JPEG). */
     public function verFoto(Request $request, string $id)
     {

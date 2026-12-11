@@ -688,6 +688,22 @@ class WebMuestreoTest extends TestCase
         $this->assertSame(['2026-12-09T10:20:00', [['nombre' => 'pH in situ', 'unidad' => null, 'valor' => '7,4']], [], []],
             [$toma['tomada'], $toma['medido'], $toma['etiquetas'], $toma['fotos']]);
         $this->assertNotEmpty($toma['operacion']);
+
+        // Mientras no se recibe en el laboratorio se puede corregir: fecha y hora, campos y medidas
+        $ph = VeolabWebInformes::id(['', 'PH']);
+        $this->assertTrue($toma['corregible']);
+        $this->assertSame([[$ph, '7,4']], array_map(fn ($m) => [$m['id'], $m['valor']], $toma['medidas']));
+        $this->web()->putJson("/api/web/muestreo/muestras/{$muestra}/toma",
+            ['tomada' => '2026-12-09T10:25:00', 'campos' => [], 'medidas' => [$ph => '7,5']])->assertOk();
+        // Solo la fecha de la toma: ni recolector, ni estado, ni uuid
+        $this->assertSame(['modificar', ['fecha_recogida' => '2026-12-09 10:25:00']], end($falsas->peticiones));
+        $this->assertSame([['tecnica_delegacion' => '', 'tecnica_codigo' => 'PH', 'valores' => ['A' => '7,5'],
+            'fecha_inicio' => '2026-12-09 10:25:00', 'fecha_fin' => '2026-12-09 10:25:00', 'analista_delegacion' => '', 'analista_codigo' => 7]],
+            end($resultados->peticiones)[1]['tecnicas']);
+        // Recibida, ya no: la corrige el laboratorio
+        $db->table('LABOPE')->where('OPE1COD', 99)->update(['OPENEST' => 1]);
+        $this->web()->putJson("/api/web/muestreo/muestras/{$muestra}/toma", ['tomada' => '2026-12-09T10:25:00'])->assertStatus(409);
+        $this->assertFalse($this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('corregible'));
         // Una muestra por tomar no tiene toma que ver
         $otra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.1.id');
         if ($otra !== null) {
