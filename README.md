@@ -323,6 +323,15 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   sin conexión. Al tomar, `etiquetas` (lecturas tal cual, hasta 20) liga las genéricas (tipo 27,
   `LABETI`) a la operación con las reglas de `PUT /etiquetas/ligar`; la que no se puede ligar (de
   otra operación, anulada, sin emitir u otro código) no impide la toma y vuelve en `avisos`.
+- **Firma del cliente:** en una visita que es una recogida, `PUT` admite `firma_imagen` (PNG en
+  base64 o data URL; vacía, la borra) y `firmada` (fecha y hora). Se guarda en `LABRFI` (Veolab 3.1,
+  en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR`; sin esa tabla solo se guarda el nombre.
+  El detalle de la visita trae `firma_imagen` (si la tiene), `firma_dibujada` (si la base la guarda)
+  y `firmada`; `GET /api/web/muestreo/visitas/{id}/firma` da el PNG.
+- **Fotos:** `POST /api/web/muestreo/fotos {uuid, toma | visita, tomada, descripcion?, contenido}`
+  (JPEG en base64). La de una toma (`toma`: el uuid con el que se envió) va a los documentos de su
+  operación; la de una visita que es una recogida, a los de la recogida. Se crea con las reglas de
+  `POST /documentos` y se llama «Foto AAAA-MM-DD HH.MM.SS»: un reintento no la duplica.
 
 | Método | Ruta | Uso |
 |---|---|---|

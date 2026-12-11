@@ -183,11 +183,15 @@ class VeolabCollections
             'fecha' => 'RCGDFEC', 'observaciones' => 'RCGCOBS', 'orden' => 'RCGNORD',
             'llegada' => 'RCGTLLE', 'salida' => 'RCGTSAL', 'firma' => 'RCGCFIR', 'latitud' => 'RCGCLAT', 'longitud' => 'RCGCLNG',
         ];
+        // Hora de la firma del cliente (Veolab 3.1)
+        if (VeolabEsquema::tieneColumna('LABRCG', 'RCGTFIR')) {
+            $map['firmada'] = 'RCGTFIR';
+        }
         $update = [];
         foreach ($map as $param => $column) {
             if (array_key_exists($param, $fields)) {
                 $value = $fields[$param];
-                if ($value !== null && in_array($param, ['llegada', 'salida'], true)) {
+                if ($value !== null && in_array($param, ['llegada', 'salida', 'firmada'], true)) {
                     $value = (new \DateTimeImmutable((string) $value))->format('Y-m-d H:i:s');
                 } elseif ($value !== null && $param === 'fecha') {
                     $value = substr((string) $value, 0, 10).' 00:00:00';
@@ -208,6 +212,64 @@ class VeolabCollections
             }
         }
         VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION, 'LABRCG', VeolabCodes::format('LABRCG', (string) $cod, $del, $ser));
+    }
+
+    /** Tabla de la firma del cliente como imagen (Veolab 3.1) y tamaño de cada trozo (cabe en un blob de MySQL). */
+    public const SIGNATURE_TABLE = 'LABRFI';
+    private const SIGNATURE_CHUNK = 60000;
+
+    /** La base de datos guarda la firma del cliente como imagen (LABRFI, Veolab 3.1). */
+    public static function signatureAvailable(): bool
+    {
+        return VeolabEsquema::tieneTabla(self::SIGNATURE_TABLE);
+    }
+
+    /**
+     * Firma del cliente en la recogida: el PNG tal cual, en trozos de RFINTAM bytes numerados desde
+     * 1 (como el logotipo de la delegación en ACCLGO). Null si no tiene o la base no la guarda.
+     */
+    public static function signature(string $del, string $ser, int $cod): ?string
+    {
+        if (! self::signatureAvailable()) {
+            return null;
+        }
+        $png = '';
+        foreach (DB::connection('dynamic')->table(self::SIGNATURE_TABLE)->where('DEL3COD', $del)->where('RCG3SER', $ser)
+            ->where('RCG3COD', $cod)->where('RFI1COD', '>', 0)->orderBy('RFI1COD')->get(['RFINTAM', 'RFILIMA']) as $trozo) {
+            $png .= substr((string) $trozo->RFILIMA, 0, (int) $trozo->RFINTAM ?: null);
+        }
+
+        return str_starts_with($png, "\x89PNG") ? $png : null;
+    }
+
+    /** La recogida tiene firma como imagen (sin leerla). */
+    public static function hasSignature(string $del, string $ser, int $cod): bool
+    {
+        return self::signatureAvailable() && DB::connection('dynamic')->table(self::SIGNATURE_TABLE)
+            ->where('DEL3COD', $del)->where('RCG3SER', $ser)->where('RCG3COD', $cod)->exists();
+    }
+
+    /** Guarda (o, con null, borra) la firma del cliente: un PNG. */
+    public static function setSignature(string $del, string $ser, int $cod, ?string $png, ?string $actor = null): void
+    {
+        if (! self::signatureAvailable()) {
+            throw new BusinessRuleException('La base de datos no guarda la firma como imagen (hace falta Veolab 3.1)');
+        }
+        if ($png !== null && ! str_starts_with($png, "\x89PNG\r\n\x1A\n")) {
+            throw new BusinessRuleException('La firma tiene que ser una imagen PNG');
+        }
+        self::require($del, $ser, $cod);
+        $db = DB::connection('dynamic');
+        $db->transaction(function () use ($db, $del, $ser, $cod, $png) {
+            $db->table(self::SIGNATURE_TABLE)->where('DEL3COD', $del)->where('RCG3SER', $ser)->where('RCG3COD', $cod)->delete();
+            foreach ($png === null ? [] : str_split($png, self::SIGNATURE_CHUNK) as $n => $trozo) {
+                $db->table(self::SIGNATURE_TABLE)->insert(['DEL3COD' => $del, 'RCG3SER' => $ser, 'RCG3COD' => $cod,
+                    'RFI1COD' => $n + 1, 'RFINTAM' => strlen($trozo), 'RFILIMA' => $trozo]);
+            }
+        });
+        $row = VeolabCodes::format('LABRCG', (string) $cod, $del, $ser);
+        VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION_CAMPO, 'LABRCG', $row, 'LABRCGFIRMA',
+            $png === null ? '' : 'Imagen', '');
     }
 
     /** Recolector de la recogida y de todas sus fechas sin generar (0 = sin recolector). */

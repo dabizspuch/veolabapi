@@ -112,12 +112,54 @@ class WebMuestreoController extends Controller
             'llegada' => 'sometimes|nullable|date',
             'salida' => 'sometimes|nullable|date',
             'firma' => 'sometimes|nullable|string|max:100',
+            'firmada' => 'sometimes|nullable|date',
+            // PNG en base64: una firma a mano ocupa pocas decenas de kB
+            'firma_imagen' => 'sometimes|nullable|string|max:700000',
             'latitud' => 'sometimes|nullable|numeric|between:-90,90',
             'longitud' => 'sometimes|nullable|numeric|between:-180,180',
         ]);
-        abort_unless(VeolabWebMuestreo::actualizarVisita($this->contexto($request), $id, $datos), 404, 'Visita no encontrada');
+        try {
+            $hecho = VeolabWebMuestreo::actualizarVisita($this->contexto($request), $id, $datos);
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_unless($hecho, 404, 'Visita no encontrada');
 
         return response()->json(VeolabWebMuestreo::visita($this->contexto($request), $id));
+    }
+
+    /** GET /api/web/muestreo/visitas/{id}/firma: la firma dibujada del cliente (PNG). */
+    public function firma(Request $request, string $id)
+    {
+        $png = VeolabWebMuestreo::firmaVisita($this->contexto($request), $id);
+        abort_if($png === null, 404, 'Sin firma');
+
+        return response($png, 200, ['Content-Type' => 'image/png', 'Cache-Control' => 'private, no-cache']);
+    }
+
+    /**
+     * POST /api/web/muestreo/fotos: foto hecha en campo (JPEG en base64), de una toma (`toma`: el
+     * uuid con el que se envió) o de una visita que es una recogida (`visita`).
+     */
+    public function foto(Request $request)
+    {
+        $datos = $request->validate([
+            'uuid' => 'required|uuid',
+            'toma' => 'required_without:visita|nullable|uuid',
+            'visita' => 'required_without:toma|nullable|string|max:300',
+            'tomada' => 'required|date',
+            'descripcion' => 'nullable|string|max:255',
+            // Unos 8 MB de base64; la web la reduce antes a unos cientos de kB
+            'contenido' => 'required|string|max:11000000',
+        ]);
+        try {
+            $nombre = VeolabWebMuestreo::guardarFoto($this->contexto($request), $datos);
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_if($nombre === null, 404, 'Toma o visita no encontrada');
+
+        return response()->json(['documento' => $nombre], 201);
     }
 
     /** POST /api/web/muestreo/muestras/{id}/tomar: toma una muestra prevista o no programada. */

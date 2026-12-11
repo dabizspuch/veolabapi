@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\DocumentoController;
 use App\Http\Controllers\OperacionController;
 use App\Http\Controllers\ResultadoController;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
 use App\Support\VeolabWebInformes;
@@ -745,5 +747,107 @@ class WebMuestreoTest extends TestCase
         // Ya tomada, la muestra lleva también el código de la operación y el de su etiqueta
         $codigos = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.codigos');
         $this->assertSame(['19++20+1', '13+++99', '27++E+3'], $codigos);
+    }
+
+    /** Firma como imagen (Veolab 3.1): tabla LABRFI y hora de la firma en la recogida */
+    private function firmaDibujada(): void
+    {
+        Schema::connection('dynamic')->create('LABRFI', function (Blueprint $t) {
+            $t->string('DEL3COD');
+            $t->string('RCG3SER');
+            $t->integer('RCG3COD');
+            $t->integer('RFI1COD');
+            $t->integer('RFINTAM')->default(0);
+            $t->binary('RFILIMA')->nullable();
+        });
+        Schema::connection('dynamic')->table('LABRCG', fn (Blueprint $t) => $t->dateTime('RCGTFIR')->nullable());
+        VeolabEsquema::olvidar();
+    }
+
+    public function test_la_firma_dibujada_de_la_recogida(): void
+    {
+        $this->firmaDibujada();
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)
+            ->assertJsonPath('firma_imagen', false)->assertJsonPath('firma_dibujada', true);
+
+        // Más grande que un trozo, para que vaya en varios
+        $png = "\x89PNG\r\n\x1A\n".random_bytes(130000);
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, [
+            'firma' => 'Ana Pérez', 'firmada' => '2026-12-09T09:40:00', 'firma_imagen' => 'data:image/png;base64,'.base64_encode($png),
+        ])->assertOk()->assertJsonPath('firma_imagen', true)->assertJsonPath('firmada', '2026-12-09T09:40:00');
+        $this->assertSame(3, DB::connection('dynamic')->table('LABRFI')->where('RCG3COD', 5)->count());
+        $respuesta = $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/firma')->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->assertSame($png, $respuesta->getContent());
+
+        // Lo que no es un PNG no se guarda; vacía, se borra
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => base64_encode('GIF89a')])->assertStatus(422);
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => ''])->assertOk()->assertJsonPath('firma_imagen', false);
+        $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/firma')->assertNotFound();
+    }
+
+    public function test_sin_la_tabla_de_firmas_guarda_solo_el_nombre(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, [
+            'firma' => 'Ana Pérez', 'firma_imagen' => base64_encode("\x89PNG\r\n\x1A\nxx"),
+        ])->assertOk()->assertJsonPath('firma', 'Ana Pérez')->assertJsonPath('firma_dibujada', false);
+    }
+
+    public function test_las_fotos_van_a_los_documentos_de_la_operacion_o_de_la_recogida(): void
+    {
+        Schema::connection('dynamic')->create('DOCFAT', function (Blueprint $t) {
+            foreach (['DEL3COD', 'FATCNOM', 'FATCTIP', 'OPE2SER', 'RCG2SER'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('OPE2COD')->nullable();
+            $t->integer('RCG2COD')->nullable();
+        });
+        $db = DB::connection('dynamic');
+        $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 99, 'OPENEST' => 0, 'OPEBANU' => 'F',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'EMP2DEL' => '', 'EMP2COD' => 7, 'OPECUUI' => '3f2b8c1e-0000-4000-8000-000000000030']);
+        // Documentos falsos: guardan la petición y crean la fila, como el de verdad
+        $documentos = new class
+        {
+            public array $peticiones = [];
+
+            public function store($request)
+            {
+                $datos = $request->all();
+                $this->peticiones[] = $datos + ['contenido' => file_get_contents($request->file('fichero')->getRealPath())];
+                DB::connection('dynamic')->table('DOCFAT')->insert(['DEL3COD' => $datos['delegacion'], 'FATCNOM' => $datos['nombre'], 'FATCTIP' => 'jpg',
+                    'OPE2SER' => $datos['operacion_serie'] ?? null, 'OPE2COD' => $datos['operacion_codigo'] ?? null,
+                    'RCG2SER' => $datos['recogida_serie'] ?? null, 'RCG2COD' => $datos['recogida_codigo'] ?? null]);
+
+                return response()->json(['data' => []], 201);
+            }
+        };
+        $this->app->instance(DocumentoController::class, $documentos);
+        $this->entrarTecnico()->assertOk();
+
+        $jpeg = "\xFF\xD8\xFF\xE0".random_bytes(2000);
+        $foto = ['uuid' => '3f2b8c1e-0000-4000-8000-000000000031', 'toma' => '3f2b8c1e-0000-4000-8000-000000000030',
+            'tomada' => '2026-12-09T10:40:05', 'contenido' => base64_encode($jpeg)];
+        $this->web()->postJson('/api/web/muestreo/fotos', $foto)->assertCreated()->assertJsonPath('documento', 'Foto 2026-12-09 10.40.05');
+        $this->assertCount(1, $documentos->peticiones);
+        $this->assertSame(['', '', 99, 'Foto 2026-12-09 10.40.05', 'jpg', $jpeg], [$documentos->peticiones[0]['delegacion'],
+            $documentos->peticiones[0]['operacion_serie'], $documentos->peticiones[0]['operacion_codigo'], $documentos->peticiones[0]['nombre'],
+            $documentos->peticiones[0]['extension'], $documentos->peticiones[0]['contenido']]);
+
+        // Un reintento no la duplica
+        $this->web()->postJson('/api/web/muestreo/fotos', $foto)->assertCreated();
+        $this->assertCount(1, $documentos->peticiones);
+
+        // La de una visita va a su recogida
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000032', 'visita' => $visita,
+            'tomada' => '2026-12-09T09:10:00', 'contenido' => base64_encode($jpeg)])->assertCreated();
+        $this->assertSame([5, null], [$documentos->peticiones[1]['recogida_codigo'], $documentos->peticiones[1]['operacion_codigo'] ?? null]);
+
+        // De una toma que no ha llegado, o lo que no es una foto
+        $this->web()->postJson('/api/web/muestreo/fotos', ['toma' => '3f2b8c1e-0000-4000-8000-0000000000ff'] + $foto)->assertNotFound();
+        $this->web()->postJson('/api/web/muestreo/fotos', ['contenido' => base64_encode('GIF89a')] + $foto)->assertStatus(422);
     }
 }

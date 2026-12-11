@@ -3,9 +3,11 @@
 namespace App\Support;
 
 use App\Exceptions\BusinessRuleException;
+use App\Http\Controllers\DocumentoController;
 use App\Http\Controllers\OperacionController;
 use App\Http\Controllers\ResultadoController;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -266,7 +268,7 @@ class VeolabWebMuestreo
             return false;
         }
         $campos = array_intersect_key($datos, array_flip($ctx['geoposicion']
-            ? ['llegada', 'salida', 'firma', 'latitud', 'longitud'] : ['llegada', 'salida', 'firma']));
+            ? ['llegada', 'salida', 'firma', 'firmada', 'latitud', 'longitud'] : ['llegada', 'salida', 'firma', 'firmada']));
         if (isset($campos['firma'])) {
             $campos['firma'] = mb_substr(trim((string) $campos['firma']), 0, 100);
         }
@@ -277,7 +279,111 @@ class VeolabWebMuestreo
         }
         DB::connection('dynamic')->transaction(fn () => VeolabCollections::update($clave[1], $clave[2], $clave[3], $campos, $ctx['actor']));
 
+        // La firma dibujada: PNG en base64 (también como data URL); vacía, la borra
+        if (array_key_exists('firma_imagen', $datos) && VeolabCollections::signatureAvailable()) {
+            $png = self::png((string) ($datos['firma_imagen'] ?? ''));
+            VeolabCollections::setSignature($clave[1], $clave[2], $clave[3], $png, $ctx['actor']);
+        }
+
         return true;
+    }
+
+    /** PNG de una firma enviada en base64 (con o sin «data:image/png;base64,»); null si viene vacía. */
+    private static function png(string $base64): ?string
+    {
+        $base64 = trim(preg_replace('/^data:image\/png;base64,/', '', trim($base64)) ?? '');
+        if ($base64 === '') {
+            return null;
+        }
+        $png = base64_decode($base64, true);
+        if ($png === false || ! str_starts_with($png, "\x89PNG")) {
+            throw new BusinessRuleException('La firma tiene que ser una imagen PNG');
+        }
+
+        return $png;
+    }
+
+    /** Firma del cliente de una visita que es una recogida (PNG), si la tiene y se puede ver. */
+    public static function firmaVisita(array $ctx, string $id): ?string
+    {
+        $clave = self::claveVisita($id);
+        if ($clave === null || $clave[0] !== 'R') {
+            return null;
+        }
+        $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+        if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+            return null;
+        }
+
+        return VeolabCollections::signature($clave[1], $clave[2], $clave[3]);
+    }
+
+    /**
+     * Foto hecha en campo, como documento de Veolab: la de una toma va a los documentos de su
+     * operación (la de esa muestra) y la de una visita, a los de su recogida. Se crea con las reglas
+     * de POST /documentos (carpeta raíz de la tabla, compresión, auditoría). Un reintento no la
+     * duplica: el nombre lleva la hora de la foto con segundos. Devuelve el nombre del documento o
+     * null si la toma o la visita no existen (o no se pueden ver).
+     */
+    public static function guardarFoto(array $ctx, array $datos): ?string
+    {
+        if (! $ctx['escribe']) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        if (! empty($datos['toma'])) {
+            $op = $db->table('LABOPE')->where('OPECUUI', (string) $datos['toma'])->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD']);
+            if ($op === null || ! self::puedeVer($ctx, [(string) $op->EMP2DEL, (int) $op->EMP2COD])) {
+                return null;
+            }
+            $vinculo = ['delegacion' => (string) $op->DEL3COD, 'operacion_serie' => (string) $op->OPE1SER, 'operacion_codigo' => (int) $op->OPE1COD];
+            $filtro = ['OPE2SER' => (string) $op->OPE1SER, 'OPE2COD' => (int) $op->OPE1COD];
+        } else {
+            $clave = self::claveVisita((string) ($datos['visita'] ?? ''));
+            if ($clave === null || $clave[0] !== 'R') {
+                return null;
+            }
+            $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+            if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+                return null;
+            }
+            $vinculo = ['delegacion' => $clave[1], 'recogida_serie' => $clave[2], 'recogida_codigo' => $clave[3]];
+            $filtro = ['RCG2SER' => $clave[2], 'RCG2COD' => $clave[3]];
+        }
+
+        $jpeg = base64_decode(preg_replace('/^data:image\/jpeg;base64,/', '', trim((string) $datos['contenido'])) ?? '', true);
+        if ($jpeg === false || ! str_starts_with($jpeg, "\xFF\xD8\xFF")) {
+            throw new BusinessRuleException('La foto tiene que ser una imagen JPEG');
+        }
+        $nombre = 'Foto '.(new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H.i.s');
+
+        return self::conUuid('foto.'.$datos['uuid'], function () use ($db, $ctx, $vinculo, $filtro, $nombre, $jpeg, $datos) {
+            $hecha = $db->table('DOCFAT')->where('DEL3COD', $vinculo['delegacion'])->where($filtro)
+                ->where('FATCNOM', $nombre)->where('FATCTIP', 'jpg')->exists();
+            if ($hecha) {
+                return $nombre;
+            }
+            $temporal = tempnam(sys_get_temp_dir(), 'foto');
+            file_put_contents($temporal, $jpeg);
+            VeolabAudit::actingAs($ctx['actor']);
+            try {
+                $fichero = new UploadedFile($temporal, $nombre.'.jpg', 'image/jpeg', null, true);
+                $peticion = Request::create('/api/documentos', 'POST', $vinculo + array_filter([
+                    'nombre' => $nombre,
+                    'extension' => 'jpg',
+                    'descripcion' => mb_substr(trim((string) ($datos['descripcion'] ?? '')), 0, 255) ?: 'Foto de la toma en campo',
+                ]), [], ['fichero' => $fichero]);
+                $respuesta = app(DocumentoController::class)->store($peticion);
+            } finally {
+                VeolabAudit::actingAs(null);
+                @unlink($temporal);
+            }
+            if ($respuesta->getStatusCode() >= 300) {
+                throw new BusinessRuleException('Foto: '.(json_decode((string) $respuesta->getContent(), true)['message'] ?? 'no se ha podido guardar'));
+            }
+
+            return $nombre;
+        });
     }
 
     /**
@@ -1127,9 +1233,15 @@ class VeolabWebMuestreo
             'llegada' => self::fecha($r->RCGTLLE ?? null),
             'salida' => self::fecha($r->RCGTSAL ?? null),
             'firma' => trim((string) ($r->RCGCFIR ?? '')) ?: null,
+            'firmada' => self::fecha($r->RCGTFIR ?? null),
             'observaciones' => trim((string) ($r->RCGCOBS ?? '')) ?: null,
             'resumen' => self::resumen($muestras),
-        ] + ($conMuestras ? ['muestras' => $muestras] : []);
+        ] + ($conMuestras ? [
+            'muestras' => $muestras,
+            // La firma dibujada (GET …/firma) y si la base de datos la guarda
+            'firma_imagen' => VeolabCollections::hasSignature($del, $ser, $cod),
+            'firma_dibujada' => VeolabCollections::signatureAvailable(),
+        ] : []);
     }
 
     /**
