@@ -336,6 +336,106 @@ class VeolabWebMuestreo
             ->all();
     }
 
+    /** Fotos guardadas en los documentos de una operación o de una recogida («Foto …», JPEG). */
+    private static function fotosGuardadas(string $del, array $filtro): array
+    {
+        if (! VeolabEsquema::tieneTabla('DOCFAT')) {
+            return [];
+        }
+        $consulta = DB::connection('dynamic')->table('DOCFAT')->where('DEL3COD', $del)->where($filtro)
+            ->where('FATCTIP', 'jpg')->where('FATCNOM', 'like', 'Foto %');
+        VeolabDocuments::whereNotShortcut($consulta);
+
+        return $consulta->orderBy('FATCNOM')->limit(50)->get(['DEL3COD', 'FAT1COD', 'FATCNOM'])
+            ->map(fn ($d) => ['id' => self::id([(string) $d->DEL3COD, (int) $d->FAT1COD]), 'nombre' => trim((string) $d->FATCNOM)])
+            ->all();
+    }
+
+    /**
+     * Una foto guardada (su fila de DOCFAT), si es una foto de una operación o de una recogida que
+     * el usuario ve en el muestreo.
+     */
+    public static function fotoGuardada(array $ctx, string $id): ?object
+    {
+        $clave = VeolabWebInformes::claveDe($id, 2);
+        if ($clave === null || ! is_int($clave[1]) || ! VeolabEsquema::tieneTabla('DOCFAT')) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $doc = $db->table('DOCFAT')->where('DEL3COD', (string) $clave[0])->where('FAT1COD', $clave[1])->first();
+        if ($doc === null || VeolabDocuments::isShortcut($doc) || strtolower((string) $doc->FATCTIP) !== 'jpg'
+            || ! str_starts_with((string) $doc->FATCNOM, 'Foto ')) {
+            return null;
+        }
+        if ((int) ($doc->OPE2COD ?? 0) > 0) {
+            $op = $db->table('LABOPE')->where('DEL3COD', (string) $doc->DEL3COD)->where('OPE1SER', (string) $doc->OPE2SER)
+                ->where('OPE1COD', (int) $doc->OPE2COD)->first(['EMP2DEL', 'EMP2COD']);
+            $recolector = $op === null ? null : [(string) $op->EMP2DEL, (int) $op->EMP2COD];
+        } elseif ((int) ($doc->RCG2COD ?? 0) > 0) {
+            $recogida = VeolabCollections::find((string) $doc->DEL3COD, (string) $doc->RCG2SER, (int) $doc->RCG2COD);
+            $recolector = $recogida === null ? null : [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD];
+        } else {
+            $recolector = null;
+        }
+
+        return $recolector !== null && self::puedeVer($ctx, $recolector) ? $doc : null;
+    }
+
+    /**
+     * Lo que se hizo al tomar una muestra, para verlo después: cuándo, la operación, los campos de
+     * la toma con valor, lo medido en campo, las etiquetas ligadas y las fotos. Null si no está
+     * tomada o el usuario no la ve.
+     */
+    public static function tomaDeMuestra(array $ctx, string $id, int $idioma): ?array
+    {
+        $clave = self::claveMuestra($id);
+        $op = $clave === null ? null : self::operacionDeMuestra($clave);
+        if ($op === null) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $columnas = array_values(array_filter(array_merge(array_keys(self::CAMPOS_FIJOS), ['OPECREC', 'OPECINF']),
+            fn ($c) => VeolabEsquema::tieneColumna('LABOPE', $c)));
+        $fila = $db->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])
+            ->first(array_merge(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPENEST', 'OPETREC', 'OPEBANU', 'EMP2DEL', 'EMP2COD'], $columnas));
+        if ($fila === null || $fila->OPEBANU === 'T' || ((int) $fila->OPENEST < 1 && $fila->OPETREC === null)
+            || ! self::puedeVer($ctx, [(string) $fila->EMP2DEL, (int) $fila->EMP2COD])) {
+            return null;
+        }
+
+        // Los campos de la toma con valor, en el orden en que se piden (fijos y autodefinibles)
+        $autodefinibles = [];
+        foreach (VeolabEsquema::tieneTabla('LABOYA') ? VeolabCustomFields::stored('LABOPE', $op, $op[0]) : [] as $valor) {
+            $autodefinibles[mb_strtolower(trim((string) $valor['def']->AUTCNOM))] = $valor['value'];
+        }
+        $campos = [];
+        foreach (self::campos($ctx, $idioma, false) as $c) {
+            $valor = str_starts_with($c['id'], 'F:')
+                ? (string) ($fila->{substr($c['id'], 2)} ?? '')
+                : (string) ($autodefinibles[mb_strtolower(substr($c['id'], 2))] ?? '');
+            if (trim($valor) !== '') {
+                $campos[] = ['nombre' => $c['nombre'], 'valor' => trim($valor)];
+            }
+        }
+
+        $etiquetas = [];
+        if (VeolabEsquema::tieneTabla(VeolabLabels::TABLE)) {
+            foreach ($db->table(VeolabLabels::TABLE)->where('OPE2DEL', $op[0])->where('OPE2SER', $op[1])->where('OPE2COD', $op[2])
+                ->where(fn ($w) => $w->whereNull('ETIBANU')->orWhere('ETIBANU', '<>', 'T'))->orderBy('ETI1COD')
+                ->get(['ETI1SER', 'ETI1COD']) as $e) {
+                $etiquetas[] = trim((string) $e->ETI1SER) !== '' ? trim((string) $e->ETI1SER).'-'.(int) $e->ETI1COD : (string) (int) $e->ETI1COD;
+            }
+        }
+
+        return [
+            'operacion' => VeolabCodes::format('LABOPE', (string) $op[2], $op[0], $op[1], (string) ($fila->OPECINF ?? '')),
+            'recolector' => trim((string) ($fila->OPECREC ?? '')) ?: null,
+            'campos' => $campos,
+            'etiquetas' => $etiquetas,
+            'fotos' => self::fotosGuardadas($op[0], ['OPE2SER' => $op[1], 'OPE2COD' => $op[2]]),
+        ] + self::datosDeLaToma($op, VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM'));
+    }
+
     /** Un acta guardada de la visita (su fila de DOCFAT), si el usuario ve la visita. */
     public static function actaVisita(array $ctx, string $visita, string $acta): ?object
     {
@@ -369,8 +469,15 @@ class VeolabWebMuestreo
             return null;
         }
         $db = DB::connection('dynamic');
-        if (! empty($datos['toma'])) {
-            $op = $db->table('LABOPE')->where('OPECUUI', (string) $datos['toma'])->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD']);
+        if (! empty($datos['toma']) || ! empty($datos['muestra'])) {
+            // La toma por el uuid con el que se envió o, si ya se hizo antes, por la muestra
+            $op = null;
+            if (! empty($datos['toma'])) {
+                $op = $db->table('LABOPE')->where('OPECUUI', (string) $datos['toma'])->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD']);
+            } elseif (($clave = self::claveMuestra((string) $datos['muestra'])) !== null && ($o = self::operacionDeMuestra($clave)) !== null) {
+                $op = $db->table('LABOPE')->where('DEL3COD', $o[0])->where('OPE1SER', $o[1])->where('OPE1COD', $o[2])
+                    ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD']);
+            }
             if ($op === null || ! self::puedeVer($ctx, [(string) $op->EMP2DEL, (int) $op->EMP2COD])) {
                 return null;
             }
@@ -1317,6 +1424,7 @@ class VeolabWebMuestreo
             'firma_imagen' => VeolabCollections::hasSignature($del, $ser, $cod),
             'firma_dibujada' => VeolabCollections::signatureAvailable(),
             'actas' => self::actasRecogida($del, $ser, $cod),
+            'fotos' => self::fotosGuardadas($del, ['RCG2SER' => $ser, 'RCG2COD' => $cod]),
         ] : []);
     }
 

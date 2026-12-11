@@ -328,9 +328,10 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR`; sin esa tabla solo se guarda el nombre.
   El detalle de la visita trae `firma_imagen` (si la tiene), `firma_dibujada` (si la base la guarda)
   y `firmada`; `GET /api/web/muestreo/visitas/{id}/firma` da el PNG.
-- **Fotos:** `POST /api/web/muestreo/fotos {uuid, toma | visita, tomada, descripcion?, contenido}`
-  (JPEG en base64). La de una toma (`toma`: el uuid con el que se envió) va a los documentos de su
-  operación; la de una visita que es una recogida, a los de la recogida. Se crea con las reglas de
+- **Fotos:** `POST /api/web/muestreo/fotos {uuid, toma | muestra | visita, tomada, descripcion?, contenido}`
+  (JPEG en base64). La de una toma (`toma`: el uuid con el que se envió; o `muestra`, para añadirla a
+  una ya tomada) va a los documentos de su operación; la de una visita que es una recogida, a los de
+  la recogida. Se crea con las reglas de
   `POST /documentos` y se llama «Foto AAAA-MM-DD HH.MM.SS»: un reintento no la duplica.
 - **Acta de la visita:** la genera la web en el dispositivo (PDF) y la envía por la misma ruta con
   `tipo: acta` y `visita` (solo de una recogida): va a sus documentos como «Acta AAAA-MM-DD HH.MM.SS».
@@ -338,6 +339,10 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   (`[{nombre, unidad, valor}]`, lo grabado de los parámetros que se miden en campo).
   El detalle de la visita trae también `actas` (`[{id, nombre}]`, las guardadas en sus documentos,
   la más reciente primero) y `GET /api/web/muestreo/visitas/{id}/actas/{acta}` da el PDF.
+- **Ver lo hecho:** `GET /api/web/muestreo/muestras/{id}/toma` da de una muestra tomada `operacion`,
+  `recolector`, `tomada`, `medido`, `campos` (`[{nombre, valor}]`, los de la toma con valor),
+  `etiquetas` y `fotos` (`[{id, nombre}]`); el detalle de la visita a una recogida trae también sus
+  `fotos`. `GET /api/web/muestreo/fotos/{id}` da el JPEG (solo fotos de tomas o visitas que se ven).
 
 | Método | Ruta | Uso |
 |---|---|---|

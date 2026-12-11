@@ -682,6 +682,17 @@ class WebMuestreoTest extends TestCase
         $tomada = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0');
         $this->assertSame(['tomada', '2026-12-09T10:20:00', [['nombre' => 'pH in situ', 'unidad' => null, 'valor' => '7,4']]],
             [$tomada['estado'], $tomada['tomada'], $tomada['medido']]);
+
+        // Y lo hecho en la toma se puede ver después
+        $toma = $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->assertOk()->json();
+        $this->assertSame(['2026-12-09T10:20:00', [['nombre' => 'pH in situ', 'unidad' => null, 'valor' => '7,4']], [], []],
+            [$toma['tomada'], $toma['medido'], $toma['etiquetas'], $toma['fotos']]);
+        $this->assertNotEmpty($toma['operacion']);
+        // Una muestra por tomar no tiene toma que ver
+        $otra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.1.id');
+        if ($otra !== null) {
+            $this->web()->getJson("/api/web/muestreo/muestras/{$otra}/toma")->assertNotFound();
+        }
     }
 
     /** Etiquetas genéricas: 1-5 de la serie E emitidas; la 4, ya ligada a la operación 50. */
@@ -876,5 +887,17 @@ class WebMuestreoTest extends TestCase
         $this->assertSame([['id' => VeolabWebInformes::id(['', 7]), 'nombre' => 'Acta 2026-12-09 11.00.00']], $actas);
         // Un documento que no es un acta de esta visita no se entrega
         $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/actas/'.VeolabWebInformes::id(['', 8]))->assertNotFound();
+
+        // Las fotos guardadas de la visita; una foto que no es de una toma o visita suya no se entrega
+        $db->table('DOCFAT')->where('FATCNOM', 'Foto 2026-12-09 09.10.00')->update(['FAT1COD' => 9]);
+        $this->assertSame([['id' => VeolabWebInformes::id(['', 9]), 'nombre' => 'Foto 2026-12-09 09.10.00']],
+            $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('fotos'));
+        $this->web()->get('/api/web/muestreo/fotos/'.VeolabWebInformes::id(['', 7]))->assertNotFound();
+
+        // Una foto más de una toma ya hecha, por su muestra (aquí, la operación 99 como no programada)
+        $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000036',
+            'muestra' => VeolabWebInformes::id(['O', '', '', 99]), 'tomada' => '2026-12-09T12:00:00', 'contenido' => base64_encode($jpeg)])
+            ->assertCreated();
+        $this->assertSame([99, 'Foto 2026-12-09 12.00.00'], [end($documentos->peticiones)['operacion_codigo'], end($documentos->peticiones)['nombre']]);
     }
 }

@@ -138,6 +138,26 @@ class WebMuestreoController extends Controller
         return response($png, 200, ['Content-Type' => 'image/png', 'Cache-Control' => 'private, no-cache']);
     }
 
+    /** GET /api/web/muestreo/muestras/{id}/toma: lo que se hizo al tomar la muestra, para verlo. */
+    public function toma(Request $request, string $id)
+    {
+        $toma = VeolabWebMuestreo::tomaDeMuestra($this->contexto($request), $id, VeolabLanguage::fromRequest($request));
+        abort_if($toma === null, 404, 'Toma no encontrada');
+
+        return response()->json($toma);
+    }
+
+    /** GET /api/web/muestreo/fotos/{id}: una foto guardada de una toma o de una visita (JPEG). */
+    public function verFoto(Request $request, string $id)
+    {
+        $documento = VeolabWebMuestreo::fotoGuardada($this->contexto($request), $id);
+        abort_if($documento === null, 404, 'Foto no encontrada');
+        $respuesta = VeolabDocuments::download($documento, (int) $documento->VER2COD, $documento->FATBZIP === 'T', true);
+        $respuesta->headers->set('Cache-Control', 'private, max-age=86400');
+
+        return $respuesta;
+    }
+
     /** GET /api/web/muestreo/visitas/{id}/actas/{acta}: un acta guardada de la visita (PDF). */
     public function acta(Request $request, string $id, string $acta)
     {
@@ -159,8 +179,10 @@ class WebMuestreoController extends Controller
             'uuid' => 'required|uuid',
             // foto (JPEG) o acta (PDF de la visita a una recogida)
             'tipo' => 'nullable|in:foto,acta',
-            'toma' => 'required_without:visita|nullable|uuid',
-            'visita' => 'required_without:toma|nullable|string|max:300',
+            'toma' => 'required_without_all:visita,muestra|nullable|uuid',
+            'visita' => 'required_without_all:toma,muestra|nullable|string|max:300',
+            // Una toma ya hecha (también fuera de la web), por su muestra
+            'muestra' => 'required_without_all:toma,visita|nullable|string|max:300',
             'tomada' => 'required|date',
             'descripcion' => 'nullable|string|max:255',
             // Unos 8 MB de base64; la web la reduce antes a unos cientos de kB
