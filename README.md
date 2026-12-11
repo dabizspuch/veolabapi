@@ -325,6 +325,11 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
 | `GET` | `/api/web/muestreo/clientes/{id}/puntos` | Puntos de muestreo en vigor del cliente. |
 | `GET` | `/api/web/muestreo/cerca?latitud&longitud` | Los 20 puntos más cercanos (hasta 50 km), con `cliente` y `metros`. Vacío sin el módulo GEO. Las coordenadas de los puntos admiten coma decimal y la letra del hemisferio (`40.4168N`, `3.7038W`). |
 
+Datos de prueba: `php artisan veolab:muestreo-pruebas <bd> <usuario>` crea, para el empleado del
+usuario, muestras previstas de hoy, de los dos días siguientes y atrasadas (hace 2 y 5 días), en
+recogidas y sueltas, con «Prueba de muestreo» en la referencia de la planificación y en las
+observaciones de la recogida. `--borrar` las quita, con las operaciones de las tomas hechas en ellas.
+
 #### Documentos de Veolab Web
 
 Requieren el módulo DOC activo y `DOC_EXP` con acceso en el perfil (si no, `403`). Nunca los `WEB_*`
