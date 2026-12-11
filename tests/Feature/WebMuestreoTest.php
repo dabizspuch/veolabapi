@@ -678,6 +678,10 @@ class WebMuestreoTest extends TestCase
         $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => 'PH', 'COR1COD' => 1, 'CORCVAL' => '7,4']);
         $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $toma)->assertOk();
         $this->assertCount(1, $resultados->peticiones);
+        // Para el acta: la visita trae de la muestra tomada cuándo se tomó y lo medido en campo
+        $tomada = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0');
+        $this->assertSame(['tomada', '2026-12-09T10:20:00', [['nombre' => 'pH in situ', 'unidad' => null, 'valor' => '7,4']]],
+            [$tomada['estado'], $tomada['tomada'], $tomada['medido']]);
     }
 
     /** Etiquetas genéricas: 1-5 de la serie E emitidas; la 4, ya ligada a la operación 50. */
@@ -817,7 +821,7 @@ class WebMuestreoTest extends TestCase
             {
                 $datos = $request->all();
                 $this->peticiones[] = $datos + ['contenido' => file_get_contents($request->file('fichero')->getRealPath())];
-                DB::connection('dynamic')->table('DOCFAT')->insert(['DEL3COD' => $datos['delegacion'], 'FATCNOM' => $datos['nombre'], 'FATCTIP' => 'jpg',
+                DB::connection('dynamic')->table('DOCFAT')->insert(['DEL3COD' => $datos['delegacion'], 'FATCNOM' => $datos['nombre'], 'FATCTIP' => $datos['extension'],
                     'OPE2SER' => $datos['operacion_serie'] ?? null, 'OPE2COD' => $datos['operacion_codigo'] ?? null,
                     'RCG2SER' => $datos['recogida_serie'] ?? null, 'RCG2COD' => $datos['recogida_codigo'] ?? null]);
 
@@ -849,5 +853,18 @@ class WebMuestreoTest extends TestCase
         // De una toma que no ha llegado, o lo que no es una foto
         $this->web()->postJson('/api/web/muestreo/fotos', ['toma' => '3f2b8c1e-0000-4000-8000-0000000000ff'] + $foto)->assertNotFound();
         $this->web()->postJson('/api/web/muestreo/fotos', ['contenido' => base64_encode('GIF89a')] + $foto)->assertStatus(422);
+
+        // El acta de la visita: un PDF en los documentos de la recogida
+        $pdf = "%PDF-1.3\n".random_bytes(500);
+        $acta = ['uuid' => '3f2b8c1e-0000-4000-8000-000000000033', 'tipo' => 'acta', 'visita' => $visita,
+            'tomada' => '2026-12-09T11:00:00', 'contenido' => 'data:application/pdf;base64,'.base64_encode($pdf)];
+        $this->web()->postJson('/api/web/muestreo/fotos', $acta)->assertCreated()->assertJsonPath('documento', 'Acta 2026-12-09 11.00.00');
+        $this->assertSame([5, 'pdf', 'Acta de la visita', $pdf], [$documentos->peticiones[2]['recogida_codigo'],
+            $documentos->peticiones[2]['extension'], $documentos->peticiones[2]['descripcion'], $documentos->peticiones[2]['contenido']]);
+        // Solo de una visita y solo PDF
+        $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000034', 'visita' => null,
+            'toma' => '3f2b8c1e-0000-4000-8000-000000000030'] + $acta)->assertNotFound();
+        $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000035',
+            'contenido' => base64_encode($jpeg)] + $acta)->assertStatus(422);
     }
 }

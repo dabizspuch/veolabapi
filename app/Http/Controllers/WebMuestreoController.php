@@ -145,6 +145,8 @@ class WebMuestreoController extends Controller
     {
         $datos = $request->validate([
             'uuid' => 'required|uuid',
+            // foto (JPEG) o acta (PDF de la visita a una recogida)
+            'tipo' => 'nullable|in:foto,acta',
             'toma' => 'required_without:visita|nullable|uuid',
             'visita' => 'required_without:toma|nullable|string|max:300',
             'tomada' => 'required|date',

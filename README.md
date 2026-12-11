@@ -332,6 +332,10 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   (JPEG en base64). La de una toma (`toma`: el uuid con el que se envió) va a los documentos de su
   operación; la de una visita que es una recogida, a los de la recogida. Se crea con las reglas de
   `POST /documentos` y se llama «Foto AAAA-MM-DD HH.MM.SS»: un reintento no la duplica.
+- **Acta de la visita:** la genera la web en el dispositivo (PDF) y la envía por la misma ruta con
+  `tipo: acta` y `visita` (solo de una recogida): va a sus documentos como «Acta AAAA-MM-DD HH.MM.SS».
+  Para el acta, cada muestra tomada del detalle de la visita trae `tomada` (OPETREC) y `medido`
+  (`[{nombre, unidad, valor}]`, lo grabado de los parámetros que se miden en campo).
 
 | Método | Ruta | Uso |
 |---|---|---|

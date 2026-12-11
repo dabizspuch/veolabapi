@@ -351,27 +351,36 @@ class VeolabWebMuestreo
             $filtro = ['RCG2SER' => $clave[2], 'RCG2COD' => $clave[3]];
         }
 
-        $jpeg = base64_decode(preg_replace('/^data:image\/jpeg;base64,/', '', trim((string) $datos['contenido'])) ?? '', true);
-        if ($jpeg === false || ! str_starts_with($jpeg, "\xFF\xD8\xFF")) {
-            throw new BusinessRuleException('La foto tiene que ser una imagen JPEG');
+        // Una foto (JPEG) o el acta de la visita (PDF, solo de una recogida)
+        $acta = ($datos['tipo'] ?? 'foto') === 'acta';
+        if ($acta && empty($datos['visita'])) {
+            return null;
         }
-        $nombre = 'Foto '.(new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H.i.s');
+        [$extension, $mime, $cabecera, $prefijo] = $acta
+            ? ['pdf', 'application/pdf', '%PDF-', 'Acta']
+            : ['jpg', 'image/jpeg', "\xFF\xD8\xFF", 'Foto'];
+        $binario = base64_decode(preg_replace('/^data:[a-z\/]+;base64,/', '', trim((string) $datos['contenido'])) ?? '', true);
+        if ($binario === false || ! str_starts_with($binario, $cabecera)) {
+            throw new BusinessRuleException($acta ? 'El acta tiene que ser un PDF' : 'La foto tiene que ser una imagen JPEG');
+        }
+        $nombre = $prefijo.' '.(new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H.i.s');
+        $porDefecto = $acta ? 'Acta de la visita' : 'Foto de la toma en campo';
 
-        return self::conUuid('foto.'.$datos['uuid'], function () use ($db, $ctx, $vinculo, $filtro, $nombre, $jpeg, $datos) {
+        return self::conUuid('foto.'.$datos['uuid'], function () use ($db, $ctx, $vinculo, $filtro, $nombre, $binario, $datos, $extension, $mime, $porDefecto) {
             $hecha = $db->table('DOCFAT')->where('DEL3COD', $vinculo['delegacion'])->where($filtro)
-                ->where('FATCNOM', $nombre)->where('FATCTIP', 'jpg')->exists();
+                ->where('FATCNOM', $nombre)->where('FATCTIP', $extension)->exists();
             if ($hecha) {
                 return $nombre;
             }
             $temporal = tempnam(sys_get_temp_dir(), 'foto');
-            file_put_contents($temporal, $jpeg);
+            file_put_contents($temporal, $binario);
             VeolabAudit::actingAs($ctx['actor']);
             try {
-                $fichero = new UploadedFile($temporal, $nombre.'.jpg', 'image/jpeg', null, true);
+                $fichero = new UploadedFile($temporal, $nombre.'.'.$extension, $mime, null, true);
                 $peticion = Request::create('/api/documentos', 'POST', $vinculo + array_filter([
                     'nombre' => $nombre,
-                    'extension' => 'jpg',
-                    'descripcion' => mb_substr(trim((string) ($datos['descripcion'] ?? '')), 0, 255) ?: 'Foto de la toma en campo',
+                    'extension' => $extension,
+                    'descripcion' => mb_substr(trim((string) ($datos['descripcion'] ?? '')), 0, 255) ?: $porDefecto,
                 ]), [], ['fichero' => $fichero]);
                 $respuesta = app(DocumentoController::class)->store($peticion);
             } finally {
@@ -379,7 +388,7 @@ class VeolabWebMuestreo
                 @unlink($temporal);
             }
             if ($respuesta->getStatusCode() >= 300) {
-                throw new BusinessRuleException('Foto: '.(json_decode((string) $respuesta->getContent(), true)['message'] ?? 'no se ha podido guardar'));
+                throw new BusinessRuleException($nombre.': '.(json_decode((string) $respuesta->getContent(), true)['message'] ?? 'no se ha podido guardar'));
             }
 
             return $nombre;
@@ -872,7 +881,8 @@ class VeolabWebMuestreo
     /**
      * Parámetros que se miden en campo (LABTEC.TECBCAM) y servicios de cada muestra por tomar: los
      * de su operación si ya la tiene (LABRES, LABOYS) o los de su planificación (LABPYT, LABPYS). Cada
-     * medida es la primera columna editable de la técnica, sin fórmula.
+     * medida es la primera columna editable de la técnica, sin fórmula. De las tomadas, para el acta
+     * de la visita: cuándo se tomaron (OPETREC) y lo que se midió en campo (`medido`).
      */
     private static function conMedidas(array $muestras): array
     {
@@ -880,6 +890,10 @@ class VeolabWebMuestreo
         foreach ($muestras as &$m) {
             $m['medidas'] = [];
             $m['claves_servicios'] = [];
+            if ($m['estado'] === self::TOMADA && ($clave = self::claveMuestra($m['id'])) !== null
+                && ($op = self::operacionDeMuestra($clave)) !== null) {
+                $m += self::datosDeLaToma($op, $hayInSitu);
+            }
             if ($m['estado'] !== self::PENDIENTE || ($clave = self::claveMuestra($m['id'])) === null) {
                 continue;
             }
@@ -939,6 +953,29 @@ class VeolabWebMuestreo
             ->orderBy('OPE1COD')->first(['DEL3COD', 'OPE1SER', 'OPE1COD']);
 
         return $op === null ? null : [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD];
+    }
+
+    /** Cuándo se tomó la muestra y lo medido en campo (nombre, unidad, valor), para el acta. */
+    private static function datosDeLaToma(array $op, bool $hayInSitu): array
+    {
+        $db = DB::connection('dynamic');
+        $tomada = $db->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])->value('OPETREC');
+        $medido = [];
+        if ($hayInSitu) {
+            [$tecnicas] = self::tecnicasOperacion($op);
+            foreach ($tecnicas as $t) {
+                if ($t->TECBCAM !== 'T' || ($col = self::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD)) === null) {
+                    continue;
+                }
+                $valor = trim((string) $db->table('LABCOR')->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])->where('OPE3COD', $op[2])
+                    ->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD)->where('COR1COD', $col->COT1COD)->value('CORCVAL'));
+                if ($valor !== '') {
+                    $medido[] = ['nombre' => trim((string) $t->TECCNOM), 'unidad' => trim((string) ($t->TECCUNI ?? '')) ?: null, 'valor' => $valor];
+                }
+            }
+        }
+
+        return ['tomada' => self::fecha($tomada), 'medido' => $medido];
     }
 
     /** Técnicas (con su marca de campo) y servicios de una operación. */
