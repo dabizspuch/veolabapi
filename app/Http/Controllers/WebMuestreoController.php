@@ -131,7 +131,7 @@ class WebMuestreoController extends Controller
         }
         abort_if($codigo === null, 404, 'Muestra no encontrada o ya tomada');
 
-        return response()->json(['operacion' => $codigo]);
+        return response()->json(['operacion' => $codigo, 'avisos' => VeolabWebMuestreo::avisos()]);
     }
 
     /** POST /api/web/muestreo/tomas: nueva toma, sin programar. */
@@ -150,7 +150,7 @@ class WebMuestreoController extends Controller
         }
         abort_if($codigo === null, 404, 'Cliente o punto no encontrado');
 
-        return response()->json(['operacion' => $codigo], 201);
+        return response()->json(['operacion' => $codigo, 'avisos' => VeolabWebMuestreo::avisos()], 201);
     }
 
     /** POST /api/web/muestreo/muestras/{id}/no-tomada: no se pudo tomar, con su motivo. */
@@ -190,6 +190,8 @@ class WebMuestreoController extends Controller
             'campos' => 'nullable|array',
             'medidas' => 'nullable|array',
             'medidas.*' => 'nullable|string|max:255',
+            'etiquetas' => 'nullable|array|max:20',
+            'etiquetas.*' => 'string|max:300',
         ]);
     }
 

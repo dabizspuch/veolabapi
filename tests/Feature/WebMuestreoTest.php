@@ -677,4 +677,73 @@ class WebMuestreoTest extends TestCase
         $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $toma)->assertOk();
         $this->assertCount(1, $resultados->peticiones);
     }
+
+    /** Etiquetas genéricas: 1-5 de la serie E emitidas; la 4, ya ligada a la operación 50. */
+    private function etiquetas(): void
+    {
+        $schema = Schema::connection('dynamic');
+        $schema->create('LABETI', function (Blueprint $t) {
+            foreach (['DEL3COD', 'ETI1SER', 'ETICEXT', 'OPE2DEL', 'OPE2SER', 'ETICENV', 'USU2DEL', 'USU2COD', 'ETIBANU'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('ETI1COD');
+            $t->integer('OPE2COD')->nullable();
+            $t->dateTime('ETITASI')->nullable();
+            $t->primary(['DEL3COD', 'ETI1SER', 'ETI1COD']);
+        });
+        if (! $schema->hasTable('ACCCLT')) {
+            $schema->create('ACCCLT', function (Blueprint $t) {
+                $t->string('DEL3COD');
+                $t->string('CLTCTAB');
+                $t->string('CLTCSER');
+                $t->integer('CLTNVAL');
+            });
+        }
+        if (! $schema->hasColumn('LABCON', 'CONCURQ')) {
+            $schema->table('LABCON', fn (Blueprint $t) => $t->string('CONCURQ')->nullable());
+        }
+        $db = DB::connection('dynamic');
+        // NOW() de MySQL, para la fecha en que se liga
+        $db->getPdo()->sqliteCreateFunction('NOW', fn () => '2026-12-09 10:41:00', 0);
+        $db->table('ACCCLT')->insert(['DEL3COD' => '', 'CLTCTAB' => 'LABETI', 'CLTCSER' => 'E', 'CLTNVAL' => 5]);
+        $db->table('LABETI')->insert(['DEL3COD' => '', 'ETI1SER' => 'E', 'ETI1COD' => 4, 'OPE2DEL' => '', 'OPE2SER' => '', 'OPE2COD' => 50]);
+    }
+
+    public function test_al_tomar_se_ligan_las_etiquetas_leidas(): void
+    {
+        $this->tablasCampos();
+        $this->etiquetas();
+        $db = DB::connection('dynamic');
+        $falsas = $this->operacionesFalsas();
+        $falsas->alGenerar = function (array $cuerpo) use ($db) {
+            $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 99, 'OPENEST' => 0, 'OPEBANU' => 'F',
+                'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'PLO2DEL' => '', 'PLO2COD' => 20, 'FEP2COD' => 1, 'EMP2DEL' => '', 'EMP2COD' => 7,
+                'OPETREC' => $cuerpo['operacion']['fecha_recogida'], 'OPECUUI' => $cuerpo['operacion']['uuid']]);
+        };
+        $this->entrarTecnico()->assertOk();
+
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0');
+        // Antes de tomarla, la muestra se encuentra por la etiqueta de su fecha prevista
+        $this->assertSame(['19++20+1'], $muestra['codigos']);
+
+        $toma = ['uuid' => '3f2b8c1e-0000-4000-8000-000000000020', 'tomada' => '2026-12-09T10:40:00',
+            'etiquetas' => ['HTTPS://VEOLAB.ES/Q/27++E+3', '27++E+4', '27++E+9', '13++A+7']];
+        $avisos = $this->web()->postJson("/api/web/muestreo/muestras/{$muestra['id']}/tomar", $toma)->assertOk()->json('avisos');
+
+        $fila = $db->table('LABETI')->where('ETI1SER', 'E')->where('ETI1COD', 3)->first();
+        $this->assertSame([99, 'tecnico1'], [(int) $fila->OPE2COD, $fila->USU2COD]);
+        $this->assertCount(3, $avisos);
+        $this->assertStringContainsString('ya está ligada', $avisos[0]);
+        $this->assertStringContainsString('no se ha emitido', $avisos[1]);
+        $this->assertStringContainsString('13++A+7', $avisos[2]);
+
+        // Un reintento no da avisos por la etiqueta que ya es suya
+        $avisos = $this->web()->postJson("/api/web/muestreo/muestras/{$muestra['id']}/tomar", ['etiquetas' => ['27++E+3']] + $toma)->assertOk()->json('avisos');
+        $this->assertSame([], $avisos);
+
+        // Ya tomada, la muestra lleva también el código de la operación y el de su etiqueta
+        $codigos = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.codigos');
+        $this->assertSame(['19++20+1', '13+++99', '27++E+3'], $codigos);
+    }
 }

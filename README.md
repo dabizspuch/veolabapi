@@ -317,6 +317,12 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   tomar, `medidas: {id: valor}` se graban como resultados (primera columna editable sin fórmula),
   con las reglas de `PUT /resultados`: analista el recolector, fechas las de la toma; no mueven las
   fechas de la operación. Un reintento solo rellena las celdas vacías.
+- **Etiquetas:** cada muestra trae `codigos`, los de sus etiquetas sin dirección web ni asteriscos
+  (`19+DEL+PLANIFICACIÓN+FECHA` de la fecha prevista, `13+DEL+SERIE+CÓDIGO` de su operación y
+  `27+DEL+SERIE+NÚMERO` de las genéricas ya ligadas), para encontrarla al leer su etiqueta también
+  sin conexión. Al tomar, `etiquetas` (lecturas tal cual, hasta 20) liga las genéricas (tipo 27,
+  `LABETI`) a la operación con las reglas de `PUT /etiquetas/ligar`; la que no se puede ligar (de
+  otra operación, anulada, sin emitir u otro código) no impide la toma y vuelve en `avisos`.
 
 | Método | Ruta | Uso |
 |---|---|---|

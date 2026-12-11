@@ -74,6 +74,7 @@ class VeolabWebMuestreo
             'escribe' => $muestreo === 'E',
             'geoposicion' => VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'GEO'),
             'delegacion' => (string) $usuario->DEL3COD,
+            'usuario' => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
             'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
         ];
     }
@@ -180,7 +181,7 @@ class VeolabWebMuestreo
     {
         $visita = self::visitaSinMedidas($ctx, $id);
         if ($visita !== null) {
-            $visita['muestras'] = self::conMedidas($visita['muestras'] ?? []);
+            $visita['muestras'] = self::conCodigos(self::conMedidas($visita['muestras'] ?? []));
         }
 
         return $visita;
@@ -387,7 +388,21 @@ class VeolabWebMuestreo
      */
     public static function tomar(array $ctx, string $id, array $datos, int $idioma): ?string
     {
-        return self::conUuid((string) $datos['uuid'], fn () => self::tomarSinBloqueo($ctx, $id, $datos, $idioma));
+        self::$avisos = [];
+        $codigo = self::conUuid((string) $datos['uuid'], fn () => self::tomarSinBloqueo($ctx, $id, $datos, $idioma));
+        if ($codigo !== null) {
+            self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
+        }
+
+        return $codigo;
+    }
+
+    /** Avisos de la última toma (etiquetas que no se han podido ligar): la toma se guarda igual. */
+    private static array $avisos = [];
+
+    public static function avisos(): array
+    {
+        return self::$avisos;
     }
 
     /**
@@ -469,7 +484,53 @@ class VeolabWebMuestreo
      */
     public static function nuevaToma(array $ctx, array $datos, int $idioma): ?string
     {
-        return self::conUuid((string) $datos['uuid'], fn () => self::nuevaTomaSinBloqueo($ctx, $datos, $idioma));
+        self::$avisos = [];
+        $codigo = self::conUuid((string) $datos['uuid'], fn () => self::nuevaTomaSinBloqueo($ctx, $datos, $idioma));
+        if ($codigo !== null) {
+            self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
+        }
+
+        return $codigo;
+    }
+
+    /**
+     * Liga a la operación de la toma las etiquetas genéricas leídas (tipo 27, LABETI), con las
+     * reglas de VeolabLabels: una ya ligada a esta operación no hace nada (reintentos), una de
+     * otra, anulada o sin emitir no se liga y queda como aviso. Otros códigos se ignoran.
+     */
+    private static function ligarEtiquetas(array $ctx, string $uuid, array $datos): void
+    {
+        $lecturas = array_values(array_unique(array_filter(array_map('trim', (array) ($datos['etiquetas'] ?? [])))));
+        if ($lecturas === []) {
+            return;
+        }
+        if (! VeolabVersion::isV3() || ! VeolabEsquema::tieneTabla(VeolabLabels::TABLE)) {
+            self::$avisos[] = 'Las etiquetas no se han ligado: la base del laboratorio no tiene etiquetas genéricas';
+
+            return;
+        }
+        $op = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD']);
+        if ($op === null) {
+            return;
+        }
+        VeolabAudit::actingAs($ctx['actor']);
+        try {
+            foreach ($lecturas as $lectura) {
+                $partes = VeolabLabels::parseReading($lectura);
+                if ($partes === null || $partes['tipo'] !== VeolabLabels::BARCODE_TYPE || ! preg_match('/^\d{1,10}$/', $partes['codigo'])) {
+                    self::$avisos[] = "La etiqueta {$lectura} no es una etiqueta genérica del laboratorio";
+                    continue;
+                }
+                try {
+                    VeolabLabels::link($partes['delegacion'], $partes['serie'], (int) $partes['codigo'],
+                        (string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD, $ctx['usuario'][0] ?? '', $ctx['usuario'][1] ?? '');
+                } catch (BusinessRuleException $e) {
+                    self::$avisos[] = $e->getMessage();
+                }
+            }
+        } finally {
+            VeolabAudit::actingAs(null);
+        }
     }
 
     private static function nuevaTomaSinBloqueo(array $ctx, array $datos, int $idioma): ?string
@@ -721,6 +782,40 @@ class VeolabWebMuestreo
             $m['claves_servicios'] = array_map(fn ($s) => self::id($s), $servicios);
             if ($hayInSitu) {
                 $m['medidas'] = self::medidas(array_filter($tecnicas, fn ($t) => $t->TECBCAM === 'T'));
+            }
+        }
+
+        return $muestras;
+    }
+
+    /**
+     * Códigos de etiqueta de cada muestra, para encontrarla al leer su etiqueta (también sin
+     * conexión): el de su fecha prevista (tipo 19: 19+DEL+PLANIFICACIÓN+FECHA), el de su operación
+     * si la tiene (tipo 13) y las etiquetas genéricas ya ligadas a ella (tipo 27). Sin la URL ni
+     * asteriscos, como los deja VeolabLabels::parseReading.
+     */
+    private static function conCodigos(array $muestras): array
+    {
+        $etiquetas = VeolabEsquema::tieneTabla(VeolabLabels::TABLE);
+        foreach ($muestras as &$m) {
+            $m['codigos'] = [];
+            if (($clave = self::claveMuestra($m['id'])) === null) {
+                continue;
+            }
+            if ($clave[0] === 'F') {
+                $m['codigos'][] = implode(VeolabLabels::SEPARATOR, ['19', $clave[1], $clave[2], $clave[3]]);
+            }
+            $op = self::operacionDeMuestra($clave);
+            if ($op === null) {
+                continue;
+            }
+            $m['codigos'][] = implode(VeolabLabels::SEPARATOR, [VeolabLabels::OPERATION_BARCODE_TYPE, $op[0], $op[1], $op[2]]);
+            if ($etiquetas) {
+                foreach (DB::connection('dynamic')->table(VeolabLabels::TABLE)->where('OPE2DEL', $op[0])->where('OPE2SER', $op[1])
+                    ->where('OPE2COD', $op[2])->where(fn ($w) => $w->whereNull('ETIBANU')->orWhere('ETIBANU', '<>', 'T'))
+                    ->get(['DEL3COD', 'ETI1SER', 'ETI1COD']) as $e) {
+                    $m['codigos'][] = implode(VeolabLabels::SEPARATOR, [VeolabLabels::BARCODE_TYPE, $e->DEL3COD, $e->ETI1SER, $e->ETI1COD]);
+                }
             }
         }
 
