@@ -319,6 +319,8 @@ v2 no cambia: lo de Veolab 3 es aditivo y la API se adapta a cada base de datos
   (esta base de datos está en la versión 2.4)»).
 - **Recursos nuevos** (tablas que no existen antes: `/envases`, `/lugares`,
   `/temperaturas`, `/motivos-anulacion`, `/recogidas`, `/etiquetas`; `$sinceVersion`): `422` con el mismo texto para cualquier método.
+  Lo mismo con los de Veolab 3.1 (`$sinceVersion = '3.1'`: `/tareas-manuales`, tabla `ACCTMA`), con el texto
+  «requiere la base de datos de Veolab 3.1».
 - **Comportamientos**: mensajería (módulo `COM` sin tipo ni lectura antes de 3.0, `MEN`
   después), contraseñas (cifrado anterior antes de 3.0, hash PBKDF2 después), reglas de
   subclientes y predeterminados o fórmulas de autodefinibles solo en 3.0.
@@ -2055,9 +2057,10 @@ GET /api/v2/tareas-pendientes/recuento   (mismos parámetros)
 | `FA` | Participar en intercomparación | Q | Familia del plan (`CALFAE`, no de baja) que le toca este año o sin participación en su periodo | Escritura en `CAL_EAF` (cargo) | 31 de diciembre del año de la próxima participación o del actual (sí) |
 | `OB` | Definir los objetivos de calidad | Q | Desde el 1 de febrero, ningún `CALOBJ` del año actual. «Objetivos de calidad de <año> sin definir»; `codigo` = el año | Especial 1 de `CAL_OBJ` (cargo) | 1 de febrero (no) |
 | `OA` | Cerrar los objetivos de calidad | Q | Una por cada año anterior con objetivos de `OBJCEST` distinto de `C`. «Objetivos de calidad de <año>: <n> sin cerrar»; `codigo` = el año | Ídem | 1 de enero del año siguiente (no) |
+| `TM` | Tarea manual | T | Solo en bases de Veolab 3.1 o posteriores (como `MN` y `MR`, que tampoco salen en bases 3.0): `ACCTMA` con `TMATFIN` nula asignada al usuario (`USU2*`), de cualquier delegación. `registro` = el código `TMA1COD`, `descripcion` = `TMACTIT`, serie `''` | Personal (su asignado) | `TMADLIM` (sí) o sin fecha |
 
 - Grupos: `Q` calidad, `P` proveedores, `E` personal, `D` documentos, `I` informes, `S` solicitudes,
-  `O` operaciones, `M` inventario y `V` ventas.
+  `O` operaciones, `M` inventario, `V` ventas y `T` tareas manuales (Veolab 3.1).
 - Plan de intercomparaciones: el de `VeolabProficiencyPlan::families` (`EAP_CalcularPlan`) con los años
   por defecto (los 4 anteriores y el actual) y la delegación del usuario.
 - Documentos: los controlados de verdad (`VeolabDocumentControl::whereControlled`, sin accesos directos)
@@ -2065,7 +2068,7 @@ GET /api/v2/tareas-pendientes/recuento   (mismos parámetros)
   (`DCT_CarpetasVisibles` del escritorio), como en la lista de controlados (§11).
 - **Cada tarea**: `tipo`, `tipo_texto`, `grupo`, `tabla` (la del registro que se abre: `CALINC`,
   `CALAUI`, `CALEAP`, `CALRDI`, `SINPRO`, `GRHEMP`, `DOCFAT`, `LABINF`, `LABSOL`, `LABOPE`, `ALMSEL`,
-  `ALMPRD`, `FACPRE`, `LABCDC`, `CALFAE`),
+  `ALMPRD`, `FACPRE`, `LABCDC`, `CALFAE`, `ACCTMA`),
   `delegacion`, `serie` y `codigo` (clave del registro; `null` lo que no tiene, y todo en `RA`; en `ALMSEL`,
   `serie` es el producto `PRD3COD` y `codigo` la serie `SEL1COD`), `registro` (código con el formato de
   la tabla; el código del proveedor, el nombre del empleado, el código del documento o, en equipos, el
@@ -2086,12 +2089,59 @@ GET /api/v2/tareas-pendientes/recuento   (mismos parámetros)
 - **Respuesta**: `{data: [...], meta: {total, vencidas, con_empleado, omitidos, version_bd}}`.
   `con_empleado` = `F` si el usuario no está enlazado con un empleado (solo ve las de su cargo). El
   recuento: `{data: {total, vencidas, por_tipo: {IC: n, ...}}, meta: {con_empleado, omitidos, version_bd}}`
-  (`por_tipo` con los veintiocho tipos).
+  (`por_tipo` con todos los tipos de la tabla, en su orden; `TM` también en bases anteriores a la 3.1, a 0).
 - `/usuarios` expone `abrir_tareas_al_iniciar` (`ACCUSU.USUBTAP`, `T`/`F`: abrir la lista al iniciar
   sesión en el escritorio), desde Veolab 3 y solo si la base ya tiene la columna.
 
 **Sin hacer:** los colores (ámbar a 7 días) y el texto del plazo, que son de presentación; posponer La tarea «Valorar la actualización de Veolab» (`VV`, validación del software, `ACCPAR.PARCVVA`) es solo del escritorio: la API no conoce la versión del ejecutable instalado.
 tareas y lo que el escritorio tampoco tiene (resultados).
+
+### Tareas manuales (Veolab 3.1)
+
+El «por hacer» que un usuario anota a mano en la ventana Tareas pendientes, para sí o para otro usuario
+(tabla `ACCTMA`, solo en bases con `PARCVBD` >= `3.1`; `TareaManualController`, `$sinceVersion = '3.1'`).
+Pendientes, salen en las tareas pendientes de su asignado como tipo `TM` (tabla de arriba).
+
+```
+GET    /api/v2/tareas-manuales?usuario_delegacion=&usuario_codigo=[&realizada=T|F&asignadas_a_mi=T&encargadas_a_otros=T]
+GET    /api/v2/tareas-manuales?delegacion=&codigo=&usuario_delegacion=&usuario_codigo=
+POST   /api/v2/tareas-manuales?usuario_delegacion=&usuario_codigo=
+PUT    /api/v2/tareas-manuales?delegacion=&codigo=&usuario_delegacion=&usuario_codigo=
+DELETE /api/v2/tareas-manuales?delegacion=&codigo=&usuario_delegacion=&usuario_codigo=
+```
+
+- **Usuario que actúa** en la query en todos los métodos, como en `/tareas-pendientes` (la API no tiene
+  sesión; `422` sin `usuario_codigo`), con el mismo acceso (`VeolabTasks::forUser`: existe, no está de baja
+  ni es de tipo cliente, módulo `COM` y `COM_TAR` en su perfil). Quién hace el cambio en la auditoría
+  sigue saliendo de la cabecera `X-Veolab-Sesion`, como en el resto de recursos.
+- **Solo su creador y su asignado** la ven, la cambian, la marcan realizada o pendiente y la eliminan: el
+  listado solo devuelve las que el usuario creó o tiene asignadas (también con la clave completa) y `PUT` o
+  `DELETE` de otra dan `422` («Solo pueden cambiar o eliminar la tarea quien la creó y a quien está
+  asignada»). Filtros propios: `realizada=T|F`, `asignadas_a_mi=T` y `encargadas_a_otros=T` (creadas por el
+  usuario para otro; juntos, `422`); además los de campo, `search` (tarea y notas), orden y paginación.
+- **Campos**: `delegacion` (`DEL3COD`) y `codigo` (`TMA1COD`), `tarea` (`TMACTIT`, obligatoria, 255),
+  `notas` (`TMACDES`), `fecha_limite` (`TMADLIM`, solo fecha), `asignada_delegacion`/`asignada_codigo`
+  (`USU2*`); de solo lectura `creada_por_delegacion`/`creada_por_codigo` (`USC2*`), `creada_el` (`TMATCRE`),
+  `realizada_el` (`TMATFIN`) y `realizada_por_delegacion`/`realizada_por_codigo` (`USF2*`); registro
+  relacionado opcional `relacionado_tabla`/`relacionado_delegacion`/`relacionado_serie`/`relacionado_codigo`
+  (`TMACTAB`, `TMACDEL`, `TMACSER`, `TMACCOD`, como `CALIYE.IYEC*`: serie hasta 30 caracteres y código hasta 50; una base 3.1 sin la tabla `ACCTMA` responde 422 y no da tareas `TM`). Calculados: `realizada` (booleano:
+  `realizada_el` no nula) y `asignada_nombre`, `creada_por_nombre`, `realizada_por_nombre` (`USUCNOM`).
+- **Alta**: delegación = la del usuario que la crea (otra da `422`) y código del contador `ACCCLT`
+  (`'ACCTMA'`, serie `''`, esa delegación; no se puede indicar). Sin asignado, para el propio usuario.
+  `creada_por_*` = el usuario y `creada_el` = `NOW()` del servidor de base de datos.
+- **Asignable**: usuario activo (`USUBBAJ` distinto de `T` o nulo) que no es de tipo cliente (`USUNTIP`
+  distinto de 1 o nulo) y cuyo perfil tiene acceso a las tareas pendientes (`ACCPYF` de `ACCUSU.PER2*` con
+  `FUN3COD = 'COM_TAR'` y `PYFNACC > 0`, como el escritorio); si el usuario que actúa tiene delegación, solo
+  de la suya o de la central (`''`). Se comprueba al crear y al cambiar de asignado; un `PUT` que no cambia
+  el asignado no lo revalida (puede haber perdido el acceso después).
+- **Realizada**: `realizada: true` (también `T`/`1`) pone `realizada_el` = ahora y `realizada_por_*` = el
+  usuario (si ya lo estaba, no cambia); `false` vuelve a pendiente y deja los tres a `NULL`.
+- **Registro relacionado**: `relacionado_tabla` de entre `LABOPE`, `LABINF`, `SINCLI`, `SINPRO`, `GRHEMP`,
+  `LABTEC`, `ALMSEL`, `ALMPRD`, `CALINC`, `LABCDC`, `CALEAP`, `CALAUI`, `CALRDI`, `CALOBJ`, `FACPRE`, `LABSOL`
+  y la clave en texto (`relacionado_codigo` obligatorio con tabla; delegación y serie, `''` si no se dan);
+  no se comprueba que el registro exista. Sin tabla (o `null`), los cuatro a `NULL`.
+- **Auditoría** (`ACCAUD`, tabla `ACCTMA`) de alta, modificación y eliminación como en el resto de
+  recursos; la fila es «delegación-código-tarea» (formato de reserva sin configuración en `ACCCFC`).
 
 ## 11 undevicies. Calidad: objetivos e indicadores
 

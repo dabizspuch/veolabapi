@@ -309,7 +309,8 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   (ocultos fuera; sin configurar, los nuevos de la 3.0 ocultos) y los autodefinibles de operación,
   en su orden. `obligatorio`: lo exige `CONCCAO` para recibir; la toma no lo impide.
   Con la casilla «Se toma en campo» (`LABAUT.AUTBCAM`) marcada en alguno, solo los marcados; sin
-  ninguna, todos los activos. `medida`: temperatura, cloro, pH, conductividad y autodefinibles
+  ninguna, todos los activos (solo cuenta la marca de un campo que se vería: ni filas tapadas por la
+  de la delegación ni campos de baja). `medida`: temperatura, cloro, pH, conductividad y autodefinibles
   numéricos. `servicios`: los autodefinibles ligados a servicios (`LABAYS`) solo van en las muestras
   que llevan alguno (la muestra trae `claves_servicios`).
 - **Medidas in situ:** las técnicas con «In situ» (`LABTEC.TECBCAM`) de cada muestra por tomar
@@ -325,7 +326,7 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   otra operación, anulada, sin emitir u otro código) no impide la toma y vuelve en `avisos`.
 - **Firma del cliente:** en una visita que es una recogida, `PUT` admite `firma_imagen` (PNG en
   base64 o data URL; vacía, la borra) y `firmada` (fecha y hora). Se guarda en `LABRFI` (Veolab 3.1,
-  en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR`; sin esa tabla solo se guarda el nombre.
+  en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR` (al borrar la imagen se vacía; al borrar la recogida se borra la imagen); sin esa tabla solo se guarda el nombre.
   El detalle de la visita trae `firma_imagen` (si la tiene), `firma_dibujada` (si la base la guarda)
   y `firmada`; `GET /api/web/muestreo/visitas/{id}/firma` da el PNG.
 - **Fotos:** `POST /api/web/muestreo/fotos {uuid, toma | muestra | visita, tomada, descripcion?, contenido}`
@@ -895,8 +896,9 @@ Agenda de los usuarios, festivos, notificaciones, mensajería y avisos emergente
 | `/avisos` | G D | `ACCAVI` | Avisos emergentes pendientes de un usuario. |
 | `/avisos/vistos` | P | `ACCAVI` | Marca como vistos todos los avisos vencidos de un usuario. Cuerpo `{usuario_*[, tipo]}`. |
 | `/avisos-servicio` | G | — | Avisos de servicio de SPUCH vigentes para el laboratorio (cortes programados, incidencias urgentes y comunicaciones), los mismos que muestra Veolab; urgentes primero. Solo lectura. Si spuch.com no responde, `data` vacío y `meta.disponible = false`, nunca un error. Fechas en hora peninsular española (`meta.zona_horaria`). |
-| `/tareas-pendientes` | G | `—` | Tareas pendientes de un usuario (Veolab 3, módulo COM, funcionalidad `COM_TAR`), calculadas al vuelo: incidencias y acciones, auditorías, ensayos de aptitud, revisión por la dirección y documentos controlados (revisar y aprobar ediciones, revisión periódica, lecturas pendientes y copias por retirar, con el módulo CAL), proveedores, autorizaciones, firmas, solicitudes, fecha de compromiso de las operaciones, calibración, verificación y mantenimiento de equipos, patrones y materiales de referencia caducados o a punto de caducar, stock bajo el mínimo, seguimiento de presupuestos, gráficos de control en error, familias del plan de intercomparaciones, objetivos de calidad sin definir o sin cerrar y, del muestreo de campo (Veolab 3.1), muestras no tomadas y muestras de campo sin recibir. `?usuario_*[&tipo=&grupo=&solo_vencidas=T&solo_mias=T]`. Solo lectura. |
+| `/tareas-pendientes` | G | `—` | Tareas pendientes de un usuario (Veolab 3, módulo COM, funcionalidad `COM_TAR`), calculadas al vuelo: incidencias y acciones, auditorías, ensayos de aptitud, revisión por la dirección y documentos controlados (revisar y aprobar ediciones, revisión periódica, lecturas pendientes y copias por retirar, con el módulo CAL), proveedores, autorizaciones, firmas, solicitudes, fecha de compromiso de las operaciones, calibración, verificación y mantenimiento de equipos, patrones y materiales de referencia caducados o a punto de caducar, stock bajo el mínimo, seguimiento de presupuestos, gráficos de control en error, familias del plan de intercomparaciones, objetivos de calidad sin definir o sin cerrar y, del muestreo de campo (Veolab 3.1), muestras no tomadas y muestras de campo sin recibir; desde Veolab 3.1, las tareas manuales que tiene asignadas (`TM`). `?usuario_*[&tipo=&grupo=&solo_vencidas=T&solo_mias=T]`. Solo lectura. |
 | `/tareas-pendientes/recuento` | G | `—` | Recuento de las tareas pendientes de un usuario: `{total, vencidas, por_tipo}`. Mismos parámetros. |
+| `/tareas-manuales` | G P U D | `ACCTMA` | Tareas anotadas a mano (Veolab 3.1) para uno mismo o para otro usuario: tarea, notas, fecha límite, asignada a, realizada (fecha y usuario) y registro relacionado opcional. `?usuario_*` obligatorio en todos los métodos; solo las ven y cambian su creador y su asignado. Filtros `realizada=T\|F`, `asignadas_a_mi=T`, `encargadas_a_otros=T`. |
 
 - La API no tiene sesión de usuario: estas rutas trabajan sobre el usuario que se indique (`usuario_delegacion` + `usuario_codigo`), que la aplicación cliente toma de su usuario conectado.
 - Periodicidad (`repeticion`): diaria, semanal, mensual o anual, con fin por fecha o por número de repeticiones y traslado opcional al siguiente día laborable. Las fechas se generan hasta el horizonte de periodicidades de Veolab (al menos 180 días).
@@ -1062,6 +1064,17 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 ## Historial de versiones
 
 ### 2.1.0 — octubre de 2026
+- Contadores (`VeolabCodes`): cuando falta la fila del contador en `ACCCLT` y la tabla ya tiene
+  registros para esa delegación y serie, el primer código es el siguiente al mayor grabado (con
+  múltiplo, el primero del bloque siguiente), no 1, igual que el escritorio desde la 3.0.3. Si el
+  contador existe, manda su valor. Sin tabla propia o con códigos de texto se empieza en 1 como antes.
+- Contadores (`VeolabCodes`): si el código que toca ya existe en la tabla (introducido a mano o
+  contador atrasado), `next()` avanza de uno en uno y, tras 25 ocupados seguidos, salta tras el
+  mayor grabado conservando el resto del múltiplo; `reserve()` toma el bloque tras el mayor si
+  alguno de sus códigos existe. Así quedan protegidas las altas que insertan el código sin
+  comprobarlo (avisos, notificaciones, sesiones, mensajes, solicitudes, recogidas, agenda,
+  evaluaciones, seguimiento, firmas, conexiones). Excepción: `LABFEP` (fechas de planificación) no
+  se comprueba código a código, porque no tiene índice por el código.
 - Veolab 3: el portal web (`WEB`, `WEB_RES`, `WEB_DOC`) ya no aparece en `/perfiles/permisos` y no se
   puede cambiar (`422`): todo perfil lo tiene siempre con acceso 3, y `POST` y `PUT /perfiles` y
   `PUT /perfiles/permisos` lo añaden si falta. Nueva funcionalidad `LAB_MUE` (Muestreo, grupo
@@ -1363,6 +1376,16 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
   `tabla` `LABFEP`, `codigo` = planificación y `serie` = código de la fecha. `MR` muestras de campo
   sin recibir: operaciones tomadas con Veolab Web (`OPECUUI`) que siguen en estado 0 un día después
   de tomarlas (vencen ese día), para quien modifica la recepción (`LAB_REC`).
+- Veolab 3.1: tareas manuales (`/tareas-manuales`, `ACCTMA`), el «por hacer» que un usuario anota a
+  mano para sí o para otro. El usuario que actúa va en la query (`usuario_delegacion` +
+  `usuario_codigo`, con el acceso de las tareas pendientes) y solo su creador y su asignado la ven,
+  cambian, marcan realizada (`realizada: true`, con fecha y usuario) o pendiente y eliminan. Se crea
+  en la delegación del usuario con el contador `ACCCLT`; sin asignado, para él mismo; asignable a
+  usuarios activos que no son de tipo cliente y tienen acceso a las tareas pendientes (`COM_TAR` en
+  su perfil), de su delegación o de la central (un `PUT` que no cambia el asignado no lo revalida). Registro relacionado
+  opcional (`relacionado_tabla` de una lista de fichas y su clave). Pendientes, salen en las tareas
+  pendientes de su asignado como tipo `TM`, grupo `T` («Tareas manuales»), con la fecha límite como
+  vencimiento. En bases anteriores a la 3.1, `422`.
 - Veolab Web, muestreo: la posición (llegada a la visita, tomas y puntos cercanos) solo con el
   módulo de geoposicionamiento (`GEO`) activo, como en Veolab; `GET /web/muestreo` lo dice en
   `geoposicion`. Las coordenadas de los puntos admiten la letra del hemisferio.

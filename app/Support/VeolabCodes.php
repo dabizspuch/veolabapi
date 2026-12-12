@@ -14,6 +14,29 @@ class VeolabCodes
     /** Configuración de ACCCFC por BD y tabla (false = la tabla no tiene). */
     private static array $config = [];
 
+    /** Numeraciones (BD.tabla, con o sin serie) cuya tabla no permite comprobar si un código existe. */
+    private static array $unchecked = [];
+
+    /** Códigos ocupados seguidos antes de recolocar el contador tras el mayor (como el escritorio). */
+    private const REALIGN_ATTEMPTS = 25;
+
+    /**
+     * Tablas cuya clave no sigue la convención DEL3COD + xxx1SER + xxx1COD:
+     * [columna de la delegación del contador, columna de su serie, columna del
+     * código, ¿se comprueba cada código?]. null = el contador no usa esa parte.
+     * LABFEP no se comprueba código a código: no tiene índice por el código y
+     * las fechas se crean por cientos; solo se mira su máximo al crear el contador.
+     */
+    private const KEYS = [
+        'ACCCNX' => [null, null, 'CNX1COD', true],
+        'ACCFIR' => [null, null, 'FIR1COD', true],
+        'AGEAGE' => ['USU3DEL', 'USU3COD', 'AGE1COD', true],
+        'AGEFEC' => ['USU3DEL', 'USU3COD', 'FEC1COD', true],
+        'CLISEG' => ['CLI3DEL', null, 'SEG1COD', true],
+        'SINEVA' => ['PRO3DEL', null, 'EVA1COD', true],
+        'LABFEP' => ['PLO3DEL', null, 'FEP1COD', false],
+    ];
+
     /**
      * Siguiente valor del contador (DBS_Autoincremento, rama ACCCLT).
      * DEBE llamarse dentro de una transacción: bloquea la fila con FOR UPDATE.
@@ -32,7 +55,13 @@ class VeolabCodes
         if (! $row) {
             // Serie nueva. Si otro proceso la crea a la vez, la clave primaria de ACCCLT descarta
             // esta inserción y se sigue con su fila, ya bloqueada (la espera dura hasta su commit)
-            $value = $multiple > 1 ? $multiple + 1 : 1;
+            // Si la tabla ya tiene registros se sigue tras el mayor código grabado, no desde 1
+            $last = self::lastRecorded($table, $series, $delegation, $multiple);
+            if ($last > 0) {
+                $value = $multiple > 1 ? (intdiv($last, $multiple) + 1) * $multiple + 1 : $last + 1;
+            } else {
+                $value = $multiple > 1 ? $multiple + 1 : 1;
+            }
             if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $value]) > 0) {
                 return $value;
             }
@@ -43,6 +72,24 @@ class VeolabCodes
         $value = $multiple > 1
             ? (intdiv($current, $multiple) + 1) * $multiple + ($current % $multiple)
             : $current + 1;
+
+        // El siguiente código ya existe (se introdujo a mano o el contador se ha quedado por detrás):
+        // se avanza de uno en uno y, si no aparece uno libre, se salta de una vez tras el mayor
+        // grabado conservando el resto del múltiplo, como el escritorio (INTENTOS_RECOLOCAR). Protege
+        // a las altas que piden el código y lo insertan sin comprobarlo (avisos, notificaciones,
+        // sesiones, solicitudes...)
+        $step = max($multiple, 1);
+        for ($attempt = 0; self::taken($table, $series, $delegation, $value, $value); $attempt++) {
+            if ($attempt >= self::REALIGN_ATTEMPTS) {
+                $last = self::lastRecorded($table, $series, $delegation, 1);
+                $free = $multiple > 1
+                    ? (intdiv($last, $multiple) + 1) * $multiple + ($current % $multiple)
+                    : $last + 1;
+                $value = max($value + $step, $free);
+                break;
+            }
+            $value += $step;
+        }
 
         DB::connection('dynamic')->table('ACCCLT')->where($where)->update(['CLTNVAL' => $value]);
 
@@ -65,17 +112,108 @@ class VeolabCodes
         $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
 
         if (! $row) {
-            // Serie nueva: como en next(), si otro proceso se adelanta se sigue con su fila
-            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $count]) > 0) {
-                return $count;
+            // Serie nueva: como en next(), tras el mayor código grabado, y si otro proceso se
+            // adelanta se sigue con su fila
+            $value = self::lastRecorded($table, $series, $delegation, 1) + $count;
+            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $value]) > 0) {
+                return $value;
             }
             $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->sole();
         }
 
         $value = (int) $row->CLTNVAL + $count;
+
+        // Si alguno de los códigos reservados ya existe, el bloque se toma tras el mayor grabado
+        if (self::taken($table, $series, $delegation, $value - $count + 1, $value)) {
+            $value = max($value, self::lastRecorded($table, $series, $delegation, 1) + $count);
+        }
+
         DB::connection('dynamic')->table('ACCCLT')->where($where)->update(['CLTNVAL' => $value]);
 
         return $value;
+    }
+
+    /**
+     * ¿Existe ya en la tabla algún código entre $from y $to para la delegación
+     * y la serie? Las columnas salen de scope(), como en lastRecorded(). Si la
+     * tabla no se puede consultar así (contador sin tabla propia) devuelve
+     * false y no se vuelve a preguntar en la petición: esas numeraciones quedan
+     * como estaban.
+     */
+    private static function taken(string $table, string $series, string $delegation, int $from, int $to): bool
+    {
+        $key = DB::connection('dynamic')->getDatabaseName().'.'.$table.($series !== '' ? '.S' : '');
+        if (isset(self::$unchecked[$key])) {
+            return false;
+        }
+
+        if (! (self::KEYS[$table][3] ?? true)) {
+            return false;
+        }
+
+        try {
+            [$query, $column] = self::scope($table, $series, $delegation);
+            if ($from === $to) {
+                $query->where($column, $from);
+            } else {
+                $query->whereBetween($column, [$from, $to]);
+            }
+
+            return $query->exists();
+        } catch (\Throwable $e) {
+            self::$unchecked[$key] = true;
+
+            return false;
+        }
+    }
+
+    /**
+     * Consulta sobre los registros de la tabla que numera el contador
+     * (delegación y serie) y la columna del código: por la convención de
+     * nombres (LABOPE -> DEL3COD, OPE1SER, OPE1COD) o por KEYS.
+     *
+     * @return array{0: \Illuminate\Database\Query\Builder, 1: string}
+     */
+    private static function scope(string $table, string $series, string $delegation): array
+    {
+        $prefix = substr($table, 3, 3);
+        [$delegationColumn, $seriesColumn, $codeColumn] = self::KEYS[$table]
+            ?? ['DEL3COD', $prefix.'1SER', $prefix.'1COD'];
+
+        $query = DB::connection('dynamic')->table($table);
+        if ($delegationColumn !== null) {
+            $query->where($delegationColumn, $delegation);
+        }
+        if ($series !== '' && $seriesColumn !== null) {
+            $query->where($seriesColumn, $series);
+        }
+
+        return [$query, $codeColumn];
+    }
+
+    /**
+     * Mayor código grabado en la tabla para la delegación y la serie, con la
+     * forma que guarda el contador (con múltiplo, el primero de su bloque),
+     * como UltimoCodigoGrabado del escritorio: un contador que se crea no
+     * empieza en 1 con la tabla llena. La columna sale de la convención de
+     * nombres (LABOPE -> OPE1COD, OPE1SER). Devuelve 0 si no hay registros o
+     * si no se puede saber (contador sin tabla propia, código de texto).
+     */
+    private static function lastRecorded(string $table, string $series, string $delegation, int $multiple): int
+    {
+        try {
+            [$query, $column] = self::scope($table, $series, $delegation);
+            $maximum = $query->max($column);
+        } catch (\Throwable $e) {
+            return 0;
+        }
+
+        if (! is_numeric($maximum) || $maximum <= 0 || $maximum > 2000000000) {
+            return 0;
+        }
+        $maximum = (int) $maximum;
+
+        return $multiple > 1 ? intdiv($maximum, $multiple) * $multiple + 1 : $maximum;
     }
 
     /**

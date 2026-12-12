@@ -266,6 +266,10 @@ class VeolabCollections
                 $db->table(self::SIGNATURE_TABLE)->insert(['DEL3COD' => $del, 'RCG3SER' => $ser, 'RCG3COD' => $cod,
                     'RFI1COD' => $n + 1, 'RFINTAM' => strlen($trozo), 'RFILIMA' => $trozo]);
             }
+            // Sin firma dibujada no queda hora de firma (como FichaRecogida al quitarla)
+            if ($png === null && VeolabEsquema::tieneColumna('LABRCG', 'RCGTFIR')) {
+                $db->table('LABRCG')->where('DEL3COD', $del)->where('RCG1SER', $ser)->where('RCG1COD', $cod)->update(['RCGTFIR' => null]);
+            }
         });
         $row = VeolabCodes::format('LABRCG', (string) $cod, $del, $ser);
         VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION_CAMPO, 'LABRCG', $row, 'LABRCGFIRMA',
@@ -475,6 +479,10 @@ class VeolabCollections
     {
         self::require($del, $ser, $cod);
         self::releaseMembers($del, $ser, $cod);
+        // La firma dibujada del cliente (LABRFI, Veolab 3.1) se va con la recogida, como en Veolab
+        if (self::signatureAvailable()) {
+            DB::connection('dynamic')->table(self::SIGNATURE_TABLE)->where('DEL3COD', $del)->where('RCG3SER', $ser)->where('RCG3COD', $cod)->delete();
+        }
         DB::connection('dynamic')->table('LABRCG')->where('DEL3COD', $del)->where('RCG1SER', $ser)->where('RCG1COD', $cod)->delete();
         VeolabAudit::recordAs($actor, VeolabAudit::BORRADO, 'LABRCG', VeolabCodes::format('LABRCG', (string) $cod, $del, $ser));
     }

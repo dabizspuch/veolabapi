@@ -31,7 +31,9 @@ use Illuminate\Support\Facades\Log;
  * Veolab 3.1, lo que hace el técnico en Veolab Web): fechas de planificación
  * no realizadas sin volver a programar (MN, quien modifica el planificador) y
  * muestras tomadas en la web que siguen sin recibir (MR, quien modifica la
- * recepción).
+ * recepción). Tareas manuales (11-dic-2026, Veolab 3.1, tabla ACCTMA): las
+ * que un usuario anota a mano para sí o para otro salen, pendientes, en las
+ * de su asignado (TM), sin filtro de delegación.
  *
  * La API no tiene sesión: el usuario lo indica la petición (como en
  * notificaciones o avisos) y su delegación hace de delegación conectada (la
@@ -64,6 +66,7 @@ class VeolabTasks
      * materiales de referencia caducados o a punto, 14-nov-2026, también al
      * final). VV (valorar la actualización de Veolab) es solo del escritorio.
      * MN y MR (muestreo de campo, ETI01756-01757, 9-dic-2026), al final.
+     * TM (tarea manual, ACCTMA, Veolab 3.1, 11-dic-2026), al final.
      */
     public const TYPES = [
         'IC' => 'Clasificar incidencia',
@@ -99,12 +102,13 @@ class VeolabTasks
         'MP' => 'Renovar patrón o material de referencia',
         'MN' => 'Muestras no tomadas',
         'MR' => 'Muestras de campo sin recibir',
+        'TM' => 'Tarea manual',
     ];
 
     /**
      * Grupos (TAR_GRUPOS): calidad, proveedores, personal, documentos, informes,
-     * solicitudes (ETI01350-01355), operaciones, inventario (ETI01398-01399) y
-     * ventas (ETI01404).
+     * solicitudes (ETI01350-01355), operaciones, inventario (ETI01398-01399),
+     * ventas (ETI01404) y tareas manuales (Veolab 3.1).
      */
     public const GROUPS = [
         'Q' => 'Calidad',
@@ -116,7 +120,14 @@ class VeolabTasks
         'O' => 'Operaciones',
         'M' => 'Inventario',
         'V' => 'Ventas',
+        'T' => 'Tareas manuales',
     ];
+
+    /** Versión de la base de datos con las tareas manuales (ACCTMA). */
+    public const MANUAL_VERSION = '3.1';
+
+    /** Versión de la base de datos con las tareas del muestreo de campo (MN y MR), como Veolab. */
+    public const FIELD_SAMPLING_VERSION = '3.1';
 
     /** Textos de las clases de incidencia (CAL_TextoClase, ETI00800-804). */
     private const CLASS_NAMES = [
@@ -203,6 +214,12 @@ class VeolabTasks
         return new self($del, $cod, $employee, $access);
     }
 
+    /** La base de datos tiene las tareas manuales: versión 3.1 y la tabla ACCTMA creada (su script ejecutado). */
+    public static function manualAvailable(): bool
+    {
+        return VeolabVersion::atLeast(self::MANUAL_VERSION) && VeolabEsquema::tieneTabla('ACCTMA');
+    }
+
     /** ¿Tiene el usuario un empleado enlazado? (sin él solo ve las tareas de su cargo) */
     public function hasEmployee(): bool
     {
@@ -267,10 +284,12 @@ class VeolabTasks
             $this->run(['OC'], fn () => $this->readCommitments());
         }
         // Muestreo de campo: quien modifica el planificador y quien modifica la recepción
-        if ($this->has('LAB_PLA', self::WRITE)) {
+        // Solo en bases de Veolab 3.1: el escritorio 3.0 no las muestra ni tiene dónde resolverlas
+        $fieldSampling = VeolabVersion::atLeast(self::FIELD_SAMPLING_VERSION);
+        if ($fieldSampling && $this->has('LAB_PLA', self::WRITE)) {
             $this->run(['MN'], fn () => $this->readNotTaken());
         }
-        if ($this->has('LAB_REC', self::WRITE)) {
+        if ($fieldSampling && $this->has('LAB_REC', self::WRITE)) {
             $this->run(['MR'], fn () => $this->readNotReceived());
         }
         if (VeolabLicense::moduleActive('dynamic', $this->database, 'ALM') && $this->has('ALM_INV', self::WRITE)) {
@@ -291,6 +310,10 @@ class VeolabTasks
         // Plan de intercomparaciones (booPlan): con Calidad y escritura en el plan (EAP_FUNCIONALIDAD_PLAN)
         if (VeolabLicense::moduleActive('dynamic', $this->database, 'CAL') && $this->has('CAL_EAF', self::WRITE)) {
             $this->run(['FA'], fn () => $this->readProficiencyPlan());
+        }
+        // Tareas manuales (ACCTMA): solo en bases de Veolab 3.1 o posteriores
+        if (self::manualAvailable()) {
+            $this->run(['TM'], fn () => $this->readManual());
         }
 
         $tasks = $this->tasks;
@@ -325,6 +348,7 @@ class VeolabTasks
             'OC', 'MN', 'MR'       => 'O',
             'MC', 'MV', 'MM', 'ST', 'MP' => 'M',
             'PS'                   => 'V',
+            'TM'                   => 'T',
             default                => 'Q',
         };
     }
@@ -1189,6 +1213,30 @@ class VeolabTasks
             $this->add('MR', 'LABOPE', (string) $row->DEL3COD, (string) $row->OPE1SER, (int) $row->OPE1COD,
                 $this->code('LABOPE', $row->OPE1COD, $row->DEL3COD, $row->OPE1SER), $text,
                 $taken !== null ? $this->addDays($taken, self::FIELD_RECEPTION_DAYS) : null, true, true);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Tareas manuales (Veolab 3.1)
+    // ------------------------------------------------------------------
+
+    /**
+     * Tareas anotadas a mano (ACCTMA) pendientes (TMATFIN nula) y asignadas
+     * al usuario (USU2*), sean de la delegación que sean: personales, con la
+     * fecha límite TMADLIM como vencimiento (sin ella, sin fecha). Tabla
+     * ACCTMA: delegación DEL3COD, serie vacía, código TMA1COD; el registro es
+     * el código y la descripción, el texto de la tarea (TMACTIT).
+     */
+    private function readManual(): void
+    {
+        $rows = DB::connection('dynamic')->table('ACCTMA')
+            ->where('USU2DEL', $this->userDel)->where('USU2COD', $this->userCod)->whereNull('TMATFIN')
+            ->orderBy('TMADLIM')->orderBy('DEL3COD')->orderBy('TMA1COD')
+            ->get(['DEL3COD', 'TMA1COD', 'TMACTIT', 'TMADLIM']);
+
+        foreach ($rows as $row) {
+            $this->add('TM', 'ACCTMA', (string) $row->DEL3COD, '', (int) $row->TMA1COD,
+                (string) $row->TMA1COD, trim((string) $row->TMACTIT), $row->TMADLIM, true, false);
         }
     }
 

@@ -776,7 +776,7 @@ class VeolabWebMuestreo
         }
         if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
             // Un reintento: las medidas que no llegaron a grabarse (solo en celdas vacías)
-            self::guardarMedidas($ctx, (string) $datos['uuid'], $datos, true);
+            self::medidasDeToma($ctx, (string) $datos['uuid'], $datos, true);
 
             return $hecha;
         }
@@ -797,7 +797,7 @@ class VeolabWebMuestreo
             if ($fecha->FEPBCOM !== 'T') {
                 $codigo = self::conOperaciones($ctx, fn ($c) => $c->generateFromPlanning(self::peticion('POST', [],
                     ['delegacion' => $del, 'codigo' => $plo, 'fecha' => $fep, 'operacion' => $operacion])));
-                self::guardarMedidas($ctx, (string) $datos['uuid'], $datos);
+                self::medidasDeToma($ctx, (string) $datos['uuid'], $datos);
 
                 return $codigo;
             }
@@ -824,7 +824,7 @@ class VeolabWebMuestreo
         // El uuid de una operación ya creada no se cambia por la API general: se anota aparte
         DB::connection('dynamic')->table('LABOPE')->where('DEL3COD', $op->DEL3COD)->where('OPE1SER', $op->OPE1SER)
             ->where('OPE1COD', $op->OPE1COD)->where(fn ($q) => $q->whereNull('OPECUUI')->orWhere('OPECUUI', ''))->update(['OPECUUI' => $uuid]);
-        self::guardarMedidas($ctx, $uuid, $datos);
+        self::medidasDeToma($ctx, $uuid, $datos);
 
         return $codigo;
     }
@@ -1347,6 +1347,21 @@ class VeolabWebMuestreo
             $json = $respuesta->getData(true);
             $errores = isset($json['errors']) ? ': '.implode(' ', array_merge(...array_values($json['errors']))) : '';
             throw new BusinessRuleException('Medidas en campo: '.($json['message'] ?? 'no se pudieron grabar').$errores);
+        }
+    }
+
+    /**
+     * Medidas en campo al hacer la toma: la operación ya está creada, así que si la API de resultados
+     * las rechaza (un valor no numérico, un equipo vencido que bloquea, un informe ya firmado) la toma
+     * sigue valiendo y el motivo va en los avisos. Antes se devolvía 422 y la web daba por rechazada
+     * una toma que sí existía, sin ligar sus etiquetas; se corrigen desde «Ver toma».
+     */
+    private static function medidasDeToma(array $ctx, string $uuid, array $datos, bool $soloVacias = false): void
+    {
+        try {
+            self::guardarMedidas($ctx, $uuid, $datos, $soloVacias);
+        } catch (BusinessRuleException $e) {
+            self::$avisos[] = $e->getMessage();
         }
     }
 

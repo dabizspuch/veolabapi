@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use Illuminate\Support\Facades\DB;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabFollowUp;
 
 class DelegacionController extends BaseController
@@ -151,7 +152,12 @@ class DelegacionController extends BaseController
         }
 
         foreach ($tables as $table => $reference) {
-            if (DB::connection('dynamic')->table($table)->where('DEL3COD', $code)->exists()) {
+            $query = DB::connection('dynamic')->table($table)->where('DEL3COD', $code);
+            if ($table === 'LABAUT') {
+                // La configuración de los campos fijos (tipo X) no es un autodefinible: se borra con la delegación
+                $query->where(fn ($w) => $w->whereNull('AUTCTDD')->orWhere('AUTCTDD', '<>', 'X'));
+            }
+            if ($query->exists()) {
                 throw new BusinessRuleException("La delegación no puede ser eliminada porque está siendo referenciada en {$reference}");
             }
         }
@@ -165,5 +171,12 @@ class DelegacionController extends BaseController
         DB::connection('dynamic')->table('ACCAVI')->where('DEL3COD', $code)->delete();
         DB::connection('dynamic')->table('ACCNOT')->where('DEL3COD', $code)->delete();
         DB::connection('dynamic')->table('MENMEN')->where('DEL3COD', $code)->delete();
+        // Como Delegaciones.frm: configuración de los campos fijos y, en Veolab 3.1, tareas manuales y logotipo
+        DB::connection('dynamic')->table('LABAUT')->where('DEL3COD', $code)->where('AUTCTDD', 'X')->delete();
+        foreach (['ACCTMA', 'ACCLGO'] as $table) {
+            if (VeolabEsquema::tieneTabla($table)) {
+                DB::connection('dynamic')->table($table)->where('DEL3COD', $code)->delete();
+            }
+        }
     }
 }

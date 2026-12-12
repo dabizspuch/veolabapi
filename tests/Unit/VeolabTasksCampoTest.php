@@ -106,7 +106,7 @@ class VeolabTasksCampoTest extends TestCase
         $this->assertSame('O', VeolabTasks::groupOf('MN'));
         $this->assertSame('O', VeolabTasks::groupOf('MR'));
         // Al final, como en TAR_TIPOS: no mueven el orden de los demás
-        $this->assertSame(['MN', 'MR'], array_slice(array_keys(VeolabTasks::TYPES), -2));
+        $this->assertSame(['MN', 'MR', 'TM'], array_slice(array_keys(VeolabTasks::TYPES), -3));   // TM: tareas manuales (3.1)
     }
 
     public function test_muestras_no_tomadas_sin_volver_a_programar(): void

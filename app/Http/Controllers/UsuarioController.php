@@ -370,6 +370,12 @@ class UsuarioController extends BaseController
         DB::connection('dynamic')->table('ACCNOT')
             ->where('USU2DEL', $delegation)->where('USU2COD', $code)->delete();
 
+        // Tareas manuales asignadas al usuario (Veolab 3.1); las que encargó a otros se quedan: son de su asignado
+        if (\App\Support\VeolabEsquema::tieneTabla('ACCTMA')) {
+            DB::connection('dynamic')->table('ACCTMA')
+                ->where('USU2DEL', $delegation)->where('USU2COD', $code)->delete();
+        }
+
         DB::connection('dynamic')->table('ACCFIR')
             ->where('DEL3COD', $delegation)->where('USU3COD', $code)->delete();
 

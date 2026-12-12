@@ -417,6 +417,8 @@ Route::prefix('v2')->middleware(['auth:sanctum', \App\Http\Middleware\SetClientD
     // Tareas pendientes (COM_TAR, desde Veolab 3, módulos CAL y COM): calculadas al vuelo, solo lectura
     Route::get('/tareas-pendientes/recuento', [$ns.'TareaPendienteController', 'count']);
     Route::get('/tareas-pendientes', [$ns.'TareaPendienteController', 'index']);
+    // Tareas manuales (ACCTMA, desde Veolab 3.1): las que se anotan a mano; pendientes, salen como tipo TM
+    $resource('/tareas-manuales', 'TareaManualController');
 
     // --- Configuración de Veolab: solo lectura (se mantiene en las pantallas Configurar...) ---
     Route::get('/configuracion/general', [$ns.'ConfiguracionGeneralController', 'index']);
