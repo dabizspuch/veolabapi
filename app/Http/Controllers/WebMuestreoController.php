@@ -62,6 +62,42 @@ class WebMuestreoController extends Controller
         return response()->json($semana);
     }
 
+    /**
+     * GET /api/web/muestreo/organizar?fecha=Y-m-d: el día de todos los muestreadores, con lo que está
+     * sin asignar. Solo quien organiza (planificador).
+     */
+    public function organizar(Request $request)
+    {
+        $fecha = $request->validate(['fecha' => 'required|date_format:Y-m-d'])['fecha'];
+        $dia = VeolabWebMuestreo::organizar($this->contexto($request), $fecha);
+        abort_if($dia === null, 403, 'Sin acceso al planificador');
+
+        return response()->json($dia);
+    }
+
+    /**
+     * POST /api/web/muestreo/organizar/mover: pasa una visita a un día y a un muestreador (vacío,
+     * sin asignar) en una posición de su ruta. Devuelve el id de la visita, ya como recogida.
+     */
+    public function mover(Request $request)
+    {
+        $datos = $request->validate([
+            'visita' => 'required|string|max:300',
+            'fecha' => 'required|date_format:Y-m-d',
+            'recolector' => 'nullable|string|max:200',
+            'posicion' => 'required|integer|min:0|max:1000',
+        ]);
+        try {
+            $id = VeolabWebMuestreo::mover($this->contexto($request), $datos['visita'], $datos['fecha'],
+                $datos['recolector'] ?? null, (int) $datos['posicion']);
+        } catch (BusinessRuleException $e) {
+            return response()->json($e->cuerpo(), 422);
+        }
+        abort_if($id === null, 404, 'Visita no encontrada');
+
+        return response()->json(['visita' => $id]);
+    }
+
     /** GET /api/web/muestreo/campos: los campos de la toma (pestaña Recolección y autodefinibles). */
     public function campos(Request $request)
     {

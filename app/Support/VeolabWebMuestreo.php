@@ -48,6 +48,9 @@ class VeolabWebMuestreo
     /** Días hacia atrás en los que se buscan muestras atrasadas: más atrás son planificaciones que nadie cerró. */
     public const DIAS_ATRASADAS = 30;
 
+    /** «Sin asignar»: lo que no tiene recolector, como si fuera uno más en Organizar. */
+    private const SIN_RECOLECTOR = ['', 0];
+
     /**
      * Contexto del usuario, o null si no puede usar el muestreo: empleado (o null si su usuario no
      * tiene ficha de empleado), si organiza, si escribe, si se guarda la posición (módulo GEO) y la
@@ -176,6 +179,184 @@ class VeolabWebMuestreo
         }
 
         return ['desde' => $fecha, 'empleado' => self::empleado($empleado), 'dias' => $dias];
+    }
+
+    /**
+     * Organizar un día (solo quien organiza): «Sin asignar» (recogidas sin recolector y muestras
+     * previstas sueltas sin recolector, de su delegación) y una columna por muestreador con trabajo
+     * ese día, por nombre, cada una con sus visitas en el orden de su ruta. Null si no organiza.
+     */
+    public static function organizar(array $ctx, string $fecha): ?array
+    {
+        if (! $ctx['organiza']) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $desde = $fecha.' 00:00:00';
+        $hasta = $fecha.' 23:59:59';
+        $claves = [];
+        $recogidas = $db->table('LABRCG')->where('RCGDFEC', '>=', $desde)->where('RCGDFEC', '<=', $hasta)
+            ->where(fn ($q) => $q->whereNull('RCGCEST')->orWhere('RCGCEST', '<>', 'A'))
+            ->where('EMP2COD', '>', 0)->distinct()->get(['EMP2DEL', 'EMP2COD']);
+        foreach ($recogidas as $r) {
+            $claves[] = [(string) $r->EMP2DEL, (int) $r->EMP2COD];
+        }
+        foreach (VeolabPlanningDates::listBetween(['desde' => $fecha, 'hasta' => $fecha, 'recogida' => 'F'], 2000) as $f) {
+            if ((int) $f['recolector_codigo'] > 0) {
+                $claves[] = [(string) $f['recolector_delegacion'], (int) $f['recolector_codigo']];
+            }
+        }
+        $tomas = VeolabCollections::whereUnplanned($db->table('LABOPE'))->where('EMP2COD', '>', 0)
+            ->where('OPETREC', '>=', $desde)->where('OPETREC', '<=', $hasta)
+            ->where(fn ($q) => $q->whereNull('RCG2COD')->orWhere('RCG2COD', 0))
+            ->where(fn ($q) => $q->whereNull('OPEBANU')->orWhere('OPEBANU', '<>', 'T'))
+            ->distinct()->get(['EMP2DEL', 'EMP2COD']);
+        foreach ($tomas as $o) {
+            $claves[] = [(string) $o->EMP2DEL, (int) $o->EMP2COD];
+        }
+
+        $columnas = [];
+        foreach (array_unique(array_map(fn ($c) => json_encode($c), $claves)) as $json) {
+            $empleado = json_decode($json, true);
+            if (self::deSuDelegacion($ctx, $empleado[0])) {
+                $columnas[] = ['recolector' => self::empleado($empleado), 'visitas' => self::visitasDias($empleado, [$fecha])[$fecha]];
+            }
+        }
+        usort($columnas, fn ($a, $b) => strcoll($a['recolector']['nombre'], $b['recolector']['nombre']));
+        // Lo que no es de nadie: solo lo de su delegación (o lo común)
+        $sinAsignar = array_values(array_filter(self::visitasDias(self::SIN_RECOLECTOR, [$fecha])[$fecha],
+            fn ($v) => self::deSuDelegacion($ctx, self::delegacionVisita($v['id']))));
+
+        return ['fecha' => $fecha, 'columnas' => array_merge([['recolector' => null, 'visitas' => $sinAsignar]], $columnas)];
+    }
+
+    /**
+     * Pasa una visita a un día y a un muestreador ($recolectorId; vacío, a «Sin asignar») y la pone
+     * en la posición $posicion de esa ruta (desde 0; detrás de las recogidas si no hay tantas). Una
+     * visita suelta se convierte antes en recogida, como «Organizar recogidas…» del escritorio. Una
+     * visita empezada (con llegada o con muestras tomadas o no tomadas) solo cambia de orden.
+     * Devuelve el id de la visita, ya recogida, o null si no existe o no puede organizarla.
+     */
+    public static function mover(array $ctx, string $id, string $fecha, ?string $recolectorId, int $posicion): ?string
+    {
+        $clave = self::claveVisita($id);
+        if (! $ctx['organiza'] || ! $ctx['escribe'] || $clave === null) {
+            return null;
+        }
+        $destino = self::SIN_RECOLECTOR;
+        if ($recolectorId !== null && $recolectorId !== '') {
+            $c = self::decodificar($recolectorId);
+            if (! is_array($c) || count($c) !== 2 || ! is_string($c[0]) || ! is_int($c[1]) || $c[1] <= 0
+                || ! self::deSuDelegacion($ctx, $c[0])
+                || ! DB::connection('dynamic')->table('GRHEMP')->where('DEL3COD', $c[0])->where('EMP1COD', $c[1])->exists()) {
+                return null;
+            }
+            $destino = $c;
+        }
+        $visita = self::visitaSinMedidas($ctx, $id);
+        if ($visita === null || ! self::deSuDelegacion($ctx, self::delegacionVisita($id))) {
+            return null;
+        }
+
+        return DB::connection('dynamic')->transaction(function () use ($ctx, $clave, $visita, $fecha, $destino, $posicion) {
+            [$del, $ser, $cod] = $clave[0] === 'R' ? [$clave[1], $clave[2], $clave[3]] : self::recogidaDeSuelta($ctx, $clave, $visita);
+            $recogida = VeolabCollections::require($del, $ser, $cod);
+            $actual = (int) $recogida->EMP2COD > 0 ? [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD] : self::SIN_RECOLECTOR;
+            $otroDia = substr((string) $recogida->RCGDFEC, 0, 10) !== $fecha;
+            if ($otroDia || $actual !== $destino) {
+                $resumen = $visita['resumen'];
+                if ($visita['llegada'] !== null || $resumen['tomadas'] > 0 || $resumen['no_tomadas'] > 0) {
+                    throw new BusinessRuleException('La visita ya ha empezado: solo se puede cambiar su orden en la ruta', 'visita_empezada');
+                }
+                if ($otroDia) {
+                    VeolabCollections::update($del, $ser, $cod, ['fecha' => $fecha], $ctx['actor']);
+                }
+                if ($actual !== $destino) {
+                    VeolabCollections::setCollector($del, $ser, $cod, $destino[0], $destino[1], $ctx['actor']);
+                }
+            }
+            self::ordenarRuta($ctx, $destino, $fecha, [$del, $ser, $cod], $posicion);
+
+            return self::id(['R', $del, $ser, $cod]);
+        });
+    }
+
+    /**
+     * La recogida de una visita suelta (un cliente ese día), como «Organizar recogidas…» del
+     * escritorio: con sus fechas sin operación y sus tomas sueltas, la fecha del día y su recolector,
+     * ligada a la recogida periódica si todas sus planificaciones son de la misma. Las fechas
+     * generadas de antemano no entran (tampoco en el escritorio) y siguen sueltas.
+     */
+    private static function recogidaDeSuelta(array $ctx, array $clave, array $visita): array
+    {
+        [, $empDel, $empCod, $cliDel, $cliCod, $dia] = $clave;
+        $db = DB::connection('dynamic');
+        $fechas = [];
+        $tomas = [];
+        foreach ($visita['muestras'] ?? [] as $m) {
+            $k = self::claveMuestra((string) $m['id']);
+            if ($k !== null && $k[0] === 'F') {
+                $generada = $db->table('LABFEP')->where('PLO3DEL', $k[1])->where('PLO3COD', $k[2])->where('FEP1COD', $k[3])->value('FEPBCOM');
+                if ($generada !== 'T') {
+                    $fechas[] = [$k[1], $k[2], $k[3]];
+                }
+            } elseif ($k !== null) {
+                $tomas[] = [$k[1], $k[2], $k[3]];
+            }
+        }
+        if (! $fechas && ! $tomas) {
+            throw new BusinessRuleException('Las muestras de esta visita ya tienen operación: organízalas en Veolab', 'muestras_con_operacion');
+        }
+        $clave = VeolabCollections::create([
+            'delegacion' => $fechas ? $fechas[0][0] : $tomas[0][0], 'serie' => '', 'fecha' => $dia,
+            'cliente_delegacion' => $cliDel, 'cliente_codigo' => $cliCod,
+            'empleado_recolector_delegacion' => $empDel, 'empleado_recolector_codigo' => $empCod,
+        ], $fechas, $tomas, $ctx['actor']);
+
+        if ($fechas && VeolabEsquema::tieneColumna('LABPLO', 'PGM2COD') && VeolabEsquema::tieneColumna('LABRCG', 'PGM2COD')) {
+            $periodicas = $db->table('LABPLO')->where(function ($q) use ($fechas) {
+                foreach ($fechas as [$del, $plo]) {
+                    $q->orWhere(fn ($w) => $w->where('DEL3COD', $del)->where('PLO1COD', $plo));
+                }
+            })->get(['PGM2DEL', 'PGM2COD'])->map(fn ($p) => [(string) $p->PGM2DEL, (int) $p->PGM2COD])->unique()->values();
+            if ($periodicas->count() === 1 && $periodicas[0][1] > 0) {
+                $db->table('LABRCG')->where('DEL3COD', $clave[0])->where('RCG1SER', $clave[1])->where('RCG1COD', $clave[2])
+                    ->update(['PGM2DEL' => $periodicas[0][0], 'PGM2COD' => $periodicas[0][1]]);
+            }
+        }
+
+        return $clave;
+    }
+
+    /** Numera de nuevo las recogidas de la ruta (RCGNORD desde 1) con $movida en la posición pedida. */
+    private static function ordenarRuta(array $ctx, array $empleado, string $fecha, array $movida, int $posicion): void
+    {
+        $filas = self::deRecolector(DB::connection('dynamic')->table('LABRCG'), $empleado)
+            ->where('RCGDFEC', '>=', $fecha.' 00:00:00')->where('RCGDFEC', '<=', $fecha.' 23:59:59')
+            ->where(fn ($q) => $q->whereNull('RCGCEST')->orWhere('RCGCEST', '<>', 'A'))
+            ->orderByRaw('CASE WHEN RCGNORD IS NULL THEN 1 ELSE 0 END')->orderBy('RCGNORD')->orderBy('RCGDFEC')->orderBy('RCG1COD')
+            ->get(['DEL3COD', 'RCG1SER', 'RCG1COD', 'RCGNORD']);
+        $clave = fn ($f) => [(string) $f->DEL3COD, (string) ($f->RCG1SER ?? ''), (int) $f->RCG1COD];
+        $resto = $filas->filter(fn ($f) => $clave($f) !== $movida)->values()->all();
+        $esta = $filas->first(fn ($f) => $clave($f) === $movida);
+        if ($esta === null) {
+            return;
+        }
+        array_splice($resto, max(0, min($posicion, count($resto))), 0, [$esta]);
+        foreach ($resto as $i => $f) {
+            if ($f->RCGNORD === null || (int) $f->RCGNORD !== $i + 1) {
+                [$del, $ser, $cod] = $clave($f);
+                VeolabCollections::update($del, $ser, $cod, ['orden' => $i + 1], $ctx['actor']);
+            }
+        }
+    }
+
+    /** Delegación de una visita: la de su recogida o, si es suelta, la de su cliente. */
+    private static function delegacionVisita(string $id): string
+    {
+        $clave = self::claveVisita($id);
+
+        return $clave === null ? '' : (string) ($clave[0] === 'R' ? $clave[1] : $clave[3]);
     }
 
     /** Una visita con sus muestras, o null si no existe o no es del usuario. */
@@ -1486,11 +1667,18 @@ class VeolabWebMuestreo
         return $out;
     }
 
+    /** Lo del recolector (EMP2*) o, con SIN_RECOLECTOR, lo que no tiene. */
+    private static function deRecolector($query, array $empleado)
+    {
+        return $empleado[1] > 0
+            ? $query->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
+            : $query->where(fn ($q) => $q->whereNull('EMP2COD')->orWhere('EMP2COD', 0));
+    }
+
     /** Visitas que son recogidas del recolector en esas fechas seguidas: [fecha => visitas], por su orden en la ruta. */
     private static function visitasRecogidas(array $empleado, array $fechas): array
     {
-        $recogidas = DB::connection('dynamic')->table('LABRCG')
-            ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
+        $recogidas = self::deRecolector(DB::connection('dynamic')->table('LABRCG'), $empleado)
             ->where('RCGDFEC', '>=', reset($fechas).' 00:00:00')->where('RCGDFEC', '<=', end($fechas).' 23:59:59')
             ->where(fn ($q) => $q->whereNull('RCGCEST')->orWhere('RCGCEST', '<>', 'A'))
             ->orderByRaw('CASE WHEN RCGNORD IS NULL THEN 1 ELSE 0 END')->orderBy('RCGNORD')->orderBy('RCGDFEC')->orderBy('RCG1COD')
@@ -1549,11 +1737,12 @@ class VeolabWebMuestreo
     {
         $fechas = VeolabPlanningDates::listBetween([
             'desde' => $fecha, 'hasta' => $fecha, 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
-            'recogida' => 'F',
+            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F',
         ], self::MAXIMO_DIA);
         $filas = self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas));
-        // Y lo que tomó ese día fuera de una recogida y sin planificación (una nueva toma): va con su cliente
-        $ops = VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
+        // Y lo que tomó ese día fuera de una recogida y sin planificación (una nueva toma): va con su cliente.
+        // Sin recolector no: serían todas las operaciones registradas en el laboratorio ese día
+        $ops = $empleado[1] === 0 ? collect() : VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
             ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
             ->where('OPETREC', '>=', $fecha.' 00:00:00')->where('OPETREC', '<=', $fecha.' 23:59:59')
             ->where(fn ($q) => $q->whereNull('RCG2COD')->orWhere('RCG2COD', 0))
@@ -1576,16 +1765,16 @@ class VeolabWebMuestreo
         $tope = min(self::MAXIMO_DIA * count($fechas), 2000);
         $previstas = VeolabPlanningDates::listBetween([
             'desde' => reset($fechas), 'hasta' => end($fechas), 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
-            'recogida' => 'F',
+            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F',
         ], $tope);
-        $ops = count($previstas) >= $tope ? null
+        $ops = count($previstas) >= $tope ? null : ($empleado[1] === 0 ? collect()
             : VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))
                 ->where('EMP2DEL', $empleado[0])->where('EMP2COD', $empleado[1])
                 ->where('OPETREC', '>=', reset($fechas).' 00:00:00')->where('OPETREC', '<=', end($fechas).' 23:59:59')
                 ->where(fn ($q) => $q->whereNull('RCG2COD')->orWhere('RCG2COD', 0))
                 ->where(fn ($q) => $q->whereNull('OPEBANU')->orWhere('OPEBANU', '<>', 'T'))
                 ->orderBy('OPETREC')->orderBy('OPE1COD')->limit($tope)
-                ->get(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPETREC']);
+                ->get(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPETREC']));
         if ($ops === null || $ops->count() >= $tope) {
             $out = [];
             foreach ($fechas as $f) {

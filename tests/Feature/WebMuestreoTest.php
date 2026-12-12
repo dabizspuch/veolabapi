@@ -332,6 +332,114 @@ class WebMuestreoTest extends TestCase
         $ruta->assertJsonPath('empleado.nombre', 'Luis')->assertJsonCount(1, 'visitas');
     }
 
+    /**
+     * Organizar: Marta (7) organiza. Sin asignar hoy: la recogida 12 de Bodegas Sur sin recolector y
+     * la fecha 1 de la planificación 50 (Aguas del Norte, sin recolector ni en la fecha ni en la
+     * planificación). Luis (8) tiene su muestra suelta de la planificación 30.
+     */
+    private function organiza(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'PLA', 'MODBACT' => 'T']);
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_PLA', 'PYFNACC' => 3]);
+        $db->table('LABRCG')->insert(['DEL3COD' => '', 'RCG1SER' => '', 'RCG1COD' => 12, 'RCGDFEC' => '2026-12-09 00:00:00',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'EMP2DEL' => null, 'EMP2COD' => null]);
+        $db->table('LABPLO')->insert(['DEL3COD' => '', 'PLO1COD' => 50, 'PLOCDES' => 'Sin nadie', 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
+            'EMP2DEL' => null, 'EMP2COD' => null, 'PUM2COD' => 0]);
+        $db->table('LABFEP')->insert(['PLO3DEL' => '', 'PLO3COD' => 50, 'FEP1COD' => 1, 'FEPTINI' => '2026-12-09 11:00:00', 'FEPBCOM' => 'F']);
+    }
+
+    private function columnas(string $fecha = '2026-12-09'): array
+    {
+        return array_map(fn ($c) => [$c['recolector']['nombre'] ?? null,
+            array_map(fn ($v) => [$v['tipo'], $v['codigo'], $v['cliente']['codigo']], $c['visitas'])],
+            $this->web()->getJson('/api/web/muestreo/organizar?fecha='.$fecha)->assertOk()->json('columnas'));
+    }
+
+    public function test_organizar_el_dia_con_lo_que_esta_sin_asignar(): void
+    {
+        $this->organiza();
+        $this->entrarTecnico()->assertOk();
+
+        $this->assertSame([
+            [null, [['recogida', '12', 'C00002'], ['cliente', null, 'C00001']]],
+            ['Luis', [['cliente', null, 'C00002']]],
+            ['Marta', [['recogida', '5', 'C00001'], ['cliente', null, 'C00002']]],
+        ], $this->columnas());
+        // Lo sin asignar se abre como cualquier visita
+        $suelta = $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09')->json('columnas.0.visitas.1.id');
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$suelta)->assertOk()->assertJsonPath('muestras.0.descripcion', 'Sin nadie');
+        // Y sigue sin salir en la ruta de nadie
+        $this->assertCount(2, $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas'));
+    }
+
+    public function test_sin_planificador_no_organiza(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09')->assertForbidden();
+        $id = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-10',
+            'recolector' => VeolabWebInformes::id(['', 8]), 'posicion' => 0])->assertNotFound();
+    }
+
+    public function test_una_visita_suelta_se_convierte_en_recogida_al_asignarla(): void
+    {
+        $this->organiza();
+        $this->entrarTecnico()->assertOk();
+        $suelta = $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09')->json('columnas.0.visitas.1.id');
+
+        // A Marta, la primera de su ruta
+        $nueva = $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $suelta, 'fecha' => '2026-12-09',
+            'recolector' => VeolabWebInformes::id(['', 7]), 'posicion' => 0])->assertOk()->json('visita');
+        $this->assertSame([
+            [null, [['recogida', '12', 'C00002']]],
+            ['Luis', [['cliente', null, 'C00002']]],
+            ['Marta', [['recogida', '13', 'C00001'], ['recogida', '5', 'C00001'], ['cliente', null, 'C00002']]],
+        ], $this->columnas());
+        $this->assertSame(VeolabWebInformes::id(['R', '', '', 13]), $nueva);
+        $db = DB::connection('dynamic');
+        $this->assertSame([1, 2], $db->table('LABRCG')->whereIn('RCG1COD', [13, 5])->orderBy('RCGNORD')->pluck('RCGNORD')
+            ->map(fn ($o) => (int) $o)->all());
+        $fecha = $db->table('LABFEP')->where('PLO3COD', 50)->first();
+        $this->assertSame([13, 7], [(int) $fecha->RCG2COD, (int) $fecha->EMP2COD]);
+
+        // Bajarla al final de la ruta: detrás de las recogidas, aunque se pida más allá
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $nueva, 'fecha' => '2026-12-09',
+            'recolector' => VeolabWebInformes::id(['', 7]), 'posicion' => 9])->assertOk();
+        $this->assertSame(['5', '13'], array_column(array_slice($this->columnas()[2][1], 0, 2), 1));
+    }
+
+    public function test_pasar_una_recogida_a_otro_dia_y_otro_muestreador(): void
+    {
+        $this->organiza();
+        $this->entrarTecnico()->assertOk();
+        $id = VeolabWebInformes::id(['R', '', '', 5]);
+
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-10',
+            'recolector' => VeolabWebInformes::id(['', 8]), 'posicion' => 0])->assertOk()->assertJsonPath('visita', $id);
+        $db = DB::connection('dynamic');
+        $recogida = $db->table('LABRCG')->where('RCG1COD', 5)->first();
+        $this->assertSame(['2026-12-10', 8, 1], [substr((string) $recogida->RCGDFEC, 0, 10), (int) $recogida->EMP2COD, (int) $recogida->RCGNORD]);
+        // Su muestra prevista va con ella
+        $this->assertSame(8, (int) $db->table('LABFEP')->where('PLO3COD', 10)->value('EMP2COD'));
+        $this->assertSame([['Luis', [['recogida', '5', 'C00001']]]], array_slice($this->columnas('2026-12-10'), 1, 1));
+
+        // A «Sin asignar»
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-10',
+            'recolector' => null, 'posicion' => 0])->assertOk();
+        $this->assertNull($db->table('LABRCG')->where('RCG1COD', 5)->value('EMP2COD'));
+
+        // Empezada, solo cambia de orden
+        $db->table('LABRCG')->where('RCG1COD', 5)->update(['RCGTLLE' => '2026-12-10 09:00:00']);
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-11',
+            'recolector' => null, 'posicion' => 0])->assertStatus(422)->assertJsonPath('codigo', 'visita_empezada');
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-10',
+            'recolector' => null, 'posicion' => 0])->assertOk();
+        // Ni a un empleado que no existe
+        $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => $id, 'fecha' => '2026-12-10',
+            'recolector' => VeolabWebInformes::id(['', 99]), 'posicion' => 0])->assertNotFound();
+    }
+
     public function test_no_se_pudo_tomar_y_deshacer(): void
     {
         $this->entrarTecnico()->assertOk();

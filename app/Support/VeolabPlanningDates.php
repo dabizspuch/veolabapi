@@ -280,6 +280,7 @@ class VeolabPlanningDates
      * Fechas activas en un periodo, para la agenda o la ruta de un recolector
      * (el propio de la fecha o, si no tiene, el de la planificación). Filtros:
      * desde, hasta ('Y-m-d'), recolector_delegacion, recolector_codigo,
+     * sin_recolector (true: solo las que no tienen ni en la fecha ni en la planificación),
      * estado (pendiente | generada | anulada), recogida (T = solo en
      * recogida, F = solo sueltas). Orden: orden en la ruta, hora.
      */
@@ -310,6 +311,12 @@ class VeolabPlanningDates
                     $q->where('p.EMP2DEL', $empDel)->where('p.EMP2COD', $empCode);
                 }
             });
+        }
+        if (! empty($filters['sin_recolector'])) {
+            if ($v3) {
+                $query->where(fn ($n) => $n->whereNull('f.EMP2COD')->orWhere('f.EMP2COD', 0));
+            }
+            $query->where(fn ($n) => $n->whereNull('p.EMP2COD')->orWhere('p.EMP2COD', 0));
         }
         switch ($filters['estado'] ?? null) {
             case self::GENERADA:
