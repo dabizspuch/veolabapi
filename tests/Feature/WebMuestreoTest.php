@@ -409,6 +409,27 @@ class WebMuestreoTest extends TestCase
         $this->assertSame(['5', '13'], array_column(array_slice($this->columnas()[2][1], 0, 2), 1));
     }
 
+    public function test_mover_exige_escribir_en_el_planificador_no_en_muestreo(): void
+    {
+        $this->organiza();
+        $db = DB::connection('dynamic');
+        $mover = fn () => $this->web()->postJson('/api/web/muestreo/organizar/mover', ['visita' => VeolabWebInformes::id(['R', '', '', 5]),
+            'fecha' => '2026-12-09', 'recolector' => VeolabWebInformes::id(['', 7]), 'posicion' => 0]);
+
+        // Planificador de solo lectura (1 = acceso): ve el tablero, pero no mueve
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_PLA')->update(['PYFNACC' => 1]);
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertJsonPath('organiza', true)->assertJsonPath('organiza_escribe', false);
+        $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09')->assertOk();
+        $mover()->assertNotFound();
+
+        // Escribe en el planificador y solo lee Muestreo: mueve
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_PLA')->update(['PYFNACC' => 3]);
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 1]);
+        $this->web()->getJson('/api/web/muestreo')->assertJsonPath('organiza_escribe', true)->assertJsonPath('escribe', false);
+        $mover()->assertOk();
+    }
+
     public function test_pasar_una_recogida_a_otro_dia_y_otro_muestreador(): void
     {
         $this->organiza();

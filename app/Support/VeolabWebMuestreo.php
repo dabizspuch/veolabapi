@@ -31,7 +31,8 @@ use Illuminate\Support\Facades\DB;
  *
  * Quién: personal o un usuario «otro» con acceso a Muestreo (LAB_MUE) y su ficha de empleado (ACCUSU.EMP2*) ve lo
  * suyo. Con acceso al planificador (LAB_PLA, módulo PLA) organiza: ve la ruta de cualquier
- * recolector y puede actuar en ella. Escribir exige modificar (escritura) en Muestreo.
+ * recolector y puede actuar en ella. Tomar exige escritura en Muestreo; mover visitas entre días,
+ * muestreadores o de orden (Organizar), escritura en el planificador, como «Organizar recogidas…».
  * Necesita la estructura de Veolab Web de la base (recogidas y estado de las fechas).
  */
 class VeolabWebMuestreo
@@ -69,13 +70,15 @@ class VeolabWebMuestreo
         if ($muestreo === null) {
             return null;
         }
-        $organiza = VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'PLA')
-            && VeolabPermissions::access($permiso('LAB_PLA')) !== null;
+        $planificador = VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'PLA')
+            ? VeolabPermissions::access($permiso('LAB_PLA')) : null;
         $empleado = (int) ($usuario->EMP2COD ?? 0) > 0 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null;
 
         return [
             'empleado' => $empleado,
-            'organiza' => $organiza,
+            'organiza' => $planificador !== null,
+            // Mover visitas (Organizar) cambia el planificador: hace falta escribir en él
+            'organiza_escribe' => $planificador === 'E',
             'escribe' => $muestreo === 'E',
             'geoposicion' => VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'GEO'),
             'delegacion' => (string) $usuario->DEL3COD,
@@ -102,6 +105,7 @@ class VeolabWebMuestreo
         return [
             'empleado' => $empleado,
             'organiza' => $ctx['organiza'],
+            'organiza_escribe' => $ctx['organiza_escribe'],
             'escribe' => $ctx['escribe'],
             'geoposicion' => $ctx['geoposicion'],
             'motivos' => VeolabEsquema::tieneTabla('LABMOT')
@@ -235,12 +239,12 @@ class VeolabWebMuestreo
      * en la posición $posicion de esa ruta (desde 0; detrás de las recogidas si no hay tantas). Una
      * visita suelta se convierte antes en recogida, como «Organizar recogidas…» del escritorio. Una
      * visita empezada (con llegada o con muestras tomadas o no tomadas) solo cambia de orden.
-     * Devuelve el id de la visita, ya recogida, o null si no existe o no puede organizarla.
+     * Exige escritura en el planificador, no en Muestreo. Devuelve el id de la visita, ya recogida, o null si no existe o no puede organizarla.
      */
     public static function mover(array $ctx, string $id, string $fecha, ?string $recolectorId, int $posicion): ?string
     {
         $clave = self::claveVisita($id);
-        if (! $ctx['organiza'] || ! $ctx['escribe'] || $clave === null) {
+        if (! $ctx['organiza_escribe'] || $clave === null) {
             return null;
         }
         $destino = self::SIN_RECOLECTOR;
