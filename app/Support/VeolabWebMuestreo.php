@@ -1723,6 +1723,7 @@ class VeolabWebMuestreo
             'firmada' => self::fecha($r->RCGTFIR ?? null),
             'observaciones' => trim((string) ($r->RCGCOBS ?? '')) ?: null,
             'resumen' => self::resumen($muestras),
+            'posicion' => self::posicion($muestras),
         ] + ($conMuestras ? [
             'muestras' => $muestras,
             // La firma dibujada (GET …/firma) y si la base de datos la guarda
@@ -1850,6 +1851,7 @@ class VeolabWebMuestreo
                 'orden' => null,
                 'llegada' => null, 'salida' => null, 'firma' => null, 'observaciones' => null,
                 'resumen' => self::resumen($muestras),
+                'posicion' => self::posicion($muestras),
             ] + ($conMuestras ? ['muestras' => $muestras] : []);
         }
 
@@ -2115,6 +2117,22 @@ class VeolabWebMuestreo
     }
 
     /** Recuento de las muestras de una visita. */
+    /**
+     * Dónde está la visita para el mapa: el primer punto de muestreo de sus muestras con coordenadas
+     * ({latitud, longitud}), o null. Es la posición del punto, no la del muestreador (eso es GEO).
+     */
+    private static function posicion(array $muestras): ?array
+    {
+        foreach ($muestras as $m) {
+            $p = $m['punto'] ?? null;
+            if (isset($p['latitud'], $p['longitud'])) {
+                return ['latitud' => $p['latitud'], 'longitud' => $p['longitud']];
+            }
+        }
+
+        return null;
+    }
+
     private static function resumen(array $muestras): array
     {
         $estados = array_count_values(array_column($muestras, 'estado'));

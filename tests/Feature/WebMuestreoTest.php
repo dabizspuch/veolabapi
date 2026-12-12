@@ -366,6 +366,10 @@ class WebMuestreoTest extends TestCase
             ['Luis', [['cliente', null, 'C00002']]],
             ['Marta', [['recogida', '5', 'C00001'], ['cliente', null, 'C00002']]],
         ], $this->columnas());
+        // Para el mapa, la posición del primer punto de muestreo con coordenadas; sin ninguno, null
+        $dia = $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09');
+        $dia->assertJsonPath('columnas.2.visitas.0.posicion', ['latitud' => 43.01, 'longitud' => -7.556])
+            ->assertJsonPath('columnas.0.visitas.0.posicion', null);
         // Lo sin asignar se abre como cualquier visita
         $suelta = $this->web()->getJson('/api/web/muestreo/organizar?fecha=2026-12-09')->json('columnas.0.visitas.1.id');
         $this->web()->getJson('/api/web/muestreo/visitas/'.$suelta)->assertOk()->assertJsonPath('muestras.0.descripcion', 'Sin nadie');
