@@ -913,6 +913,54 @@ class WebMuestreoTest extends TestCase
         $this->assertSame(['19++20+1', '13+++99', '27++E+3'], $codigos);
     }
 
+    /** Toma de la muestra prevista del punto 3 de C00002 (sin coordenadas), con la posición y «guardar en el punto» */
+    private function tomarConPosicion(string $uuid): void
+    {
+        $this->tablasCampos();
+        $db = DB::connection('dynamic');
+        $db->table('LABPUM')->insert(['DEL3COD' => '', 'CLI3COD' => 'C00002', 'PUM1COD' => 3, 'PUMCDES' => 'Pozo',
+            'PUMCLAT' => '', 'PUMCLON' => '', 'PUMBBAJ' => 'F']);
+        $this->operacionesFalsas()->alGenerar = function (array $cuerpo) use ($db) {
+            $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 99, 'OPENEST' => 0, 'OPEBANU' => 'F',
+                'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'PUM2COD' => 3, 'PLO2DEL' => '', 'PLO2COD' => 20, 'FEP2COD' => 1,
+                'EMP2DEL' => '', 'EMP2COD' => 7, 'OPETREC' => $cuerpo['operacion']['fecha_recogida'], 'OPECUUI' => $cuerpo['operacion']['uuid']]);
+        };
+        $this->entrarTecnico()->assertOk();
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", ['uuid' => $uuid, 'tomada' => '2026-12-09T10:40:00',
+            'latitud' => 43.1234567, 'longitud' => -7.6543219, 'guardar_en_punto' => true])->assertOk();
+    }
+
+    private function coordenadasDelPunto3(): array
+    {
+        $p = DB::connection('dynamic')->table('LABPUM')->where('CLI3COD', 'C00002')->where('PUM1COD', 3)->first();
+
+        return [$p->PUMCLAT, $p->PUMCLON];
+    }
+
+    public function test_guardar_la_posicion_en_el_punto_que_no_tiene_coordenadas(): void
+    {
+        DB::connection('dynamic')->table('ACCMOD')->insert(['MOD1COD' => 'GEO', 'MODBACT' => 'T']);
+        $this->tomarConPosicion('3f2b8c1e-0000-4000-8000-000000000031');
+        $this->assertSame(['43.123457', '-7.654322'], $this->coordenadasDelPunto3());
+
+        // Las que ya tiene no se pisan (un reintento de la misma toma no las cambia)
+        DB::connection('dynamic')->table('LABPUM')->where('CLI3COD', 'C00002')->where('PUM1COD', 3)
+            ->update(['PUMCLAT' => '43.5', 'PUMCLON' => '-7.5']);
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id'))
+            ->json('muestras.0.id');
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", ['uuid' => '3f2b8c1e-0000-4000-8000-000000000031',
+            'tomada' => '2026-12-09T10:40:00', 'latitud' => 40.0, 'longitud' => -3.0, 'guardar_en_punto' => true])->assertOk();
+        $this->assertSame(['43.5', '-7.5'], $this->coordenadasDelPunto3());
+    }
+
+    public function test_sin_geoposicion_no_guarda_la_posicion_en_el_punto(): void
+    {
+        $this->tomarConPosicion('3f2b8c1e-0000-4000-8000-000000000032');
+        $this->assertSame(['', ''], $this->coordenadasDelPunto3());
+    }
+
     /** Firma como imagen (Veolab 3.1): tabla LABRFI y hora de la firma en la recogida */
     private function firmaDibujada(): void
     {

@@ -326,6 +326,8 @@ class WebMuestreoController extends Controller
             'tomada' => 'required|date',
             'latitud' => 'nullable|numeric|between:-90,90',
             'longitud' => 'nullable|numeric|between:-180,180',
+            // Con la posición: pasarla al punto de muestreo si aún no tiene coordenadas
+            'guardar_en_punto' => 'sometimes|boolean',
             'campos' => 'nullable|array',
             'medidas' => 'nullable|array',
             'medidas.*' => 'nullable|string|max:255',

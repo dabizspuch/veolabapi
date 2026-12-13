@@ -930,6 +930,7 @@ class VeolabWebMuestreo
         $codigo = self::conUuid((string) $datos['uuid'], fn () => self::tomarSinBloqueo($ctx, $id, $datos, $idioma));
         if ($codigo !== null) {
             self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
+            self::posicionAlPunto($ctx, (string) $datos['uuid'], $datos);
         }
 
         return $codigo;
@@ -1026,6 +1027,7 @@ class VeolabWebMuestreo
         $codigo = self::conUuid((string) $datos['uuid'], fn () => self::nuevaTomaSinBloqueo($ctx, $datos, $idioma));
         if ($codigo !== null) {
             self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
+            self::posicionAlPunto($ctx, (string) $datos['uuid'], $datos);
         }
 
         return $codigo;
@@ -1069,6 +1071,41 @@ class VeolabWebMuestreo
         } finally {
             VeolabAudit::actingAs(null);
         }
+    }
+
+    /**
+     * «Guardar esta posición en el punto» (`guardar_en_punto`): con el módulo GEO, la posición de la
+     * toma pasa al punto de muestreo de su operación, solo si el punto aún no tiene coordenadas
+     * (nunca pisa las que puso el laboratorio). Basta con poder tomar muestras (decisión de David,
+     * 13-12-2026). Se audita como un cambio en los puntos de la ficha del cliente, igual que la API
+     * general. Los reintentos no hacen nada: el punto ya las tiene.
+     */
+    private static function posicionAlPunto(array $ctx, string $uuid, array $datos): void
+    {
+        if (empty($datos['guardar_en_punto']) || ! $ctx['geoposicion'] || ! $ctx['escribe']
+            || ! isset($datos['latitud'], $datos['longitud'])) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $op = $db->table('LABOPE')->where('OPECUUI', $uuid)->first(['CLI2DEL', 'CLI2COD', 'PUM2COD']);
+        if ($op === null || (int) $op->PUM2COD <= 0 || trim((string) $op->CLI2COD) === '') {
+            return;
+        }
+        $db->transaction(function () use ($db, $op, $ctx, $datos) {
+            $punto = $db->table('LABPUM')->where('DEL3COD', (string) $op->CLI2DEL)->where('CLI3COD', (string) $op->CLI2COD)
+                ->where('PUM1COD', (int) $op->PUM2COD)->lockForUpdate()->first(['PUMCLAT', 'PUMCLON']);
+            if ($punto === null || (self::coordenada($punto->PUMCLAT) !== null && self::coordenada($punto->PUMCLON) !== null)) {
+                return;
+            }
+            $db->table('LABPUM')->where('DEL3COD', (string) $op->CLI2DEL)->where('CLI3COD', (string) $op->CLI2COD)
+                ->where('PUM1COD', (int) $op->PUM2COD)->update([
+                    'PUMCLAT' => number_format((float) $datos['latitud'], 6, '.', ''),
+                    'PUMCLON' => number_format((float) $datos['longitud'], 6, '.', ''),
+                ]);
+            $fila = VeolabCodes::format('SINCLI', (string) $op->CLI2COD, (string) $op->CLI2DEL);
+            VeolabAudit::recordAs($ctx['actor'], VeolabAudit::MODIFICACION_FILA, 'SINCLI', $fila);
+            VeolabAudit::recordAs($ctx['actor'], VeolabAudit::MODIFICACION_CAMPO, 'SINCLI', $fila, 'LABPUM');
+        });
     }
 
     private static function nuevaTomaSinBloqueo(array $ctx, array $datos, int $idioma): ?string
