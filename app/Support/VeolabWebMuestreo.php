@@ -108,6 +108,9 @@ class VeolabWebMuestreo
             'organiza_escribe' => $ctx['organiza_escribe'],
             'escribe' => $ctx['escribe'],
             'geoposicion' => $ctx['geoposicion'],
+            // ¿Hay planificaciones con plazo mensual? Sin ellas la web no enseña «Este mes»
+            'plazo_mensual' => VeolabPlanningDates::conPlazoMensual()
+                && $db->table('LABPLO')->where('PLOCPLZ', 'M')->exists(),
             'motivos' => VeolabEsquema::tieneTabla('LABMOT')
                 ? $db->table('LABMOT')->whereIn('DEL3COD', ['', $ctx['delegacion']])->orderBy('MOTCVAL')->pluck('MOTCVAL')
                     ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
@@ -186,6 +189,115 @@ class VeolabWebMuestreo
     }
 
     /**
+     * El mes (Y-m) del recolector con plazo mensual: las visitas «del mes» (por cliente, con las
+     * fechas de plazo mensual aún sin día y sueltas, las que no están en una recogida), las del mes
+     * anterior que se quedaron sin día y por tomar, y el resumen de todas las de plazo mensual del
+     * mes, con día fijado o sin él. Sin las muestras. Null si no hay recolector.
+     */
+    public static function mes(array $ctx, string $mes, ?string $empleadoId): ?array
+    {
+        $empleado = self::recolectorPedido($ctx, $empleadoId);
+        if ($empleado === null) {
+            return null;
+        }
+        $inicio = new \DateTimeImmutable($mes.'-01');
+        $todas = self::fechasMensuales($empleado, $inicio);
+        $anteriores = array_filter(self::fechasMensuales($empleado, $inicio->modify('-1 month')),
+            fn ($m) => ! $m['_fijado'] && $m['estado'] === self::PENDIENTE);
+
+        return [
+            'mes' => $mes,
+            'empleado' => self::empleado($empleado),
+            'resumen' => self::resumen($todas),
+            'visitas' => self::agruparMes($empleado, $inicio->format('Y-m'), array_filter($todas, fn ($m) => ! $m['_fijado'])),
+            'anteriores' => self::agruparMes($empleado, $inicio->modify('-1 month')->format('Y-m'), $anteriores),
+        ];
+    }
+
+    /**
+     * Da un día ($fecha, Y-m-d) a las muestras aún por tomar de una visita «del mes»: pasan a la ruta
+     * de ese día como cualquier otra. Las suyas, con escritura en Muestreo; las de otro, quien
+     * organiza con escritura en el planificador. Devuelve el id de la visita de ese día o null si no
+     * existe, no puede o no queda nada por fijar.
+     */
+    public static function fijarDia(array $ctx, string $id, string $fecha): ?string
+    {
+        $c = self::decodificar($id);
+        if (! is_array($c) || count($c) !== 6 || ($c[0] ?? null) !== 'M' || ! is_string($c[1]) || ! is_int($c[2])
+            || ! is_string($c[3]) || ! is_string($c[4]) || ! is_string($c[5]) || ! preg_match('/^\d{4}-\d{2}$/', $c[5])) {
+            return null;
+        }
+        [, $empDel, $empCod, $cliDel, $cliCod, $mes] = $c;
+        $propia = $ctx['empleado'] !== null && $ctx['empleado'] === [$empDel, $empCod];
+        $puede = $propia ? ($ctx['escribe'] || $ctx['organiza_escribe'])
+            : ($ctx['organiza_escribe'] && self::deSuDelegacion($ctx, $empDel) && self::deSuDelegacion($ctx, $cliDel));
+        // Antes del mes no: el plazo empieza con él
+        if (! $puede || $fecha < $mes.'-01') {
+            return null;
+        }
+        $inicio = new \DateTimeImmutable($mes.'-01');
+        $fechas = array_filter(VeolabPlanningDates::listBetween([
+            'desde' => $inicio->format('Y-m-d'), 'hasta' => $inicio->modify('last day of this month')->format('Y-m-d'),
+            'recolector_delegacion' => $empDel, 'recolector_codigo' => $empCod, 'sin_recolector' => $empCod === 0,
+            'recogida' => 'F', 'plazo' => 'mes', 'estado' => VeolabPlanningDates::PENDIENTE,
+        ], self::MAXIMO_DIA), fn ($f) => (string) $f['cliente_delegacion'] === $cliDel && (string) $f['cliente_codigo'] === $cliCod);
+        if ($fechas === []) {
+            return null;
+        }
+        DB::connection('dynamic')->transaction(function () use ($ctx, $fechas, $fecha) {
+            foreach ($fechas as $f) {
+                VeolabPlanningDates::fixDay($f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo'], $fecha, $ctx['actor']);
+            }
+        });
+
+        return self::id(['C', $empDel, $empCod, $cliDel, $cliCod, $fecha]);
+    }
+
+    /** Las fechas de plazo mensual del recolector en el mes de $inicio como muestras, con _fijado (día fijado o en una recogida). */
+    private static function fechasMensuales(array $empleado, \DateTimeImmutable $inicio): array
+    {
+        $fechas = VeolabPlanningDates::listBetween([
+            'desde' => $inicio->format('Y-m-d'), 'hasta' => $inicio->modify('last day of this month')->format('Y-m-d'),
+            'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1], 'sin_recolector' => $empleado[1] === 0,
+            'plazo' => 'mensual',
+        ], 2000);
+        $fijadas = [];
+        foreach ($fechas as $f) {
+            if (($f['dia_fijado'] ?? 'F') === 'T' || $f['recogida'] !== null) {
+                $fijadas[self::id(['F', (string) $f['planificacion_delegacion'], (int) $f['planificacion_codigo'], (int) $f['codigo']])] = true;
+            }
+        }
+
+        return array_map(fn ($m) => $m + ['_fijado' => isset($fijadas[$m['id']])],
+            self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas)));
+    }
+
+    /** Muestras de plazo mensual agrupadas por cliente como visitas «del mes» ($mes, Y-m), sin las muestras. */
+    private static function agruparMes(array $empleado, string $mes, array $filas): array
+    {
+        $porCliente = [];
+        foreach ($filas as $m) {
+            $porCliente[$m['_cliente'][0]."\x1B".$m['_cliente'][1]][] = $m;
+        }
+        $out = [];
+        foreach ($porCliente as $muestras) {
+            [$cliDel, $cliCod] = $muestras[0]['_cliente'];
+            $out[] = [
+                'id' => self::id(['M', $empleado[0], $empleado[1], $cliDel, $cliCod, $mes]),
+                'tipo' => 'mes',
+                'mes' => $mes,
+                'cliente' => self::cliente($cliDel, $cliCod),
+                'resumen' => self::resumen($muestras),
+                'posicion' => self::posicion($muestras),
+                'descripciones' => array_values(array_unique(array_filter(array_column($muestras, 'descripcion')))),
+            ];
+        }
+        usort($out, fn ($a, $b) => strcoll((string) ($a['cliente']['nombre'] ?? ''), (string) ($b['cliente']['nombre'] ?? '')));
+
+        return $out;
+    }
+
+    /**
      * Organizar un día (solo quien organiza): «Sin asignar» (recogidas sin recolector y muestras
      * previstas sueltas sin recolector, de su delegación) y una columna por muestreador con trabajo
      * ese día, por nombre, cada una con sus visitas en el orden de su ruta. Null si no organiza.
@@ -205,7 +317,7 @@ class VeolabWebMuestreo
         foreach ($recogidas as $r) {
             $claves[] = [(string) $r->EMP2DEL, (int) $r->EMP2COD];
         }
-        foreach (VeolabPlanningDates::listBetween(['desde' => $fecha, 'hasta' => $fecha, 'recogida' => 'F'], 2000) as $f) {
+        foreach (VeolabPlanningDates::listBetween(['desde' => $fecha, 'hasta' => $fecha, 'recogida' => 'F', 'plazo' => 'dia'], 2000) as $f) {
             if ((int) $f['recolector_codigo'] > 0) {
                 $claves[] = [(string) $f['recolector_delegacion'], (int) $f['recolector_codigo']];
             }
@@ -1779,7 +1891,7 @@ class VeolabWebMuestreo
     {
         $fechas = VeolabPlanningDates::listBetween([
             'desde' => $fecha, 'hasta' => $fecha, 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
-            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F',
+            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F', 'plazo' => 'dia',
         ], self::MAXIMO_DIA);
         $filas = self::filasFechas(array_map(fn ($f) => [$f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo']], $fechas));
         // Y lo que tomó ese día fuera de una recogida y sin planificación (una nueva toma): va con su cliente.
@@ -1807,7 +1919,7 @@ class VeolabWebMuestreo
         $tope = min(self::MAXIMO_DIA * count($fechas), 2000);
         $previstas = VeolabPlanningDates::listBetween([
             'desde' => reset($fechas), 'hasta' => end($fechas), 'recolector_delegacion' => $empleado[0], 'recolector_codigo' => $empleado[1],
-            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F',
+            'sin_recolector' => $empleado[1] === 0, 'recogida' => 'F', 'plazo' => 'dia',
         ], $tope);
         $ops = count($previstas) >= $tope ? null : ($empleado[1] === 0 ? collect()
             : VeolabCollections::whereUnplanned(DB::connection('dynamic')->table('LABOPE'))

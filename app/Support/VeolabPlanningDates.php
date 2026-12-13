@@ -41,8 +41,50 @@ class VeolabPlanningDates
             $cols = array_merge($cols, ['FEPCEST', 'FEPCMOT', 'FEPTREA', 'FEPCOBS', 'FEPNORD',
                 'EMP2DEL', 'EMP2COD', 'RCG2DEL', 'RCG2SER', 'RCG2COD']);
         }
+        if (self::conPlazoMensual()) {
+            $cols[] = 'FEPBDIA';
+        }
 
         return array_map(fn ($c) => $p.$c, $cols);
+    }
+
+    /**
+     * ¿Tiene la base el plazo de la toma (Veolab 3.1)? LABPLO.PLOCPLZ: vacío o 'D', la fecha es el
+     * día de la toma; 'M', cualquier día de su mes. LABFEP.FEPBDIA = 'T': una fecha de plazo
+     * mensual a la que ya se le ha dado un día concreto (entonces cuenta como de ese día).
+     */
+    public static function conPlazoMensual(): bool
+    {
+        return VeolabEsquema::tieneColumna('LABPLO', 'PLOCPLZ') && VeolabEsquema::tieneColumna('LABFEP', 'FEPBDIA');
+    }
+
+    /**
+     * Limita una consulta de LABFEP (alias $f) unida a LABPLO (alias $p) a las fechas «del mes»
+     * (plazo mensual sin día fijado) o, con $delMes false, a las que tienen día. Sin plazo
+     * mensual en la base todas tienen día.
+     */
+    public static function whereDelMes($query, bool $delMes, string $f = 'f', string $p = 'p')
+    {
+        if (! self::conPlazoMensual()) {
+            return $delMes ? $query->whereRaw('1 = 0') : $query;
+        }
+        $mensual = fn ($q) => $q->where("{$p}.PLOCPLZ", 'M')->where(fn ($w) => $w->whereNull("{$f}.FEPBDIA")->orWhere("{$f}.FEPBDIA", '<>', 'T'));
+
+        return $delMes
+            ? $query->where($mensual)
+            : $query->where(fn ($q) => $q->whereNull("{$p}.PLOCPLZ")->orWhere("{$p}.PLOCPLZ", '<>', 'M')->orWhere("{$f}.FEPBDIA", 'T'));
+    }
+
+    /**
+     * Da a una fecha de plazo mensual un día concreto ($dia, Y-m-d, conservando la hora) y la marca
+     * como de día fijado. Dentro de la transacción del cambio.
+     */
+    public static function fixDay(string $del, int $plan, int $date, string $dia, ?string $actor = null): void
+    {
+        $row = self::find($del, $plan, $date);
+        $hora = strlen((string) $row->FEPTINI) >= 19 ? substr((string) $row->FEPTINI, 11, 8) : '00:00:00';
+        self::where($del, $plan, $date)->update(['FEPTINI' => $dia.' '.$hora, 'FEPBDIA' => 'T']);
+        self::audit($del, $plan, 'LABFEPFEPTINI', $dia, $actor);
     }
 
     /** Estado de una fila de LABFEP. */
@@ -82,6 +124,9 @@ class VeolabPlanningDates
                     'codigo'     => (int) $row->RCG2COD,
                 ] : null,
             ];
+        }
+        if (property_exists($row, 'FEPBDIA')) {
+            $out['dia_fijado'] = ($row->FEPBDIA ?? null) === 'T' ? 'T' : 'F';
         }
 
         return $out;
@@ -282,7 +327,9 @@ class VeolabPlanningDates
      * desde, hasta ('Y-m-d'), recolector_delegacion, recolector_codigo,
      * sin_recolector (true: solo las que no tienen ni en la fecha ni en la planificación),
      * estado (pendiente | generada | anulada), recogida (T = solo en
-     * recogida, F = solo sueltas). Orden: orden en la ruta, hora.
+     * recogida, F = solo sueltas), plazo (dia = las que tienen día; mes =
+     * las de plazo mensual sin día fijado; mensual = todas las de plazo
+     * mensual, con día fijado o sin él). Orden: orden en la ruta, hora.
      */
     public static function listBetween(array $filters, int $limit = 500): array
     {
@@ -338,14 +385,20 @@ class VeolabPlanningDates
                 ? $query->where('f.RCG2COD', '>', 0)
                 : $query->where(fn ($q) => $q->whereNull('f.RCG2COD')->orWhere('f.RCG2COD', 0));
         }
+        if (in_array($filters['plazo'] ?? null, ['dia', 'mes'], true)) {
+            self::whereDelMes($query, $filters['plazo'] === 'mes');
+        } elseif (($filters['plazo'] ?? null) === 'mensual') {
+            self::conPlazoMensual() ? $query->where('p.PLOCPLZ', 'M') : $query->whereRaw('1 = 0');
+        }
         if ($v3) {
             $query->orderByRaw('CASE WHEN f.FEPNORD IS NULL THEN 1 ELSE 0 END')->orderBy('f.FEPNORD');
         }
+        $plazo = self::conPlazoMensual();
         $rows = $query->orderBy('f.FEPTINI')->orderBy('f.PLO3DEL')->orderBy('f.PLO3COD')->limit(max(1, min($limit, 2000)))
             ->get(array_merge(self::columns('f'), ['p.PLOCDES', 'p.PLOCLUR', 'p.CLI2DEL', 'p.CLI2COD',
-                'p.EMP2DEL as PLOEMPDEL', 'p.EMP2COD as PLOEMPCOD']));
+                'p.EMP2DEL as PLOEMPDEL', 'p.EMP2COD as PLOEMPCOD'], $plazo ? ['p.PLOCPLZ'] : []));
 
-        return $rows->map(function ($r) {
+        return $rows->map(function ($r) use ($plazo) {
             $own = (int) ($r->EMP2COD ?? 0) !== 0;
 
             return [
@@ -358,7 +411,7 @@ class VeolabPlanningDates
                 // Recolector efectivo: el propio de la fecha o el de la planificación
                 'recolector_delegacion'    => $own ? (string) $r->EMP2DEL : ((int) $r->PLOEMPCOD !== 0 ? (string) $r->PLOEMPDEL : null),
                 'recolector_codigo'        => $own ? (int) $r->EMP2COD : ((int) $r->PLOEMPCOD !== 0 ? (int) $r->PLOEMPCOD : null),
-            ] + self::toArray($r);
+            ] + ($plazo ? ['plazo' => $r->PLOCPLZ === 'M' ? 'M' : 'D'] : []) + self::toArray($r);
         })->all();
     }
 

@@ -598,6 +598,105 @@ class WebMuestreoTest extends TestCase
         $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09&empleado='.VeolabWebInformes::id(['', 8]))->assertNotFound();
     }
 
+    /**
+     * Plazo mensual (3.1): la planificación 50 (Aguas del Norte) es de plazo mensual con una fecha de
+     * diciembre y otra de noviembre aún sin día; la 60 (Bodegas Sur), también mensual, ya tiene día: hoy.
+     */
+    private function plazoMensual(): void
+    {
+        Schema::connection('dynamic')->table('LABPLO', fn (Blueprint $t) => $t->string('PLOCPLZ')->nullable());
+        Schema::connection('dynamic')->table('LABFEP', fn (Blueprint $t) => $t->string('FEPBDIA')->nullable());
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $plan = fn (int $cod, string $cli, string $des) => ['DEL3COD' => '', 'PLO1COD' => $cod, 'PLOCDES' => $des, 'CLI2DEL' => '',
+            'CLI2COD' => $cli, 'EMP2DEL' => '', 'EMP2COD' => 7, 'PUM2COD' => 0, 'PLOCPLZ' => 'M'];
+        $db->table('LABPLO')->insert([$plan(50, 'C00001', 'Grifo del mes'), $plan(60, 'C00002', 'Barrica del mes')]);
+        $fep = fn (int $plo, int $cod, string $cuando, ?string $dia = null) => ['PLO3DEL' => '', 'PLO3COD' => $plo, 'FEP1COD' => $cod,
+            'FEPTINI' => $cuando, 'FEPBCOM' => 'F', 'FEPCEST' => null, 'FEPBDIA' => $dia, 'EMP2DEL' => null, 'EMP2COD' => null,
+            'RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null];
+        $db->table('LABFEP')->insert([
+            $fep(50, 1, '2026-12-01 09:00:00'),
+            $fep(50, 2, '2026-11-01 09:00:00'),
+            $fep(60, 1, '2026-12-09 11:00:00', 'T'),
+        ]);
+    }
+
+    public function test_sin_el_plazo_mensual_no_hay_nada_del_mes(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertJsonPath('plazo_mensual', false);
+        $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->assertOk()
+            ->assertJsonPath('visitas', [])->assertJsonPath('anteriores', [])
+            ->assertJsonPath('resumen', ['total' => 0, 'tomadas' => 0, 'no_tomadas' => 0]);
+    }
+
+    public function test_lo_del_mes_no_sale_en_la_ruta_hasta_que_tiene_dia(): void
+    {
+        $this->plazoMensual();
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertJsonPath('plazo_mensual', true);
+
+        // El día 1 no hay nada: la fecha solo dice el mes
+        $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-01')->assertOk()->assertJsonCount(0, 'visitas');
+        $this->web()->getJson('/api/web/muestreo/semana?fecha=2026-11-30')->assertOk()->assertJsonCount(0, 'dias.1.visitas');
+        // La de día fijado va en su día, con lo demás de Bodegas Sur
+        $hoy = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas');
+        $this->assertSame(['Aguas del Norte', 'Bodegas Sur'], array_column(array_column($hoy, 'cliente'), 'nombre'));
+        $this->assertSame(2, $hoy[1]['resumen']['total']);
+        // Ni atrasadas mientras dura el mes
+        $this->web()->getJson('/api/web/muestreo/atrasadas?fecha=2026-12-09')->assertJsonCount(0, 'visitas');
+
+        $mes = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->assertOk()->json();
+        $this->assertSame(['total' => 2, 'tomadas' => 0, 'no_tomadas' => 0], $mes['resumen']);
+        $this->assertCount(1, $mes['visitas']);
+        $this->assertSame(['mes', '2026-12', 'Aguas del Norte', ['Grifo del mes'], 1],
+            [$mes['visitas'][0]['tipo'], $mes['visitas'][0]['mes'], $mes['visitas'][0]['cliente']['nombre'],
+                $mes['visitas'][0]['descripciones'], $mes['visitas'][0]['resumen']['total']]);
+        // La de noviembre se quedó sin hacer
+        $this->assertSame(['2026-11', 'Aguas del Norte'], [$mes['anteriores'][0]['mes'], $mes['anteriores'][0]['cliente']['nombre']]);
+    }
+
+    public function test_hacer_hoy_una_visita_del_mes(): void
+    {
+        $this->plazoMensual();
+        $this->entrarTecnico()->assertOk();
+        $mes = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json();
+
+        $visita = $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $mes['visitas'][0]['id'], 'fecha' => '2026-12-10'])
+            ->assertOk()->json('visita');
+        $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 50)->where('FEP1COD', 1)->first();
+        $this->assertSame(['2026-12-10 09:00:00', 'T'], [substr((string) $fila->FEPTINI, 0, 19), $fila->FEPBDIA]);
+        // Ya está en la ruta de ese día y se abre como cualquier otra visita
+        $this->assertContains($visita, array_column($this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-10')->json('visitas'), 'id'));
+        $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->assertOk()->assertJsonPath('muestras.0.descripcion', 'Grifo del mes');
+        // Y deja de ser «del mes», aunque cuenta en el resumen del mes
+        $despues = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json();
+        $this->assertSame([[], 2], [$despues['visitas'], $despues['resumen']['total']]);
+        // Ya no queda nada por fijar
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $mes['visitas'][0]['id'], 'fecha' => '2026-12-11'])->assertNotFound();
+
+        // La del mes pasado: antes de su mes no, hoy sí
+        $anterior = $mes['anteriores'][0]['id'];
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-10-31'])->assertNotFound();
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-12-09'])->assertOk();
+        $this->assertCount(0, $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json('anteriores'));
+    }
+
+    public function test_no_fija_el_dia_de_lo_de_otro_ni_sin_escritura(): void
+    {
+        $this->plazoMensual();
+        DB::connection('dynamic')->table('LABPLO')->where('PLO1COD', 50)->update(['EMP2COD' => 8]);
+        $this->entrarTecnico()->assertOk();
+        $deLuis = VeolabWebInformes::id(['M', '', 8, '', 'C00001', '2026-12']);
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $deLuis, 'fecha' => '2026-12-10'])->assertNotFound();
+        $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12&empleado='.VeolabWebInformes::id(['', 8]))->assertNotFound();
+
+        DB::connection('dynamic')->table('LABPLO')->where('PLO1COD', 50)->update(['EMP2COD' => 7]);
+        DB::connection('dynamic')->table('ACCPYF')->where('FUN3COD', 'LAB_MUE')->update(['PYFNACC' => 1]);
+        $propia = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json('visitas.0.id');
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $propia, 'fecha' => '2026-12-10'])->assertNotFound();
+    }
+
     /** Tablas de los campos de la toma (sin configurar) y de sus nombres; con la marca «Se toma en campo». */
     private function tablasCampos(): void
     {

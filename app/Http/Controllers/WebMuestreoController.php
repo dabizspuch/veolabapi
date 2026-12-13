@@ -63,6 +63,38 @@ class WebMuestreoController extends Controller
     }
 
     /**
+     * GET /api/web/muestreo/mes?mes=Y-m[&empleado=id]: las visitas de plazo mensual aún sin día del
+     * mes, las del mes anterior que se quedaron sin hacer y el resumen del mes.
+     */
+    public function mes(Request $request)
+    {
+        $datos = $request->validate([
+            'mes' => 'required|date_format:Y-m',
+            'empleado' => 'nullable|string|max:200',
+        ]);
+        $mes = VeolabWebMuestreo::mes($this->contexto($request), $datos['mes'], $datos['empleado'] ?? null);
+        abort_if($mes === null, 404, 'Tu usuario no tiene ficha de empleado');
+
+        return response()->json($mes);
+    }
+
+    /**
+     * POST /api/web/muestreo/mes/fijar {visita, fecha}: da ese día a lo que queda por tomar de una
+     * visita del mes; devuelve {visita} con el id de la visita de ese día.
+     */
+    public function fijarDia(Request $request)
+    {
+        $datos = $request->validate([
+            'visita' => 'required|string|max:300',
+            'fecha' => 'required|date_format:Y-m-d',
+        ]);
+        $id = VeolabWebMuestreo::fijarDia($this->contexto($request), $datos['visita'], $datos['fecha']);
+        abort_if($id === null, 404, 'Visita no encontrada');
+
+        return response()->json(['visita' => $id]);
+    }
+
+    /**
      * GET /api/web/muestreo/organizar?fecha=Y-m-d: el día de todos los muestreadores, con lo que está
      * sin asignar. Solo quien organiza (planificador).
      */

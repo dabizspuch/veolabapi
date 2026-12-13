@@ -9,6 +9,7 @@ use App\Support\VeolabAgenda;
 use App\Support\VeolabCollections;
 use App\Support\VeolabCustomFields;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabOperationServices;
 use App\Support\VeolabPeriodicity;
 use App\Support\VeolabPlanningDates;
@@ -70,6 +71,22 @@ class PlanificacionController extends BaseController
     protected ?string $delegationKey = 'delegacion';
     protected ?string $seriesKey = null;
 
+    /**
+     * Plazo de la toma (PLOCPLZ, Veolab 3.1): D (o vacío) el día de cada fecha, M cualquier día de
+     * su mes. Se mira la columna y no la versión: las bases 3.1 anteriores al campo no lo tienen.
+     */
+    protected function prepareForDatabase()
+    {
+        if ($unavailable = parent::prepareForDatabase()) {
+            return $unavailable;
+        }
+        if (! VeolabEsquema::tieneColumna('LABPLO', 'PLOCPLZ')) {
+            unset($this->mapping['plazo']);
+        }
+
+        return null;
+    }
+
     /** Periodicidad (PLONFRE): sin fecha y fecha única. */
     private const NO_DATE = -1;
     private const SINGLE_DATE = 0;
@@ -99,6 +116,7 @@ class PlanificacionController extends BaseController
         'numero_operaciones'             => 'PLONNOP',
         'fecha_inicio'                   => 'PLODINI',
         'periodicidad'                   => 'PLONFRE',
+        'plazo'                          => 'PLOCPLZ',
         'periodicidad_opcion'            => 'PLONOPC',
         'periodicidad_repetir'           => 'PLONREP',
         'periodicidad_ordinal'           => 'PLONORD',
@@ -219,6 +237,7 @@ class PlanificacionController extends BaseController
             'pedido'                         => 'nullable|string|max:50',
             'transporte'                     => 'nullable|string|max:100',
             'conservacion'                   => 'nullable|string|max:100',
+            'plazo'                          => 'nullable|in:D,M',
             'cantidad'                       => 'nullable|string|max:50',
             'unidad'                         => 'nullable|string|max:15',
             'tipo_desglose'                  => 'nullable|string|in:S,T,N,O',
@@ -690,7 +709,8 @@ class PlanificacionController extends BaseController
      * fechas activas de todas las planificaciones en un periodo (máximo 92
      * días), con el recolector efectivo (el de la fecha o el de la
      * planificación), para la agenda o la ruta de un recolector. estado:
-     * pendiente | generada | anulada; recogida: T (en una recogida) o F (sueltas).
+     * pendiente | generada | anulada; recogida: T (en una recogida) o F (sueltas);
+     * plazo (Veolab 3.1): dia (con día), mes (plazo mensual sin día) o mensual.
      */
     public function listDates(Request $request)
     {
@@ -701,6 +721,7 @@ class PlanificacionController extends BaseController
             'recolector_codigo'     => 'nullable|integer|min:1',
             'estado'                => 'nullable|string|in:pendiente,generada,anulada',
             'recogida'              => 'nullable|string|in:T,F',
+            'plazo'                 => 'nullable|string|in:dia,mes,mensual',
             'limit'                 => 'nullable|integer|min:1|max:2000',
         ]);
         if ($validator->fails()) {
