@@ -435,6 +435,17 @@ class PlanificacionController extends BaseController
             throw new BusinessRuleException('Falta la unidad del aviso (M, H, D o S)');
         }
 
+        // Plazo mensual: solo con periodicidad mensual o anual, como ConfigurarPeriodicidad de Veolab
+        if (isset($this->mapping['plazo'])) {
+            $plazo = array_key_exists('plazo', $data) ? $data['plazo'] : ($before->PLOCPLZ ?? null);
+            if ($plazo === 'M' && ! in_array($frequency, [3, 4], true)) {
+                if (array_key_exists('plazo', $data)) {
+                    throw new BusinessRuleException('El plazo mensual solo vale con periodicidad mensual o anual');
+                }
+                $data['plazo'] = null;      // la periodicidad ha dejado de ser mensual: el plazo vuelve al día
+            }
+        }
+
         $data['_agenda'] = $keys ? ($warningGiven || isset($data['_fechas'])) : $warning === 'T';
 
         return $data;

@@ -77,14 +77,25 @@ class VeolabPlanningDates
 
     /**
      * Da a una fecha de plazo mensual un día concreto ($dia, Y-m-d, conservando la hora) y la marca
-     * como de día fijado. Dentro de la transacción del cambio.
+     * como de día fijado; con $dia null la devuelve al mes (el día 1, sin marca). Como la ficha de
+     * la fecha de Veolab: el día tiene que ser del mes de la toma (la fecha se reconoce por su mes)
+     * y el aviso de la agenda se rehace. Dentro de la transacción del cambio.
      */
-    public static function fixDay(string $del, int $plan, int $date, string $dia, ?string $actor = null): void
+    public static function fixDay(string $del, int $plan, int $date, ?string $dia, ?string $actor = null): void
     {
         $row = self::find($del, $plan, $date);
+        $mes = substr((string) $row->FEPTINI, 0, 7);
+        if ($dia !== null && substr($dia, 0, 7) !== $mes) {
+            throw new BusinessRuleException('El día tiene que ser del mes de la toma', 'dia_fuera_del_mes');
+        }
         $hora = strlen((string) $row->FEPTINI) >= 19 ? substr((string) $row->FEPTINI, 11, 8) : '00:00:00';
-        self::where($del, $plan, $date)->update(['FEPTINI' => $dia.' '.$hora, 'FEPBDIA' => 'T']);
-        self::audit($del, $plan, 'LABFEPFEPTINI', $dia, $actor);
+        self::where($del, $plan, $date)->update(['FEPTINI' => ($dia ?? $mes.'-01').' '.$hora, 'FEPBDIA' => $dia === null ? null : 'T']);
+        self::audit($del, $plan, 'LABFEPFEPTINI', $dia ?? $mes, $actor);
+        // Con aviso en la agenda, sus fechas se rehacen para que el evento quede en su día
+        $planificacion = DB::connection('dynamic')->table('LABPLO')->where('DEL3COD', $del)->where('PLO1COD', $plan)->first();
+        if (($planificacion->PLOBAVI ?? null) === 'T') {
+            VeolabAgenda::syncPlanning($del, $plan);
+        }
     }
 
     /** Estado de una fila de LABFEP. */
@@ -286,15 +297,28 @@ class VeolabPlanningDates
         $notGenerated = fn ($q) => $q->where(fn ($w) => $w->whereNull('FEPBCOM')->orWhere('FEPBCOM', 'F'));
         $notAnnulled = fn ($q) => $v3 ? $q->where(fn ($w) => $w->whereNull('FEPCEST')->orWhere('FEPCEST', '<>', 'N')) : $q;
 
-        $wanted = array_flip(array_map(fn ($d) => substr((string) $d, 0, 19), $dates));
+        // Con plazo mensual cada fecha vale por su mes, tenga el día que tenga (fijado o no): la
+        // pendiente de un mes sigue siendo la de ese mes y la hecha o anulada de un mes no se repite
+        $mensual = self::conPlazoMensual()
+            && $db->table('LABPLO')->where('DEL3COD', $del)->where('PLO1COD', $plan)->value('PLOCPLZ') === 'M';
+        $clave = fn ($d) => substr((string) $d, 0, $mensual ? 7 : 19);
+        $wanted = [];
+        foreach ($dates as $d) {
+            $wanted[$clave($d)] ??= substr((string) $d, 0, 19);
+        }
         $kept = [];
         if (! $isNew) {
             $pending = $db->table('LABFEP')->where($where)->whereNotNull('FEPTINI')
-                ->where($notGenerated)->where($notAnnulled)->get(['FEP1COD', 'FEPTINI']);
+                ->where($notGenerated)->where($notAnnulled)->orderBy('FEP1COD')
+                ->get(array_merge(['FEP1COD', 'FEPTINI'], $mensual ? ['FEPBDIA'] : []));
             foreach ($pending as $p) {
-                $key = substr((string) $p->FEPTINI, 0, 19);
+                $key = $clave($p->FEPTINI);
                 if (isset($wanted[$key]) && ! isset($kept[$key])) {
                     $kept[$key] = (int) $p->FEP1COD;
+                    // Sin día fijado sigue el calendario nuevo (día y hora); con él, se queda en su día
+                    if ($mensual && ($p->FEPBDIA ?? null) !== 'T' && substr((string) $p->FEPTINI, 0, 19) !== $wanted[$key]) {
+                        $db->table('LABFEP')->where($where)->where('FEP1COD', (int) $p->FEP1COD)->update(['FEPTINI' => $wanted[$key]]);
+                    }
                 }
             }
             $db->table('LABFEP')->where($where)->where($notGenerated)->where($notAnnulled)
@@ -305,10 +329,10 @@ class VeolabPlanningDates
         // Fechas ya generadas o anuladas en ese mismo momento: no se repiten
         $marked = $db->table('LABFEP')->where($where)->whereNotNull('FEPTINI')
             ->where(fn ($q) => $v3 ? $q->where('FEPBCOM', 'T')->orWhere('FEPCEST', 'N') : $q->where('FEPBCOM', 'T'))
-            ->pluck('FEPTINI')->map(fn ($d) => substr((string) $d, 0, 19))->flip()->all();
+            ->pluck('FEPTINI')->map($clave)->flip()->all();
 
         foreach ($dates as $date) {
-            $key = substr((string) $date, 0, 19);
+            $key = $clave($date);
             if (isset($marked[$key]) || isset($kept[$key])) {
                 continue;
             }
@@ -316,7 +340,7 @@ class VeolabPlanningDates
                 $code = VeolabCodes::next('LABFEP', '', $del);
             } while ($db->table('LABFEP')->where($where)->where('FEP1COD', $code)->exists());
 
-            $db->table('LABFEP')->insert($where + ['FEP1COD' => $code, 'FEPTINI' => $key]);
+            $db->table('LABFEP')->insert($where + ['FEP1COD' => $code, 'FEPTINI' => substr((string) $date, 0, 19)]);
             $kept[$key] = $code;
         }
     }

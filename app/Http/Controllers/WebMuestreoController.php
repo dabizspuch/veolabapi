@@ -88,7 +88,24 @@ class WebMuestreoController extends Controller
             'visita' => 'required|string|max:300',
             'fecha' => 'required|date_format:Y-m-d',
         ]);
-        $id = VeolabWebMuestreo::fijarDia($this->contexto($request), $datos['visita'], $datos['fecha']);
+        try {
+            $fijada = VeolabWebMuestreo::fijarDia($this->contexto($request), $datos['visita'], $datos['fecha']);
+        } catch (BusinessRuleException $e) {
+            return response()->json($e->cuerpo(), 422);
+        }
+        abort_if($fijada === null, 404, 'Visita no encontrada');
+
+        return response()->json(['visita' => $fijada[0], 'deshacer' => $fijada[1]]);
+    }
+
+    /**
+     * POST /api/web/muestreo/mes/soltar {visita}: deshace fijar; las muestras de plazo mensual con
+     * día fijado de esa visita suelta que siguen por tomar vuelven a su mes. Devuelve {visita}, la del mes.
+     */
+    public function soltarDia(Request $request)
+    {
+        $datos = $request->validate(['visita' => 'required|string|max:300']);
+        $id = VeolabWebMuestreo::soltarDia($this->contexto($request), $datos['visita']);
         abort_if($id === null, 404, 'Visita no encontrada');
 
         return response()->json(['visita' => $id]);

@@ -215,42 +215,104 @@ class VeolabWebMuestreo
     }
 
     /**
-     * Da un día ($fecha, Y-m-d) a las muestras aún por tomar de una visita «del mes»: pasan a la ruta
-     * de ese día como cualquier otra. Las suyas, con escritura en Muestreo; las de otro, quien
-     * organiza con escritura en el planificador. Devuelve el id de la visita de ese día o null si no
-     * existe, no puede o no queda nada por fijar.
+     * Da un día ($fecha, Y-m-d) a las muestras aún por tomar de una visita «del mes». Dentro de su
+     * mes se fija el día de cada fecha (como «Fijar el día» de Veolab) y pasan a la ruta de ese día.
+     * Con el mes ya acabado no se puede fijar (la fecha se reconoce por su mes): se hace una recogida
+     * ese día con ellas, como «Organizar recogidas…», y la fecha planificada sigue en su mes. Las
+     * suyas, con escritura en Muestreo; las de otro, quien organiza con escritura en el planificador.
+     * Devuelve [id de la visita de ese día, si se puede deshacer] o null si no existe, no puede o no
+     * queda nada; BusinessRuleException dia_fuera_del_mes si el día no es del mes y este no ha acabado.
      */
-    public static function fijarDia(array $ctx, string $id, string $fecha): ?string
+    public static function fijarDia(array $ctx, string $id, string $fecha): ?array
+    {
+        $c = self::claveMes($ctx, $id);
+        if ($c === null) {
+            return null;
+        }
+        [, $empDel, $empCod, $cliDel, $cliCod, $mes] = $c;
+        $inicio = new \DateTimeImmutable($mes.'-01');
+        $fin = $inicio->modify('last day of this month')->format('Y-m-d');
+        $fechas = array_values(array_filter(VeolabPlanningDates::listBetween([
+            'desde' => $inicio->format('Y-m-d'), 'hasta' => $fin,
+            'recolector_delegacion' => $empDel, 'recolector_codigo' => $empCod, 'sin_recolector' => $empCod === 0,
+            'recogida' => 'F', 'plazo' => 'mes', 'estado' => VeolabPlanningDates::PENDIENTE,
+        ], self::MAXIMO_DIA), fn ($f) => (string) $f['cliente_delegacion'] === $cliDel && (string) $f['cliente_codigo'] === $cliCod));
+        if ($fechas === []) {
+            return null;
+        }
+        $claves = array_map(fn ($f) => [(string) $f['planificacion_delegacion'], (int) $f['planificacion_codigo'], (int) $f['codigo']], $fechas);
+        $delMes = substr($fecha, 0, 7) === $mes;
+        if (! $delMes && ($fecha < $inicio->format('Y-m-d') || now()->format('Y-m-d') <= $fin)) {
+            throw new BusinessRuleException('El día tiene que ser del mes de la toma', 'dia_fuera_del_mes');
+        }
+
+        return DB::connection('dynamic')->transaction(function () use ($ctx, $claves, $fecha, $delMes, $c) {
+            [, $empDel, $empCod, $cliDel, $cliCod] = $c;
+            if ($delMes) {
+                foreach ($claves as [$del, $plo, $fep]) {
+                    VeolabPlanningDates::fixDay($del, $plo, $fep, $fecha, $ctx['actor']);
+                }
+
+                return [self::id(['C', $empDel, $empCod, $cliDel, $cliCod, $fecha]), true];
+            }
+            $recogida = VeolabCollections::create([
+                'delegacion' => $claves[0][0], 'serie' => '', 'fecha' => $fecha,
+                'cliente_delegacion' => $cliDel, 'cliente_codigo' => $cliCod,
+                'empleado_recolector_delegacion' => $empDel, 'empleado_recolector_codigo' => $empCod,
+            ], $claves, [], $ctx['actor']);
+
+            return [self::id(['R', $recogida[0], $recogida[1], $recogida[2]]), false];
+        });
+    }
+
+    /**
+     * Deshace fijarDia: las muestras de plazo mensual con día fijado de una visita suelta (un cliente
+     * ese día) que siguen por tomar vuelven a su mes. Devuelve el id de la visita del mes, o null si
+     * no existe, no puede o no hay ninguna.
+     */
+    public static function soltarDia(array $ctx, string $id): ?string
+    {
+        $c = self::claveVisita($id);
+        if ($c === null || $c[0] !== 'C' || ! self::puedeFijar($ctx, [$c[1], $c[2]], $c[3])) {
+            return null;
+        }
+        [, $empDel, $empCod, $cliDel, $cliCod, $dia] = $c;
+        $fechas = array_filter(VeolabPlanningDates::listBetween([
+            'desde' => $dia, 'hasta' => $dia,
+            'recolector_delegacion' => $empDel, 'recolector_codigo' => $empCod, 'sin_recolector' => $empCod === 0,
+            'recogida' => 'F', 'plazo' => 'mensual', 'estado' => VeolabPlanningDates::PENDIENTE,
+        ], self::MAXIMO_DIA), fn ($f) => ($f['dia_fijado'] ?? 'F') === 'T'
+            && (string) $f['cliente_delegacion'] === $cliDel && (string) $f['cliente_codigo'] === $cliCod);
+        if ($fechas === []) {
+            return null;
+        }
+        DB::connection('dynamic')->transaction(function () use ($ctx, $fechas) {
+            foreach ($fechas as $f) {
+                VeolabPlanningDates::fixDay($f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo'], null, $ctx['actor']);
+            }
+        });
+
+        return self::id(['M', $empDel, $empCod, $cliDel, $cliCod, substr($dia, 0, 7)]);
+    }
+
+    /** [M, recolector del, recolector cod, cliente del, cliente cod, Y-m] de una visita del mes que el usuario puede fijar, o null. */
+    private static function claveMes(array $ctx, string $id): ?array
     {
         $c = self::decodificar($id);
         if (! is_array($c) || count($c) !== 6 || ($c[0] ?? null) !== 'M' || ! is_string($c[1]) || ! is_int($c[2])
             || ! is_string($c[3]) || ! is_string($c[4]) || ! is_string($c[5]) || ! preg_match('/^\d{4}-\d{2}$/', $c[5])) {
             return null;
         }
-        [, $empDel, $empCod, $cliDel, $cliCod, $mes] = $c;
-        $propia = $ctx['empleado'] !== null && $ctx['empleado'] === [$empDel, $empCod];
-        $puede = $propia ? ($ctx['escribe'] || $ctx['organiza_escribe'])
-            : ($ctx['organiza_escribe'] && self::deSuDelegacion($ctx, $empDel) && self::deSuDelegacion($ctx, $cliDel));
-        // Antes del mes no: el plazo empieza con él
-        if (! $puede || $fecha < $mes.'-01') {
-            return null;
-        }
-        $inicio = new \DateTimeImmutable($mes.'-01');
-        $fechas = array_filter(VeolabPlanningDates::listBetween([
-            'desde' => $inicio->format('Y-m-d'), 'hasta' => $inicio->modify('last day of this month')->format('Y-m-d'),
-            'recolector_delegacion' => $empDel, 'recolector_codigo' => $empCod, 'sin_recolector' => $empCod === 0,
-            'recogida' => 'F', 'plazo' => 'mes', 'estado' => VeolabPlanningDates::PENDIENTE,
-        ], self::MAXIMO_DIA), fn ($f) => (string) $f['cliente_delegacion'] === $cliDel && (string) $f['cliente_codigo'] === $cliCod);
-        if ($fechas === []) {
-            return null;
-        }
-        DB::connection('dynamic')->transaction(function () use ($ctx, $fechas, $fecha) {
-            foreach ($fechas as $f) {
-                VeolabPlanningDates::fixDay($f['planificacion_delegacion'], $f['planificacion_codigo'], $f['codigo'], $fecha, $ctx['actor']);
-            }
-        });
 
-        return self::id(['C', $empDel, $empCod, $cliDel, $cliCod, $fecha]);
+        return self::puedeFijar($ctx, [$c[1], $c[2]], $c[3]) ? $c : null;
+    }
+
+    /** Dar o quitar el día: lo suyo, con escritura en Muestreo o en el planificador; lo de otro, con la del planificador. */
+    private static function puedeFijar(array $ctx, array $recolector, string $cliDel): bool
+    {
+        return $ctx['empleado'] !== null && $ctx['empleado'] === $recolector
+            ? ($ctx['escribe'] || $ctx['organiza_escribe'])
+            : ($ctx['organiza_escribe'] && self::deSuDelegacion($ctx, $recolector[0]) && self::deSuDelegacion($ctx, $cliDel));
     }
 
     /** Las fechas de plazo mensual del recolector en el mes de $inicio como muestras, con _fijado (día fijado o en una recogida). */

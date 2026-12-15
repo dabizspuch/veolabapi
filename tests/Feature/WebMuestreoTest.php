@@ -662,8 +662,11 @@ class WebMuestreoTest extends TestCase
         $this->entrarTecnico()->assertOk();
         $mes = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json();
 
+        // El día tiene que ser del mes de la toma, como en Veolab
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $mes['visitas'][0]['id'], 'fecha' => '2027-01-03'])
+            ->assertStatus(422)->assertJsonPath('codigo', 'dia_fuera_del_mes');
         $visita = $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $mes['visitas'][0]['id'], 'fecha' => '2026-12-10'])
-            ->assertOk()->json('visita');
+            ->assertOk()->assertJsonPath('deshacer', true)->json('visita');
         $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 50)->where('FEP1COD', 1)->first();
         $this->assertSame(['2026-12-10 09:00:00', 'T'], [substr((string) $fila->FEPTINI, 0, 19), $fila->FEPBDIA]);
         // Ya está en la ruta de ese día y se abre como cualquier otra visita
@@ -675,11 +678,53 @@ class WebMuestreoTest extends TestCase
         // Ya no queda nada por fijar
         $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $mes['visitas'][0]['id'], 'fecha' => '2026-12-11'])->assertNotFound();
 
-        // La del mes pasado: antes de su mes no, hoy sí
+        // La del mes pasado ya no puede tener día en su mes: se hace una recogida hoy y la fecha sigue en noviembre
         $anterior = $mes['anteriores'][0]['id'];
-        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-10-31'])->assertNotFound();
-        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-12-09'])->assertOk();
+        $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-10-31'])->assertStatus(422);
+        $recogida = $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $anterior, 'fecha' => '2026-12-09'])
+            ->assertOk()->assertJsonPath('deshacer', false)->json('visita');
+        $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 50)->where('FEP1COD', 2)->first();
+        $this->assertSame('2026-11-01 09:00:00', substr((string) $fila->FEPTINI, 0, 19));
+        $this->assertNotSame('T', $fila->FEPBDIA);
+        $this->assertGreaterThan(0, (int) $fila->RCG2COD);
+        $hoy = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas');
+        $this->assertContains($recogida, array_column($hoy, 'id'));
         $this->assertCount(0, $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json('anteriores'));
+    }
+
+    public function test_deshacer_el_dia_fijado(): void
+    {
+        $this->plazoMensual();
+        $this->entrarTecnico()->assertOk();
+        $delMes = $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json('visitas.0.id');
+        $visita = $this->web()->postJson('/api/web/muestreo/mes/fijar', ['visita' => $delMes, 'fecha' => '2026-12-10'])->json('visita');
+
+        $this->web()->postJson('/api/web/muestreo/mes/soltar', ['visita' => $visita])->assertOk()->assertJsonPath('visita', $delMes);
+        $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 50)->where('FEP1COD', 1)->first();
+        $this->assertSame(['2026-12-01 09:00:00', null], [substr((string) $fila->FEPTINI, 0, 19), $fila->FEPBDIA]);
+        $this->assertCount(1, $this->web()->getJson('/api/web/muestreo/mes?mes=2026-12')->json('visitas'));
+        // Sin nada fijado que soltar (la de la planificación 40 no es de plazo mensual)
+        $this->web()->postJson('/api/web/muestreo/mes/soltar', ['visita' => $visita])->assertNotFound();
+        $manana = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-10')->json('visitas.0.id');
+        $this->web()->postJson('/api/web/muestreo/mes/soltar', ['visita' => $manana])->assertNotFound();
+    }
+
+    public function test_al_regenerar_las_fechas_la_mensual_vale_por_su_mes(): void
+    {
+        $this->plazoMensual();
+        $db = DB::connection('dynamic');
+        $db->table('LABFEP')->where('PLO3COD', 50)->where('FEP1COD', 1)->update(['FEPTINI' => '2026-12-10 09:00:00', 'FEPBDIA' => 'T']);
+
+        // El calendario pasa al día 5 a las 10:00 y llega a enero
+        \App\Support\VeolabPlanningDates::regenerate('', 50, ['2026-11-05 10:00:00', '2026-12-05 10:00:00', '2027-01-05 10:00:00'], false);
+
+        $fechas = $db->table('LABFEP')->where('PLO3COD', 50)->whereNotNull('FEPTINI')->orderBy('FEPTINI')->get()
+            ->map(fn ($f) => [(int) $f->FEP1COD <= 2 ? (int) $f->FEP1COD : 'nueva', substr((string) $f->FEPTINI, 0, 19), $f->FEPBDIA])->all();
+        $this->assertSame([
+            [2, '2026-11-05 10:00:00', null],       // sin día fijado sigue el calendario nuevo
+            [1, '2026-12-10 09:00:00', 'T'],        // la de día fijado se queda en su día, con su código
+            ['nueva', '2027-01-05 10:00:00', null],
+        ], $fechas);
     }
 
     public function test_no_fija_el_dia_de_lo_de_otro_ni_sin_escritura(): void
