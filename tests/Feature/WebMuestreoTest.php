@@ -1055,6 +1055,16 @@ class WebMuestreoTest extends TestCase
         // Ya tomada, la muestra lleva también el código de la operación y el de su etiqueta
         $codigos = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.codigos');
         $this->assertSame(['19++20+1', '13+++99', '27++E+3'], $codigos);
+
+        // Y se encuentra por cualquiera de ellos al llegar desde el QR, con la dirección web o sin ella
+        foreach (['https://veolab.es/q/19++20+1', '*13+++99*', 'HTTPS://VEOLAB.ES/Q/27++E+3'] as $lectura) {
+            $this->web()->getJson('/api/web/muestreo/lectura?codigo='.urlencode($lectura))->assertOk()
+                ->assertJson(['visita' => $visita, 'muestra' => $muestra['id'], 'estado' => 'tomada']);
+        }
+        // La que no es de ninguna muestra, la genérica sin ligar y lo que no es de Veolab, no
+        foreach (['19++20+77', '27++E+4', '8412345678905'] as $lectura) {
+            $this->web()->getJson('/api/web/muestreo/lectura?codigo='.urlencode($lectura))->assertNotFound();
+        }
     }
 
     /** Toma de la muestra prevista del punto 3 de C00002 (sin coordenadas), con la posición y «guardar en el punto» */

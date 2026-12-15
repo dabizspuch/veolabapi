@@ -125,6 +125,7 @@ Route::prefix('web')->group(function () {
         Route::get('/muestreo/clientes', [WebMuestreoController::class, 'clientes']);
         Route::get('/muestreo/clientes/{id}/puntos', [WebMuestreoController::class, 'puntos']);
         Route::get('/muestreo/cerca', [WebMuestreoController::class, 'cerca'])->middleware('throttle:web-muestreo');
+        Route::get('/muestreo/lectura', [WebMuestreoController::class, 'lectura'])->middleware('throttle:web-muestreo');
         Route::get('/muestreo/visitas/{id}', [WebMuestreoController::class, 'visita']);
         Route::put('/muestreo/visitas/{id}', [WebMuestreoController::class, 'actualizarVisita'])->middleware('throttle:web-muestreo');
         Route::get('/muestreo/visitas/{id}/firma', [WebMuestreoController::class, 'firma']);

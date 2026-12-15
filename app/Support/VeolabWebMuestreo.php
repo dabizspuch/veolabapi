@@ -548,6 +548,77 @@ class VeolabWebMuestreo
         return $visita;
     }
 
+    /**
+     * La muestra de una etiqueta leída (código de barras o QR, con la dirección web o sin ella): la
+     * de su fecha prevista (tipo 19), la de su operación (13) o una genérica ya ligada (27). Para
+     * quien llega desde el QR sin tener la ruta en el dispositivo (/q/ de Veolab Web). Devuelve
+     * {visita, muestra, estado} o null si la lectura no es de Veolab, no es de ninguna muestra o la
+     * visita no es de las que puede ver.
+     */
+    public static function lectura(array $ctx, string $lectura): ?array
+    {
+        $p = VeolabLabels::parseReading($lectura);
+        if ($p === null || ! preg_match('/^\d{1,10}$/', $p['codigo']) || (int) $p['codigo'] <= 0) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $fecha = null;
+        $o = null;
+        if ($p['tipo'] === 19) {
+            if (! preg_match('/^\d{1,10}$/', $p['serie'])) {
+                return null;
+            }
+            $fecha = [$p['delegacion'], (int) $p['serie'], (int) $p['codigo']];
+        } else {
+            if ($p['tipo'] === VeolabLabels::BARCODE_TYPE && ! VeolabEsquema::tieneTabla(VeolabLabels::TABLE)) {
+                return null;
+            }
+            $op = VeolabLabels::operationFromReading($lectura);
+            $o = $op === null ? null : $db->table('LABOPE')->where('DEL3COD', $op['delegacion'])->where('OPE1SER', $op['serie'])
+                ->where('OPE1COD', $op['codigo'])->first();
+            if ($o === null) {
+                return null;
+            }
+            if ((int) ($o->FEP2COD ?? 0) > 0) {
+                $fecha = [(string) $o->PLO2DEL, (int) $o->PLO2COD, (int) $o->FEP2COD];
+            }
+        }
+
+        // La visita en la que está: su recogida o, suelta, la de su cliente ese día
+        if ($fecha !== null) {
+            $f = $db->table('LABFEP as f')->join('LABPLO as p', fn ($j) => $j->on('p.DEL3COD', '=', 'f.PLO3DEL')->on('p.PLO1COD', '=', 'f.PLO3COD'))
+                ->where('f.PLO3DEL', $fecha[0])->where('f.PLO3COD', $fecha[1])->where('f.FEP1COD', $fecha[2])->whereNotNull('f.FEPTINI')
+                ->first(['f.FEPTINI', 'f.EMP2DEL', 'f.EMP2COD', 'f.RCG2DEL', 'f.RCG2SER', 'f.RCG2COD',
+                    'p.EMP2DEL as PLOEMPDEL', 'p.EMP2COD as PLOEMPCOD', 'p.CLI2DEL', 'p.CLI2COD']);
+            if ($f === null) {
+                return null;
+            }
+            $recolector = self::recolectorDeFecha($f);
+            $visita = (int) ($f->RCG2COD ?? 0) > 0
+                ? ['R', (string) $f->RCG2DEL, (string) $f->RCG2SER, (int) $f->RCG2COD]
+                : ['C', $recolector[0], $recolector[1], (string) $f->CLI2DEL, (string) $f->CLI2COD, substr((string) $f->FEPTINI, 0, 10)];
+        } else {
+            $visita = (int) ($o->RCG2COD ?? 0) > 0
+                ? ['R', (string) $o->RCG2DEL, (string) $o->RCG2SER, (int) $o->RCG2COD]
+                : ['C', (string) $o->EMP2DEL, (int) $o->EMP2COD, (string) $o->CLI2DEL, (string) $o->CLI2COD, substr((string) $o->OPETREC, 0, 10)];
+        }
+        $id = self::id($visita);
+        $datos = self::visita($ctx, $id);       // con sus permisos: lo suyo o, si organiza, lo de su delegación
+        if ($datos === null) {
+            return null;
+        }
+        $clave = mb_strtoupper(implode(VeolabLabels::SEPARATOR, [$p['tipo'], $p['delegacion'], $p['serie'], (int) $p['codigo']]));
+        foreach ($datos['muestras'] ?? [] as $m) {
+            foreach ($m['codigos'] ?? [] as $codigo) {
+                if (mb_strtoupper((string) $codigo) === $clave) {
+                    return ['visita' => $datos['id'], 'muestra' => $m['id'], 'estado' => $m['estado'] ?? null];
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static function visitaSinMedidas(array $ctx, string $id): ?array
     {
         $clave = self::claveVisita($id);

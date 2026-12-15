@@ -182,6 +182,19 @@ class WebMuestreoController extends Controller
             (float) $datos['latitud'], (float) $datos['longitud'])]);
     }
 
+    /**
+     * GET /api/web/muestreo/lectura?codigo=: la muestra de una etiqueta leída (código o QR entero);
+     * {visita, muestra, estado}. 404 si no es de ninguna muestra que pueda ver.
+     */
+    public function lectura(Request $request)
+    {
+        $datos = $request->validate(['codigo' => 'required|string|max:300']);
+        $hallada = VeolabWebMuestreo::lectura($this->contexto($request), $datos['codigo']);
+        abort_if($hallada === null, 404, 'Etiqueta no encontrada');
+
+        return response()->json($hallada);
+    }
+
     /** GET /api/web/muestreo/visitas/{id}: una visita con sus muestras. */
     public function visita(Request $request, string $id)
     {
