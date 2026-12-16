@@ -63,6 +63,8 @@ class AppServiceProvider extends ServiceProvider
         ]);
         // Muestreo: al recuperar la conexión, el dispositivo envía de golpe las tomas guardadas
         RateLimiter::for('web-muestreo', fn (Request $request) => Limit::perMinute(120)->by($cuentaWeb($request)));
+        // Resultados: la hoja calcula al salir de cada casilla (sin grabar); quien teclea deprisa hace muchas
+        RateLimiter::for('web-resultados', fn (Request $request) => Limit::perMinute(300)->by($cuentaWeb($request)));
 
         // Tienda online, sin sesión: por IP (las IPv6, por su red /64: cada equipo tiene millones de
         // direcciones). Consultar el catálogo es frecuente (búsqueda al escribir); los pedidos, pocos:

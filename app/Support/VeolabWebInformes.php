@@ -1817,7 +1817,7 @@ class VeolabWebInformes
     }
 
     /** Nombre y aspecto de una marca (fila de LABMAR) para la web. */
-    private static function marca(object $m): array
+    public static function marca(object $m): array
     {
         return [
             'nombre' => (string) $m->MARCDES,

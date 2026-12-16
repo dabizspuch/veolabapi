@@ -12,6 +12,7 @@ use App\Http\Controllers\WebAvisoController;
 use App\Http\Controllers\WebInicioController;
 use App\Http\Controllers\WebMensajeController;
 use App\Http\Controllers\WebMuestreoController;
+use App\Http\Controllers\WebResultadoController;
 use App\Http\Middleware\WebCondiciones;
 use App\Http\Middleware\WebSesion;
 use Illuminate\Support\Facades\Route;
@@ -110,6 +111,13 @@ Route::prefix('web')->group(function () {
         // Mensajes (MEN_MEN, solo clientes): la conversación con el laboratorio en la mensajería de Veolab
         Route::get('/mensajes', [WebMensajeController::class, 'index']);
         Route::post('/mensajes', [WebMensajeController::class, 'store'])->middleware('throttle:web-mensajes');
+
+        // Resultados (LAB_RES): la hoja de trabajo del laboratorio, el cálculo sin grabar y el guardado
+        Route::get('/resultados/filtros', [WebResultadoController::class, 'filtros']);
+        Route::get('/resultados/hoja', [WebResultadoController::class, 'hoja']);
+        Route::get('/resultados/lectura', [WebResultadoController::class, 'lectura'])->middleware('throttle:web-muestreo');
+        Route::post('/resultados/calcular', [WebResultadoController::class, 'calcular'])->middleware('throttle:web-resultados');
+        Route::post('/resultados/guardar', [WebResultadoController::class, 'guardar'])->middleware('throttle:web-resultados');
 
         // Muestreo (LAB_MUE): la ruta del día del técnico, sus visitas y las tomas
         Route::get('/muestreo', [WebMuestreoController::class, 'inicio']);

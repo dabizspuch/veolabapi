@@ -222,63 +222,87 @@ class ResultadoController extends BaseController
                 + array_intersect_key($body, array_flip(['usuario_delegacion', 'usuario_codigo']));
         }
 
-        $db = DB::connection('dynamic');
+        // aplicar() ya deshace su transacción si algo falla (y solo la suya: el muestreo de Veolab
+        // Web llama aquí desde dentro de otra).
         try {
-            $rules = [
-                'tecnicas'            => 'nullable|array',
-                'tecnicas.*'          => 'array',
-                'fecha_inicio'        => 'nullable|date',
-                'fecha_fin'           => 'nullable|date',
-                'dictamen_delegacion' => 'nullable|string|max:10',
-                'dictamen_codigo'     => 'nullable|integer|min:0',
-                'usuario_delegacion'  => 'nullable|string|max:10',
-                'usuario_codigo'      => 'nullable|string|max:15',
-            ];
-            foreach (self::TECHNIQUE_RULES as $field => $rule) {
-                $rules["tecnicas.*.{$field}"] = $rule;
-            }
-            $validator = Validator::make($body, $rules);
-            if ($validator->fails()) {
-                throw new ValidationException($validator);
-            }
-
-            $db->beginTransaction();
-
-            $current = $db->table('LABOPE')
-                ->where('DEL3COD', $operation[0])->where('OPE1SER', $operation[1])->where('OPE1COD', $operation[2])
-                ->lockForUpdate()->first();
-            if (! $current) {
-                $db->rollBack();
-
+            $data = $this->aplicar($operation, $body);
+            if ($data === null) {
                 return response()->json(['message' => 'Registro no encontrado'], 404);
             }
-
-            $this->assertReportsNotValidated($operation);
-            $data = $this->save($operation, $current, $body);
-
-            $db->commit();
+            unset($data['rejilla']);
 
             return response()->json(['message' => 'Resultados actualizados correctamente', 'data' => $data]);
         } catch (ValidationException $e) {
-            if ($db->transactionLevel() > 0) {
-                $db->rollBack();
-            }
-
             return response()->json(['message' => 'Datos no válidos', 'errors' => $e->errors()], 422);
         } catch (BusinessRuleException $e) {
-            $db->rollBack();
-
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
-            if ($db->transactionLevel() > 0) {
-                $db->rollBack();
-            }
             return ServerError::response('v2 update LABRES', $e, 'Error al grabar los resultados');
         }
     }
 
-    /** Aplica los cambios de la petición y los graba. Devuelve el estado de la operación y los avisos. */
-    private function save(array $operation, object $current, array $body): array
+    /**
+     * Valida el cuerpo del PUT y lo aplica a la operación: con $grabar, en una transacción con la
+     * operación bloqueada; sin él, solo calcula lo que quedaría (Veolab Web lo usa para enseñar
+     * fórmulas, marcas y avisos mientras se teclea). null si la operación no existe; lanza
+     * ValidationException o BusinessRuleException como el PUT.
+     */
+    public function aplicar(array $operation, array $body, bool $grabar = true): ?array
+    {
+        $rules = [
+            'tecnicas'            => 'nullable|array',
+            'tecnicas.*'          => 'array',
+            'fecha_inicio'        => 'nullable|date',
+            'fecha_fin'           => 'nullable|date',
+            'dictamen_delegacion' => 'nullable|string|max:10',
+            'dictamen_codigo'     => 'nullable|integer|min:0',
+            'usuario_delegacion'  => 'nullable|string|max:10',
+            'usuario_codigo'      => 'nullable|string|max:15',
+        ];
+        foreach (self::TECHNIQUE_RULES as $field => $rule) {
+            $rules["tecnicas.*.{$field}"] = $rule;
+        }
+        $validator = Validator::make($body, $rules);
+        if ($validator->fails()) {
+            throw new ValidationException($validator);
+        }
+
+        $db = DB::connection('dynamic');
+        $query = $db->table('LABOPE')
+            ->where('DEL3COD', $operation[0])->where('OPE1SER', $operation[1])->where('OPE1COD', $operation[2]);
+        if (! $grabar) {
+            $current = $query->first();
+
+            return $current ? $this->save($operation, $current, $body, false) : null;
+        }
+
+        $db->beginTransaction();
+        try {
+            $current = $query->lockForUpdate()->first();
+            if (! $current) {
+                $db->rollBack();
+
+                return null;
+            }
+            $this->assertReportsNotValidated($operation);
+            $data = $this->save($operation, $current, $body);
+            $db->commit();
+
+            return $data;
+        } catch (\Throwable $e) {
+            if ($db->transactionLevel() > 0) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Aplica los cambios de la petición y, con $grabar, los graba. Devuelve el estado de la
+     * operación y los avisos, y en "rejilla" las técnicas, las celdas y los cambios de LABRES como
+     * quedan (con $grabar = false, lo que quedaría: nada se escribe).
+     */
+    private function save(array $operation, object $current, array $body, bool $grabar = true): array
     {
         [$del, $ser, $cod] = $operation;
         $db = DB::connection('dynamic');
@@ -475,8 +499,14 @@ class ResultadoController extends BaseController
         // de una carta nueva no incluye los valores de esta grabación).
         $chartEvents = [];
         $chartWarnings = [];
-        if ($charts && $current->OPEBCON === 'T') {
+        if ($grabar && $charts && $current->OPEBCON === 'T') {
             $chartWarnings = $this->recordControlResults($operation, $cells, $sessionDel, $chartEvents);
+        }
+
+        $rejilla = ['tecnicas' => $techniques, 'celdas' => $cells, 'cambios' => $resChanges];
+        if (! $grabar) {
+            // Solo el cálculo (Veolab Web: la hoja de resultados enseña lo que quedaría al grabar).
+            return $this->outcome($op, $cells, $formulas, $authorizationWarnings, $equipmentWarnings, []) + ['rejilla' => $rejilla];
         }
 
         // Grabación y auditoría.
@@ -505,6 +535,13 @@ class ResultadoController extends BaseController
             VeolabControlCharts::notify($chartEvents, $user);
         }
 
+        return $this->outcome($op, $cells, $formulas, $authorizationWarnings, $equipmentWarnings, $chartWarnings) + ['rejilla' => $rejilla];
+    }
+
+    /** Estado de la operación y avisos tras aplicar los cambios (lo que devuelve el PUT). */
+    private function outcome(array $op, array $cells, VeolabFormulas $formulas, array $authorizationWarnings,
+        array $equipmentWarnings, array $chartWarnings): array
+    {
         $warnings = [];
         foreach ($cells as $tec => $columns) {
             foreach ($columns as $cell) {

@@ -379,6 +379,24 @@ usuario, muestras previstas de hoy, de los dos días siguientes y atrasadas (hac
 recogidas y sueltas, con «Prueba de muestreo» en la referencia de la planificación y en las
 observaciones de la recogida. `--borrar` las quita, con las operaciones de las tomas hechas en ellas.
 
+#### Resultados de Veolab Web
+
+Para el personal (nunca clientes) con `LAB_RES` en el perfil (si no, `403`). Los especiales limitan
+lo que se ve como en Resultados de Veolab: 1 o 3 todas las operaciones, 2 o 4 las técnicas vinculadas
+al empleado del usuario (`LABRES.EMP2`), 5 o 6 las de las secciones de los departamentos de sus
+puestos (o sin departamento); además, la delegación del usuario, los estados del perfil
+(`PERNESD`/`PERNESH`) y nunca las anuladas. Una fila es una técnica de una operación; «pendiente»,
+estado < 5 con alguna celda activa, editable, no casilla y vacía. El cálculo es el de
+`ResultadoController` (fórmulas, rangos, marcas, fechas, estado): la web nunca calcula.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/web/resultados/filtros` | `escribe`, `alcance` (todas, vinculadas, departamento), `pendientes`, `mias` (null sin empleado), `parametros` y `secciones` `[{id, nombre, pendientes}]`. |
+| `GET` | `/api/web/resultados/hoja?parametro&seccion&operacion&mias&todas` | `{filas, hay_mas}` (300 como mucho). Con `operacion`, todas sus técnicas; si no, las pendientes salvo `todas`. Cada fila: `operacion`, `parametro`, `seccion`, `inicio`, `fin`, `analista`, `observaciones`, `editable`, `bloqueo` (informe validado o firmado) y `celdas [{letra, titulo, tipo (numero, texto, fecha, hora, casilla), valor, marcada, editable, formula, opciones, predeterminado, marca, grabado}]` (solo las visibles en resultados). |
+| `GET` | `/api/web/resultados/lectura?codigo=` | `{operacion}`: la operación de una etiqueta leída o de un número tecleado; 404 si no es exactamente una de las que ve. |
+| `POST` | `/api/web/resultados/calcular` | `operaciones [{id, tecnicas [{tecnica, valores {letra: valor}, originales?, recalcular?}]}]` (50 como mucho): aplica lo tecleado sin grabar nada y devuelve por operación `{id, guardada: false, error, avisos [{fila, letra, texto}], filas}` con la rejilla resultante. |
+| `POST` | `/api/web/resultados/guardar` | Lo mismo, grabando (exige escritura; si no, `403`). Antes comprueba el bloqueo y que nadie haya cambiado las celdas: `conflictos [{fila, letra, valor}]` si el valor actual no es ni el de `originales` ni el nuevo (entonces no graba esa operación). Auditado como «Veolab Web: usuario». |
+
 #### Documentos de Veolab Web
 
 Requieren el módulo DOC activo y `DOC_EXP` con acceso en el perfil (si no, `403`). Nunca los `WEB_*`

@@ -1,0 +1,651 @@
+<?php
+
+namespace App\Support;
+
+use App\Exceptions\BusinessRuleException;
+use App\Http\Controllers\ResultadoController;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Resultados de Veolab Web (/api/web/resultados): la hoja de trabajo del personal del
+ * laboratorio para introducir resultados desde el móvil o la tableta.
+ *
+ * Una fila es una técnica de una operación (LABRES) con sus celdas (LABCOR). La hoja se elige
+ * con filtros (pendientes, parámetro, sección, operación, mías) y la web la agrupa por parámetro
+ * o por muestra. El cálculo es siempre el de la API (ResultadoController::aplicar, el mismo que
+ * graba FichaResultados): «calcular» aplica lo tecleado sin grabar y devuelve cómo quedarían las
+ * filas (fórmulas, marcas, sustituciones, fechas); «guardar» lo graba.
+ *
+ * Permisos como Resultados de Veolab: funcionalidad LAB_RES (lectura o escritura) y sus
+ * especiales: 1 y 3 todas las operaciones, 2 y 4 las técnicas del empleado del usuario
+ * (vinculadas), 5 y 6 las de las secciones de sus departamentos. Nunca clientes. Delegación de la
+ * operación la del usuario o la común, estados del perfil (PERNESD–PERNESH) y sin anuladas.
+ */
+class VeolabWebResultados
+{
+    /** Filas como mucho en una hoja (protección; la web pide afinar los filtros). */
+    public const MAXIMO_FILAS = 300;
+
+    /** Operaciones como mucho en un cálculo o un guardado. */
+    public const MAXIMO_OPERACIONES = 50;
+
+    /** Tipo de columna de Veolab (LABCOT.COTCTIP) => tipo de la web. */
+    private const TIPOS = ['N' => 'numero', 'T' => 'texto', 'F' => 'fecha', 'H' => 'hora', 'C' => 'casilla'];
+
+    /** Estado desde el que una operación ya no está pendiente (validada). */
+    private const ESTADO_VALIDADA = 5;
+
+    // --- Contexto -------------------------------------------------------------------------------
+
+    /** Lo que puede hacer el usuario (fila de ACCUSU), o null si no tiene acceso a Resultados. */
+    public static function contexto(object $usuario): ?array
+    {
+        if ((int) ($usuario->USUNTIP ?? 1) === 1) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $perfilDel = (string) ($usuario->PER2DEL ?? '');
+        $perfilCod = (int) ($usuario->PER2COD ?? 0);
+        $valor = (int) ($db->table('ACCPYF')->where('DEL3COD', $perfilDel)->where('PER3COD', $perfilCod)
+            ->where('FUN3COD', 'LAB_RES')->value('PYFNACC') ?? 0);
+        $acceso = VeolabPermissions::access($valor);
+        if ($acceso === null) {
+            return null;
+        }
+
+        // Resultados.frm / FichaResultados.EstadoControles (intAccesoOperaciones)
+        $especial = fn (int $n) => ($valor & (VeolabPermissions::ESPECIAL1 << ($n - 1))) !== 0;
+        $alcance = match (true) {
+            $especial(1) || $especial(3) => 'todas',
+            $especial(2) || $especial(4) => 'vinculadas',
+            $especial(5) || $especial(6) => 'departamento',
+            default => 'todas',
+        };
+        $empleado = (int) ($usuario->EMP2COD ?? 0) > 0 ? [(string) $usuario->EMP2DEL, (int) $usuario->EMP2COD] : null;
+        $perfil = VeolabEsquema::tieneTabla('ACCPER')
+            ? $db->table('ACCPER')->where('DEL3COD', $perfilDel)->where('PER1COD', $perfilCod)->first(['PERNESD', 'PERNESH'])
+            : null;
+
+        return [
+            'escribe' => $acceso === 'E',
+            'alcance' => $alcance,
+            'empleado' => $empleado,
+            'departamentos' => $alcance === 'departamento' ? self::departamentos($empleado) : [],
+            'estado_desde' => (int) ($perfil->PERNESD ?? 0),
+            'estado_hasta' => (int) ($perfil->PERNESH ?? 0),
+            'delegacion' => (string) $usuario->DEL3COD,
+            'usuario' => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
+            'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
+        ];
+    }
+
+    /** Departamentos de los cargos del empleado (GRHEYC → GRHCAR), [[del, cod]...]. */
+    private static function departamentos(?array $empleado): array
+    {
+        if ($empleado === null) {
+            return [];
+        }
+
+        return DB::connection('dynamic')->table('GRHEYC as EYC')
+            ->join('GRHCAR as CAR', fn ($j) => $j->on('CAR.DEL3COD', '=', 'EYC.CAR3DEL')->on('CAR.CAR1COD', '=', 'EYC.CAR3COD'))
+            ->where('EYC.EMP3DEL', $empleado[0])->where('EYC.EMP3COD', $empleado[1])
+            ->whereNotNull('CAR.DEP2COD')->where('CAR.DEP2COD', '<>', 0)
+            ->distinct()->get(['CAR.DEP2DEL', 'CAR.DEP2COD'])
+            ->map(fn ($d) => [(string) ($d->DEP2DEL ?? ''), (int) $d->DEP2COD])->all();
+    }
+
+    // --- Consultas ------------------------------------------------------------------------------
+
+    /** Técnicas de operaciones que el usuario puede ver (LABRES as RES, LABOPE as OPE, LABSEC as SEC). */
+    private static function visibles(array $ctx): Builder
+    {
+        $q = DB::connection('dynamic')->table('LABRES as RES')
+            ->join('LABOPE as OPE', fn ($j) => $j->on('OPE.DEL3COD', '=', 'RES.OPE3DEL')
+                ->on('OPE.OPE1SER', '=', 'RES.OPE3SER')->on('OPE.OPE1COD', '=', 'RES.OPE3COD'))
+            ->leftJoin('LABSEC as SEC', fn ($j) => $j->on('SEC.DEL3COD', '=', 'RES.SEC2DEL')->on('SEC.SEC1COD', '=', 'RES.SEC2COD'))
+            ->where(fn ($w) => $w->whereNull('OPE.OPEBANU')->orWhere('OPE.OPEBANU', '<>', 'T'));
+        if ($ctx['delegacion'] !== '') {
+            $q->whereIn('OPE.DEL3COD', [$ctx['delegacion'], '']);
+        }
+        if ($ctx['estado_desde'] > 0) {
+            $q->where('OPE.OPENEST', '>=', $ctx['estado_desde']);
+        }
+        if ($ctx['estado_hasta'] > 0) {
+            $q->where('OPE.OPENEST', '<=', $ctx['estado_hasta']);
+        }
+        if ($ctx['alcance'] === 'vinculadas') {
+            if ($ctx['empleado'] === null) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->where('RES.EMP2DEL', $ctx['empleado'][0])->where('RES.EMP2COD', $ctx['empleado'][1]);
+            }
+        } elseif ($ctx['alcance'] === 'departamento') {
+            // Las secciones de sus departamentos y las que no son de ninguno (FichaResultados)
+            $q->where(function ($w) use ($ctx) {
+                $w->whereNull('SEC.DEP2COD')->orWhere('SEC.DEP2COD', 0);
+                foreach ($ctx['departamentos'] as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('SEC.DEP2DEL', $del)->where('SEC.DEP2COD', $cod));
+                }
+            });
+        }
+
+        return $q;
+    }
+
+    /**
+     * Solo técnicas pendientes: de operaciones aún no validadas con alguna celda editable vacía
+     * (las casillas siempre tienen valor), lo que falta para que Veolab dé la técnica por acabada
+     * (MarcarFechas).
+     */
+    private static function pendientes(Builder $q): Builder
+    {
+        return $q->where('OPE.OPENEST', '<', self::ESTADO_VALIDADA)
+            ->whereExists(function ($e) {
+                $e->select(DB::raw(1))->from('LABCOR as PCO')
+                    ->leftJoin('LABCOT as PCT', fn ($j) => $j->on('PCT.TEC3DEL', '=', 'PCO.TEC3DEL')
+                        ->on('PCT.TEC3COD', '=', 'PCO.TEC3COD')->on('PCT.COT1COD', '=', 'PCO.COR1COD'))
+                    ->whereColumn('PCO.OPE3DEL', 'RES.OPE3DEL')->whereColumn('PCO.OPE3SER', 'RES.OPE3SER')
+                    ->whereColumn('PCO.OPE3COD', 'RES.OPE3COD')->whereColumn('PCO.TEC3DEL', 'RES.TEC3DEL')
+                    ->whereColumn('PCO.TEC3COD', 'RES.TEC3COD')
+                    ->where('PCO.CORBACT', 'T')->where('PCO.CORBEDI', 'T')
+                    ->where(fn ($w) => $w->whereNull('PCT.COTCTIP')->orWhere('PCT.COTCTIP', '<>', 'C'))
+                    ->where(fn ($w) => $w->whereNull('PCO.CORCVAL')->orWhere('PCO.CORCVAL', ''));
+            });
+    }
+
+    /** GET /api/web/resultados/filtros: lo que puede hacer y los parámetros y secciones con pendientes. */
+    public static function filtros(array $ctx): array
+    {
+        $parametros = self::pendientes(self::visibles($ctx))
+            ->groupBy('RES.TEC3DEL', 'RES.TEC3COD')
+            ->orderBy('nombre')->limit(500)
+            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n')])
+            ->map(fn ($p) => ['id' => self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
+                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => (int) $p->n])
+            ->all();
+        $secciones = self::pendientes(self::visibles($ctx))
+            ->whereNotNull('RES.SEC2COD')->where('RES.SEC2COD', '<>', 0)
+            ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')
+            ->orderBy('nombre')->limit(200)
+            ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n')])
+            ->map(fn ($s) => ['id' => self::id([(string) ($s->SEC2DEL ?? ''), (int) $s->SEC2COD]),
+                'nombre' => trim((string) $s->nombre) ?: (string) $s->SEC2COD, 'pendientes' => (int) $s->n])
+            ->all();
+        $mias = $ctx['empleado'] === null ? null : self::pendientes(self::visibles($ctx))
+            ->where('RES.EMP2DEL', $ctx['empleado'][0])->where('RES.EMP2COD', $ctx['empleado'][1])->count();
+
+        return [
+            'escribe' => $ctx['escribe'],
+            'alcance' => $ctx['alcance'],
+            'pendientes' => self::pendientes(self::visibles($ctx))->count(),
+            // null: su usuario no tiene ficha de empleado
+            'mias' => $mias,
+            'parametros' => $parametros,
+            'secciones' => $secciones,
+        ];
+    }
+
+    /**
+     * GET /api/web/resultados/hoja: las filas que cumplen los filtros (parametro, seccion,
+     * operacion: ids; mias y todas: booleanos). Con una operación salen todas sus técnicas; si
+     * no, solo las pendientes salvo «todas».
+     */
+    public static function hoja(array $ctx, array $filtros): ?array
+    {
+        $q = self::visibles($ctx);
+        if (($filtros['operacion'] ?? null) !== null) {
+            $op = self::claveOperacion($filtros['operacion']);
+            if ($op === null) {
+                return null;
+            }
+            $q->where('RES.OPE3DEL', $op[0])->where('RES.OPE3SER', $op[1])->where('RES.OPE3COD', $op[2]);
+        } elseif (! ($filtros['todas'] ?? false)) {
+            self::pendientes($q);
+        }
+        if (($filtros['parametro'] ?? null) !== null) {
+            $tec = self::decodificar($filtros['parametro']);
+            if (! is_array($tec) || count($tec) !== 2) {
+                return null;
+            }
+            $q->where('RES.TEC3DEL', (string) $tec[0])->where('RES.TEC3COD', (string) $tec[1]);
+        }
+        if (($filtros['seccion'] ?? null) !== null) {
+            $sec = self::decodificar($filtros['seccion']);
+            if (! is_array($sec) || count($sec) !== 2) {
+                return null;
+            }
+            $q->where('RES.SEC2DEL', (string) $sec[0])->where('RES.SEC2COD', (int) $sec[1]);
+        }
+        if ($filtros['mias'] ?? false) {
+            if ($ctx['empleado'] === null) {
+                $q->whereRaw('1 = 0');
+            } else {
+                $q->where('RES.EMP2DEL', $ctx['empleado'][0])->where('RES.EMP2COD', $ctx['empleado'][1]);
+            }
+        }
+
+        $tecnicas = $q->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')->orderBy('RES.RESNORD')
+            ->limit(self::MAXIMO_FILAS + 1)
+            ->get(self::CAMPOS);
+        $hayMas = $tecnicas->count() > self::MAXIMO_FILAS;
+
+        return [
+            'filas' => self::filas($ctx, $tecnicas->take(self::MAXIMO_FILAS)->all()),
+            'hay_mas' => $hayMas,
+        ];
+    }
+
+    /**
+     * GET /api/web/resultados/lectura?codigo=: la operación de una etiqueta o código de barras
+     * leído (de la operación o una etiqueta genérica ligada) o tecleado (su número).
+     */
+    public static function lectura(array $ctx, string $codigo): ?array
+    {
+        $codigo = trim($codigo);
+        $q = self::visibles($ctx);
+        $leida = VeolabLabels::operationFromReading($codigo);
+        if ($leida !== null) {
+            $q->where('OPE.DEL3COD', $leida['delegacion'])->where('OPE.OPE1SER', $leida['serie'])->where('OPE.OPE1COD', $leida['codigo']);
+        } elseif (ctype_digit($codigo) && strlen($codigo) <= 9) {
+            $q->where('OPE.OPE1COD', (int) $codigo);
+        } else {
+            return null;
+        }
+        $ops = $q->distinct()->limit(2)->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD']);
+        // Tecleado, el número puede repetirse en varias series: entonces no se sabe cuál
+        if ($ops->count() !== 1) {
+            return null;
+        }
+        $op = $ops->first();
+
+        return ['operacion' => self::id([(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD])];
+    }
+
+    // --- Calcular y guardar ---------------------------------------------------------------------
+
+    /**
+     * POST /api/web/resultados/calcular: aplica lo tecleado (sin grabar) y devuelve cómo
+     * quedarían las filas de cada operación, con los avisos o el error que daría al guardar.
+     */
+    public static function calcular(array $ctx, array $operaciones): array
+    {
+        $out = [];
+        foreach ($operaciones as $entrada) {
+            $out[] = self::procesar($ctx, $entrada, false);
+        }
+
+        return ['operaciones' => $out];
+    }
+
+    /**
+     * POST /api/web/resultados/guardar: graba cada operación por separado (una que falla no
+     * impide las demás). Si otro ha cambiado una celda que aquí también se cambia desde que se
+     * leyó («originales»), esa operación no se graba y se devuelven los conflictos.
+     */
+    public static function guardar(array $ctx, array $operaciones): array
+    {
+        if (! $ctx['escribe']) {
+            throw new BusinessRuleException('Tu perfil solo puede consultar los resultados');
+        }
+        $out = [];
+        foreach ($operaciones as $entrada) {
+            $out[] = self::procesar($ctx, $entrada, true);
+        }
+
+        return ['operaciones' => $out];
+    }
+
+    /** Calcula o graba una operación: {id, tecnicas: [{tecnica, valores, originales?, recalcular?}]}. */
+    private static function procesar(array $ctx, array $entrada, bool $grabar): array
+    {
+        $id = (string) ($entrada['id'] ?? '');
+        $op = self::claveOperacion($id);
+        $resultado = ['id' => $id, 'guardada' => false, 'error' => null, 'conflictos' => [], 'avisos' => [], 'filas' => []];
+        if ($op === null) {
+            return ['error' => 'Operación no encontrada'] + $resultado;
+        }
+
+        // Solo técnicas que el usuario ve
+        $visibles = self::visibles($ctx)
+            ->where('RES.OPE3DEL', $op[0])->where('RES.OPE3SER', $op[1])->where('RES.OPE3COD', $op[2])
+            ->get(['RES.TEC3DEL', 'RES.TEC3COD'])
+            ->mapWithKeys(fn ($t) => [VeolabResults::key((string) $t->TEC3DEL, (string) $t->TEC3COD) => true])->all();
+        if ($visibles === []) {
+            return ['error' => 'Operación no encontrada'] + $resultado;
+        }
+
+        $lineas = [];
+        $originales = [];
+        foreach ($entrada['tecnicas'] ?? [] as $t) {
+            $tec = self::decodificar((string) ($t['tecnica'] ?? ''));
+            if (! is_array($tec) || count($tec) !== 2 || ! isset($visibles[VeolabResults::key((string) $tec[0], (string) $tec[1])])) {
+                return ['error' => 'Hay un parámetro que no está en la operación o que no puedes ver'] + $resultado;
+            }
+            $linea = ['tecnica_delegacion' => (string) $tec[0], 'tecnica_codigo' => (string) $tec[1],
+                'valores' => array_map(fn ($v) => $v === null ? '' : (string) $v, (array) ($t['valores'] ?? []))];
+            if ($t['recalcular'] ?? false) {
+                $linea['recalcular'] = 'T';
+            }
+            $lineas[] = $linea;
+            $originales[VeolabResults::key((string) $tec[0], (string) $tec[1])] = (array) ($t['originales'] ?? []);
+        }
+
+        $motor = app(ResultadoController::class);
+        $cuerpo = ['tecnicas' => $lineas, 'usuario_delegacion' => $ctx['usuario'][0], 'usuario_codigo' => $ctx['usuario'][1]];
+        try {
+            if ($grabar) {
+                $bloqueo = self::bloqueos([$op])[self::clave($op)] ?? null;
+                if ($bloqueo !== null) {
+                    throw new BusinessRuleException(self::textoBloqueo($bloqueo));
+                }
+                $conflictos = self::conflictos($op, $lineas, $originales);
+                if ($conflictos !== []) {
+                    return ['conflictos' => $conflictos, 'filas' => self::filasDe($ctx, $op, $visibles, null)] + $resultado;
+                }
+            }
+            VeolabAudit::actingAs($ctx['actor']);
+            try {
+                $datos = $motor->aplicar($op, $cuerpo, $grabar);
+            } finally {
+                VeolabAudit::actingAs(null);
+            }
+        } catch (BusinessRuleException $e) {
+            return ['error' => $e->getMessage(), 'filas' => self::filasDe($ctx, $op, $visibles, null)] + $resultado;
+        } catch (ValidationException $e) {
+            return ['error' => implode(' ', array_merge(...array_values($e->errors())))] + $resultado;
+        }
+        if ($datos === null) {
+            return ['error' => 'Operación no encontrada'] + $resultado;
+        }
+
+        return [
+            'guardada' => $grabar,
+            'avisos' => self::avisos($op, $datos['avisos'] ?? []),
+            // Guardado, lo grabado (otro pudo cambiar otras celdas); calculado, lo que quedaría
+            'filas' => self::filasDe($ctx, $op, $visibles, $grabar ? null : ($datos['rejilla'] ?? null)),
+        ] + $resultado;
+    }
+
+    /**
+     * Celdas que se van a cambiar y que otro ha cambiado desde que la web las leyó: el valor
+     * grabado ya no es el original y tampoco es el que se quiere poner.
+     */
+    private static function conflictos(array $op, array $lineas, array $originales): array
+    {
+        $actuales = DB::connection('dynamic')->table('LABCOR')
+            ->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])->where('OPE3COD', $op[2])
+            ->get(['TEC3DEL', 'TEC3COD', 'COR1COD', 'CORCVAL'])
+            ->mapWithKeys(fn ($c) => [VeolabResults::key((string) $c->TEC3DEL, (string) $c->TEC3COD)."\x1B".VeolabResults::letter((int) $c->COR1COD)
+                => (string) ($c->CORCVAL ?? '')])->all();
+        $out = [];
+        foreach ($lineas as $linea) {
+            $tec = VeolabResults::key($linea['tecnica_delegacion'], $linea['tecnica_codigo']);
+            foreach ($linea['valores'] as $letra => $nuevo) {
+                if (! array_key_exists($letra, $originales[$tec] ?? [])) {
+                    continue;
+                }
+                $actual = $actuales[$tec."\x1B".$letra] ?? '';
+                $original = (string) ($originales[$tec][$letra] ?? '');
+                if ($actual !== $original && $actual !== $nuevo) {
+                    $out[] = ['fila' => self::id([$op[0], $op[1], $op[2], $linea['tecnica_delegacion'], $linea['tecnica_codigo']]),
+                        'letra' => (string) $letra, 'valor' => $actual];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** Avisos del motor con la fila y la letra a la que se refieren. */
+    private static function avisos(array $op, array $avisos): array
+    {
+        return array_map(fn ($a) => [
+            'fila' => self::id([$op[0], $op[1], $op[2], (string) ($a['tecnica_delegacion'] ?? ''), (string) ($a['tecnica_codigo'] ?? '')]),
+            'letra' => $a['columna'] ?? null,
+            'texto' => (string) ($a['aviso'] ?? ''),
+        ], $avisos);
+    }
+
+    // --- Filas ----------------------------------------------------------------------------------
+
+    private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
+        'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES',
+        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP'];
+
+    /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
+    private static function filasDe(array $ctx, array $op, array $visibles, ?array $rejilla): array
+    {
+        $tecnicas = self::visibles($ctx)
+            ->where('RES.OPE3DEL', $op[0])->where('RES.OPE3SER', $op[1])->where('RES.OPE3COD', $op[2])
+            ->orderBy('RES.RESNORD')->get(self::CAMPOS)
+            ->filter(fn ($t) => isset($visibles[VeolabResults::key((string) $t->TEC3DEL, (string) $t->TEC3COD)]))
+            ->all();
+
+        return self::filas($ctx, $tecnicas, $rejilla);
+    }
+
+    /**
+     * Filas de la hoja a partir de técnicas de LABRES ya leídas (con los CAMPOS): sus celdas
+     * visibles en resultados (CORBRES, como la rejilla de FichaResultados), con la marca y su
+     * aspecto, y el bloqueo de la operación. La rejilla del motor (calcular) sustituye valores,
+     * marcas, fechas y analista por los que quedarían.
+     */
+    private static function filas(array $ctx, array $tecnicas, ?array $rejilla = null): array
+    {
+        if ($tecnicas === []) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        $ops = [];
+        foreach ($tecnicas as $t) {
+            $ops[self::clave([(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD])] =
+                [(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD];
+        }
+        $ops = array_values($ops);
+
+        $celdas = $db->table('LABCOR as COR')
+            ->leftJoin('LABCOT as COT', fn ($j) => $j->on('COT.TEC3DEL', '=', 'COR.TEC3DEL')
+                ->on('COT.TEC3COD', '=', 'COR.TEC3COD')->on('COT.COT1COD', '=', 'COR.COR1COD'))
+            ->where(fn ($w) => self::whereOperaciones($w, $ops, 'COR'))
+            ->where('COR.CORBRES', 'T')
+            ->orderBy('COR.COR1COD')
+            ->get(['COR.OPE3DEL', 'COR.OPE3SER', 'COR.OPE3COD', 'COR.TEC3DEL', 'COR.TEC3COD', 'COR.COR1COD', 'COR.CORCVAL',
+                'COR.CORCTIT', 'COR.CORCTI2', 'COR.CORCTI3', 'COR.CORBACT', 'COR.CORBEDI', 'COR.MAR2DEL', 'COR.MAR2COD',
+                'COT.COTCTIP', 'COT.COTCSEL', 'COT.COTCPRE', 'COT.COTCFOM'])
+            ->groupBy(fn ($c) => self::clave([(string) $c->OPE3DEL, (string) $c->OPE3SER, (int) $c->OPE3COD, (string) $c->TEC3DEL, (string) $c->TEC3COD]));
+
+        $marcas = $db->table('LABMAR')->get(['DEL3COD', 'MAR1COD', 'MARCDES', 'MARNCOF', 'MARNCOB', 'MARCESF'])
+            ->mapWithKeys(fn ($m) => [VeolabResults::key((string) $m->DEL3COD, (int) $m->MAR1COD) => $m])->all();
+        $clientes = self::nombres('SINCLI', 'CLI1COD', 'CLICNOM', array_map(fn ($t) => [(string) $t->CLI2DEL, (string) $t->CLI2COD], $tecnicas));
+        $empleados = self::nombres('GRHEMP', 'EMP1COD', 'EMPCNOM', array_merge(
+            array_map(fn ($t) => [(string) $t->EMP2DEL, (int) $t->EMP2COD], $tecnicas),
+            array_map(fn ($c) => [(string) ($c['EMP2DEL'] ?? ''), (int) ($c['EMP2COD'] ?? 0)], array_values($rejilla['cambios'] ?? []))));
+        $bloqueos = self::bloqueos($ops);
+
+        $out = [];
+        foreach ($tecnicas as $t) {
+            $op = [(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD];
+            $tec = VeolabResults::key((string) $t->TEC3DEL, (string) $t->TEC3COD);
+            $cambios = $rejilla['cambios'][$tec] ?? [];
+            $calculadas = $rejilla['celdas'][$tec] ?? null;
+            $campo = fn (string $c) => array_key_exists($c, $cambios) ? $cambios[$c] : $t->{$c};
+            $analista = [(string) ($campo('EMP2DEL') ?? ''), (int) ($campo('EMP2COD') ?? 0)];
+            $bloqueo = $bloqueos[self::clave($op)] ?? null;
+
+            $out[] = [
+                'id' => self::id([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD]),
+                'operacion' => [
+                    'id' => self::id($op),
+                    'codigo' => VeolabCodes::format('LABOPE', (string) $op[2], $op[0], $op[1]),
+                    'referencia' => self::texto($t->OPECREF),
+                    'descripcion' => self::texto($t->OPECDES),
+                    'cliente' => $clientes[self::clave([(string) $t->CLI2DEL, (string) $t->CLI2COD])] ?? null,
+                    'estado' => (int) $t->OPENEST,
+                    'recepcion' => self::fecha($t->OPETREP),
+                ],
+                'parametro' => [
+                    'id' => self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD]),
+                    'nombre' => trim((string) $t->RESCNOM) ?: (string) $t->TEC3COD,
+                    'unidad' => self::texto($t->RESCUNI),
+                ],
+                'seccion' => self::texto($t->SECCDES),
+                'inicio' => self::fecha($campo('RESTINI')),
+                'fin' => self::fecha($campo('RESTFIN')),
+                'analista' => $analista[1] > 0 ? ($empleados[self::clave($analista)] ?? null) : null,
+                'observaciones' => self::texto($t->RESCOBS),
+                'editable' => $ctx['escribe'] && $bloqueo === null,
+                'bloqueo' => $bloqueo === null ? null : self::textoBloqueo($bloqueo),
+                'celdas' => array_values(array_map(function ($c) use ($calculadas, $marcas) {
+                    $calculada = $calculadas[(int) $c->COR1COD] ?? null;
+                    $valor = $calculada !== null ? $calculada['value'] : (string) ($c->CORCVAL ?? '');
+                    $marca = $calculada !== null ? $calculada['mark'] : [(string) ($c->MAR2DEL ?? ''), (int) $c->MAR2COD];
+                    $definicion = $marca[1] === 0 ? null : ($marcas[VeolabResults::key($marca[0], $marca[1])] ?? null);
+                    $opciones = trim((string) ($c->COTCSEL ?? ''));
+                    $tipo = self::TIPOS[(string) ($c->COTCTIP ?? '')] ?? 'texto';
+
+                    return [
+                        'letra' => VeolabResults::letter((int) $c->COR1COD),
+                        'titulo' => implode(' ', array_filter(array_map(fn ($x) => trim((string) $x), [$c->CORCTIT, $c->CORCTI2, $c->CORCTI3]),
+                            fn ($x) => $x !== '')),
+                        'tipo' => $tipo,
+                        'valor' => $valor,
+                        // Las casillas se graban con el «Sí» o «No» del idioma de Veolab
+                        'marcada' => $tipo === 'casilla' ? $valor === VeolabResults::yesNo()[0] : null,
+                        'editable' => $c->CORBACT === 'T' && $c->CORBEDI === 'T',
+                        'formula' => trim((string) ($c->COTCFOM ?? '')) !== '',
+                        'opciones' => $opciones === '' ? [] : array_values(array_filter(array_map('trim',
+                            explode(str_contains($opciones, ';') ? ';' : ',', $opciones)), fn ($o) => $o !== '')),
+                        'predeterminado' => self::texto($c->COTCPRE),
+                        'marca' => $definicion === null ? null : VeolabWebInformes::marca($definicion),
+                        // La web la guarda para avisar si otro cambia la celda mientras se teclea
+                        'grabado' => (string) ($c->CORCVAL ?? ''),
+                    ];
+                }, ($celdas[self::clave([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD])] ?? collect())->all())),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Operaciones cuyos resultados no se pueden cambiar (InformesSinValidar): en un informe (no
+     * histórico ni sustituido) validado, o pendiente con la firma total. clave => 'validado'|'firmado'.
+     */
+    private static function bloqueos(array $ops): array
+    {
+        $db = DB::connection('dynamic');
+        if ($ops === [] || ! VeolabEsquema::tieneTabla('LABIYO')) {
+            return [];
+        }
+        $informes = $db->table('LABIYO as IYO')
+            ->join('LABINF as INF', fn ($j) => $j->on('INF.DEL3COD', '=', 'IYO.INF3DEL')
+                ->on('INF.INF1SER', '=', 'IYO.INF3SER')->on('INF.INF1COD', '=', 'IYO.INF3COD'))
+            ->where(fn ($w) => self::whereOperaciones($w, $ops, 'IYO'))
+            ->where(fn ($q) => $q->whereNull('IYO.IYOBHIS')->orWhere('IYO.IYOBHIS', '<>', 'T'))
+            ->when(VeolabVersion::isV3(), fn ($q) => $q->where(fn ($w) => $w->whereNull('INF.INFBSUS')->orWhere('INF.INFBSUS', '<>', 'T')))
+            ->distinct()
+            ->get(['IYO.OPE3DEL', 'IYO.OPE3SER', 'IYO.OPE3COD', 'INF.DEL3COD', 'INF.INF1SER', 'INF.INF1COD', 'INF.INFCVAL']);
+
+        $out = [];
+        foreach ($informes as $i) {
+            $clave = self::clave([(string) $i->OPE3DEL, (string) $i->OPE3SER, (int) $i->OPE3COD]);
+            if ($i->INFCVAL === 'V') {
+                $out[$clave] = 'validado';
+            } elseif ($i->INFCVAL !== 'R' && ! isset($out[$clave]) && VeolabEsquema::tieneTabla('LABFIR')
+                && $db->table('LABFIR')->where('INF3DEL', $i->DEL3COD)->where('INF3SER', $i->INF1SER)->where('INF3COD', $i->INF1COD)
+                    ->whereNotNull('FIRDFEC')->where('FIRBVAL', 'T')->where('DEP3DEL', '')->where('DEP3COD', 0)->exists()) {
+                $out[$clave] = 'firmado';
+            }
+        }
+
+        return $out;
+    }
+
+    private static function textoBloqueo(string $bloqueo): string
+    {
+        return $bloqueo === 'validado'
+            ? 'La operación está en un informe validado y sus resultados no pueden modificarse'
+            : 'La operación está en un informe firmado y sus resultados no pueden modificarse';
+    }
+
+    // --- Utilidades -----------------------------------------------------------------------------
+
+    /** Nombres de una tabla de Veolab por clave [delegación, código]: clave => nombre. */
+    private static function nombres(string $tabla, string $columna, string $nombre, array $claves): array
+    {
+        $claves = array_filter($claves, fn ($c) => $c[1] !== '' && $c[1] !== 0);
+        $unicas = [];
+        foreach ($claves as $c) {
+            $unicas[self::clave($c)] = $c;
+        }
+        if ($unicas === []) {
+            return [];
+        }
+
+        return DB::connection('dynamic')->table($tabla)
+            ->where(function ($w) use ($unicas, $columna) {
+                foreach ($unicas as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where($columna, $cod));
+                }
+            })
+            ->get(['DEL3COD', $columna, $nombre])
+            ->mapWithKeys(fn ($r) => [self::clave([(string) $r->DEL3COD, is_int(reset($unicas)[1]) ? (int) $r->{$columna} : (string) $r->{$columna}])
+                => trim((string) $r->{$nombre}) ?: (string) $r->{$columna}])
+            ->all();
+    }
+
+    private static function whereOperaciones($w, array $ops, string $alias): void
+    {
+        foreach ($ops as [$del, $ser, $cod]) {
+            $w->orWhere(fn ($o) => $o->where("{$alias}.OPE3DEL", $del)->where("{$alias}.OPE3SER", $ser)->where("{$alias}.OPE3COD", $cod));
+        }
+    }
+
+    /** [delegación, serie, código] de un id de operación, o null. */
+    private static function claveOperacion(string $id): ?array
+    {
+        $c = self::decodificar($id);
+        if (! is_array($c) || count($c) !== 3 || ! is_string($c[0]) || ! is_string($c[1]) || ! is_int($c[2])) {
+            return null;
+        }
+
+        return $c;
+    }
+
+    private static function id(array $clave): string
+    {
+        return VeolabWebInformes::id($clave);
+    }
+
+    private static function decodificar(string $id)
+    {
+        $json = base64_decode(strtr($id, '-_', '+/'), true);
+
+        return $json === false ? null : json_decode($json, true);
+    }
+
+    private static function clave(array $clave): string
+    {
+        return implode("\x1B", $clave);
+    }
+
+    private static function texto($valor): ?string
+    {
+        $valor = trim((string) ($valor ?? ''));
+
+        return $valor === '' ? null : $valor;
+    }
+
+    /** Fecha de la BD en ISO 8601 sin zona (como la guarda Veolab). */
+    private static function fecha($valor): ?string
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+        $t = strtotime((string) $valor);
+
+        return $t === false ? null : date('Y-m-d\TH:i:s', $t);
+    }
+}
