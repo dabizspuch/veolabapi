@@ -387,14 +387,18 @@ al empleado del usuario (`LABRES.EMP2`), 5 o 6 las de las secciones de los depar
 puestos (o sin departamento); además, la delegación del usuario, los estados del perfil
 (`PERNESD`/`PERNESH`) y nunca las anuladas. Una fila es una técnica de una operación; «pendiente»,
 estado < 5 con alguna celda activa, editable, no casilla y vacía. El cálculo es el de
-`ResultadoController` (fórmulas, rangos, marcas, fechas, estado): la web nunca calcula.
+`ResultadoController` (fórmulas, rangos, marcas, fechas, estado): la web nunca calcula. Como en
+FichaResultados, un usuario con delegación solo escribe en las operaciones de su delegación (las
+comunes las ve, pero `editable: false` y `bloqueo` con el motivo).
 
 | Método | Ruta | Qué hace |
 |---|---|---|
 | `GET` | `/api/web/resultados/filtros` | `escribe`, `alcance` (todas, vinculadas, departamento), `pendientes`, `mias` (null sin empleado), `parametros` y `secciones` `[{id, nombre, pendientes}]`. |
 | `GET` | `/api/web/resultados/hoja?parametro&seccion&operacion&mias&todas` | `{filas, hay_mas}` (300 como mucho). Con `operacion`, todas sus técnicas; si no, las pendientes salvo `todas`. Cada fila: `operacion`, `parametro`, `seccion`, `inicio`, `fin`, `analista`, `observaciones`, `editable`, `bloqueo` (informe validado o firmado) y `celdas [{letra, titulo, tipo (numero, texto, fecha, hora, casilla), valor, marcada, editable, formula, opciones, predeterminado, marca, grabado}]` (solo las visibles en resultados). |
+| `GET` | `/api/web/resultados/opciones` | Lo que ofrece el detalle de una fila: `marcas [{id, nombre, color, fondo, estilo, sustituye}]` (LABMAR sin dar de baja, comunes o de la delegación del usuario), `analistas [{id, nombre}]` (GRHEMP con `EMPBANA` y sin baja, igual) e `historial` (acceso a `ACC_AUD`). |
+| `GET` | `/api/web/resultados/historial?fila=` | «Ver modificaciones»: `cambios [{fecha, quien, campo (resultado, inicio, fin, analista, observaciones, otro), letra, titulo, valor, anterior}]` de `ACCAUD` (tabla `LABRES`, fila «operación técnica [columna]»), el más reciente primero, 200 como mucho. Exige `ACC_AUD`; 404 sin él o si no ve la fila. Solo hay lo que Veolab audita (nivel 3). |
 | `GET` | `/api/web/resultados/lectura?codigo=` | `{operacion}`: la operación de una etiqueta leída o de un número tecleado; 404 si no es exactamente una de las que ve. |
-| `POST` | `/api/web/resultados/calcular` | `operaciones [{id, tecnicas [{tecnica, valores {letra: valor}, originales?, recalcular?}]}]` (50 como mucho): aplica lo tecleado sin grabar nada y devuelve por operación `{id, guardada: false, error, avisos [{fila, letra, texto}], filas}` con la rejilla resultante. |
+| `POST` | `/api/web/resultados/calcular` | `operaciones [{id, tecnicas [{tecnica, valores {letra: valor}, originales?, recalcular?, marcas? {letra: id \| null}, inicio?, fin?, analista? (id \| null), observaciones?}]}]` (50 como mucho; del detalle, lo que no viene no se toca y null vacía; fin antes que el inicio, error): aplica lo tecleado sin grabar nada y devuelve por operación `{id, guardada: false, error, avisos [{fila, letra, texto}], filas}` con la rejilla resultante. |
 | `POST` | `/api/web/resultados/guardar` | Lo mismo, grabando (exige escritura; si no, `403`). Antes comprueba el bloqueo y que nadie haya cambiado las celdas: `conflictos [{fila, letra, valor}]` si el valor actual no es ni el de `originales` ni el nuevo (entonces no graba esa operación). Auditado como «Veolab Web: usuario». |
 
 #### Documentos de Veolab Web

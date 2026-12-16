@@ -50,6 +50,22 @@ class WebResultadoController extends Controller
         return response()->json($hallada);
     }
 
+    /** GET /api/web/resultados/opciones: marcas y analistas del detalle de la fila, y si hay historial. */
+    public function opciones(Request $request)
+    {
+        return response()->json(VeolabWebResultados::opciones($this->contexto($request)));
+    }
+
+    /** GET /api/web/resultados/historial?fila=: las modificaciones de una fila (con ACC_AUD). */
+    public function historial(Request $request)
+    {
+        $datos = $request->validate(['fila' => 'required|string|max:400']);
+        $historial = VeolabWebResultados::historial($this->contexto($request), $datos['fila']);
+        abort_if($historial === null, 404, 'Sin historial');
+
+        return response()->json($historial);
+    }
+
     /** POST /api/web/resultados/calcular: cómo quedarían las filas con lo tecleado, sin grabar. */
     public function calcular(Request $request)
     {
@@ -78,6 +94,13 @@ class WebResultadoController extends Controller
             'operaciones.*.tecnicas.*.originales' => 'nullable|array|max:100',
             'operaciones.*.tecnicas.*.originales.*' => 'nullable|string|max:255',
             'operaciones.*.tecnicas.*.recalcular' => 'nullable|boolean',
+            // Detalle de la fila: marcas a mano por letra (id o null), fechas, analista y observaciones
+            'operaciones.*.tecnicas.*.marcas' => 'nullable|array|max:100',
+            'operaciones.*.tecnicas.*.marcas.*' => 'nullable|string|max:200',
+            'operaciones.*.tecnicas.*.inicio' => 'nullable|date',
+            'operaciones.*.tecnicas.*.fin' => 'nullable|date',
+            'operaciones.*.tecnicas.*.analista' => 'nullable|string|max:200',
+            'operaciones.*.tecnicas.*.observaciones' => 'nullable|string|max:255',
         ]);
 
         return $datos['operaciones'];

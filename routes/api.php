@@ -115,6 +115,8 @@ Route::prefix('web')->group(function () {
         // Resultados (LAB_RES): la hoja de trabajo del laboratorio, el cálculo sin grabar y el guardado
         Route::get('/resultados/filtros', [WebResultadoController::class, 'filtros']);
         Route::get('/resultados/hoja', [WebResultadoController::class, 'hoja']);
+        Route::get('/resultados/opciones', [WebResultadoController::class, 'opciones']);
+        Route::get('/resultados/historial', [WebResultadoController::class, 'historial']);
         Route::get('/resultados/lectura', [WebResultadoController::class, 'lectura'])->middleware('throttle:web-muestreo');
         Route::post('/resultados/calcular', [WebResultadoController::class, 'calcular'])->middleware('throttle:web-resultados');
         Route::post('/resultados/guardar', [WebResultadoController::class, 'guardar'])->middleware('throttle:web-resultados');

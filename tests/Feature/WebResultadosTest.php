@@ -52,9 +52,9 @@ class WebResultadosTest extends TestCase
                 'i' => ['OPE3COD', 'COR1COD', 'MAR2COD']],
             'LABCOT' => ['s' => ['TEC3DEL', 'TEC3COD', 'COTCTIP', 'COTCSEL', 'COTCPRE', 'COTCFOM'], 'i' => ['COT1COD']],
             'LABSEC' => ['s' => ['DEL3COD', 'SECCDES', 'DEP2DEL'], 'i' => ['SEC1COD', 'DEP2COD']],
-            'LABMAR' => ['s' => ['DEL3COD', 'MARCDES', 'MARCESF'], 'i' => ['MAR1COD', 'MARNCOF', 'MARNCOB']],
+            'LABMAR' => ['s' => ['DEL3COD', 'MARCDES', 'MARCESF', 'MARCSUS', 'MARBBAJ'], 'i' => ['MAR1COD', 'MARNCOF', 'MARNCOB']],
             'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM'], 'i' => []],
-            'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM'], 'i' => ['EMP1COD']],
+            'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBANA', 'EMPBBAJ'], 'i' => ['EMP1COD']],
             'GRHEYC' => ['s' => ['EMP3DEL', 'CAR3DEL'], 'i' => ['EMP3COD', 'CAR3COD']],
             'GRHCAR' => ['s' => ['DEL3COD', 'DEP2DEL'], 'i' => ['CAR1COD', 'DEP2COD']],
             'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
@@ -80,11 +80,16 @@ class WebResultadosTest extends TestCase
         $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['EMP2DEL' => '', 'EMP2COD' => 7]);
         // Resultados con escritura y especial 1 (todas las operaciones)
         $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_RES', 'PYFNACC' => 3 | 4]);
-        $db->table('GRHEMP')->insert([['DEL3COD' => '', 'EMP1COD' => 7, 'EMPCNOM' => 'Marta'], ['DEL3COD' => '', 'EMP1COD' => 8, 'EMPCNOM' => 'Luis']]);
+        $db->table('GRHEMP')->insert([['DEL3COD' => '', 'EMP1COD' => 7, 'EMPCNOM' => 'Marta', 'EMPBANA' => 'T', 'EMPBBAJ' => 'F'],
+            ['DEL3COD' => '', 'EMP1COD' => 8, 'EMPCNOM' => 'Luis', 'EMPBANA' => 'T', 'EMPBBAJ' => null],
+            ['DEL3COD' => '', 'EMP1COD' => 9, 'EMPCNOM' => 'Ana (recepción)', 'EMPBANA' => 'F', 'EMPBBAJ' => 'F'],
+            ['DEL3COD' => '', 'EMP1COD' => 10, 'EMPCNOM' => 'Pedro (de baja)', 'EMPBANA' => 'T', 'EMPBBAJ' => 'T']]);
         $db->table('SINCLI')->insert([['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte'], ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur']]);
         $db->table('LABSEC')->insert([['DEL3COD' => '', 'SEC1COD' => 1, 'SECCDES' => 'Fisicoquímica', 'DEP2DEL' => '', 'DEP2COD' => 3],
             ['DEL3COD' => '', 'SEC1COD' => 2, 'SECCDES' => 'Microbiología', 'DEP2DEL' => '', 'DEP2COD' => 4]]);
-        $db->table('LABMAR')->insert(['DEL3COD' => '', 'MAR1COD' => 1, 'MARCDES' => 'Fuera de rango', 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'G']);
+        $db->table('LABMAR')->insert([['DEL3COD' => '', 'MAR1COD' => 1, 'MARCDES' => 'Fuera de rango', 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'G', 'MARCSUS' => null, 'MARBBAJ' => 'F'],
+            ['DEL3COD' => '', 'MAR1COD' => 2, 'MARCDES' => 'No detectado', 'MARNCOF' => -1, 'MARNCOB' => -1, 'MARCESF' => '', 'MARCSUS' => 'N.D.', 'MARBBAJ' => null],
+            ['DEL3COD' => '', 'MAR1COD' => 3, 'MARCDES' => 'Antigua', 'MARNCOF' => -1, 'MARNCOB' => -1, 'MARCESF' => '', 'MARCSUS' => null, 'MARBBAJ' => 'T']]);
 
         $op = fn (int $cod, string $cli, int $estado) => ['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => $cod, 'OPECDES' => "Muestra {$cod}",
             'OPECREF' => null, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => $cli, 'OPENEST' => $estado, 'OPETREP' => '2026-12-15 09:00:00'];
@@ -317,5 +322,94 @@ class WebResultadosTest extends TestCase
         $this->web()->getJson('/api/web/resultados/lectura?codigo=2')->assertOk()->assertJsonPath('operacion', $this->idOperacion(2));
         $this->web()->getJson('/api/web/resultados/lectura?codigo=99')->assertNotFound();
         $this->web()->getJson('/api/web/resultados/lectura?codigo=hola')->assertNotFound();
+    }
+
+    public function test_opciones_del_detalle_de_la_fila(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $opciones = $this->web()->getJson('/api/web/resultados/opciones')->assertOk()->json();
+
+        // Marcas sin dar de baja, con su valor de sustitución; analistas en activo
+        $this->assertSame([['Fuera de rango', null], ['No detectado', 'N.D.']],
+            array_map(fn ($m) => [$m['nombre'], $m['sustituye']], $opciones['marcas']));
+        $this->assertSame(VeolabWebInformes::id(['', 2]), $opciones['marcas'][1]['id']);
+        $this->assertSame(['Luis', 'Marta'], array_column($opciones['analistas'], 'nombre'));
+        $this->assertSame(VeolabWebInformes::id(['', 8]), $opciones['analistas'][0]['id']);
+        // Sin ACC_AUD no hay historial
+        $this->assertFalse($opciones['historial']);
+        $this->web()->getJson('/api/web/resultados/historial?fila='.VeolabWebInformes::id(['', '', 1, '', 'PH']))->assertNotFound();
+    }
+
+    public function test_el_detalle_llega_al_motor(): void
+    {
+        $motor = $this->motor();
+        $this->entrarTecnico()->assertOk();
+        $calcular = fn (array $tecnica) => $this->web()->postJson('/api/web/resultados/calcular', ['operaciones' => [[
+            'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => []] + $tecnica],
+        ]]])->assertOk()->json('operaciones.0');
+
+        $calcular(['marcas' => ['A' => VeolabWebInformes::id(['', 2]), 'B' => null], 'inicio' => '2026-12-16T09:30', 'fin' => '2026-12-16T11:00',
+            'analista' => VeolabWebInformes::id(['', 8]), 'observaciones' => ' Repetida ']);
+        $this->assertSame(['tecnica_delegacion' => '', 'tecnica_codigo' => 'PH', 'valores' => [],
+            'marcas' => ['A' => ['delegacion' => '', 'codigo' => 2], 'B' => null],
+            'fecha_inicio' => '2026-12-16 09:30:00', 'fecha_fin' => '2026-12-16 11:00:00',
+            'analista_delegacion' => '', 'analista_codigo' => 8, 'observaciones' => 'Repetida'], $motor->peticiones[0][1]['tecnicas'][0]);
+
+        // Vaciar: fechas y analista a null; lo que no viene no se toca
+        $calcular(['fin' => null, 'analista' => null]);
+        $this->assertSame(['tecnica_delegacion' => '', 'tecnica_codigo' => 'PH', 'valores' => [], 'fecha_fin' => null,
+            'analista_delegacion' => '', 'analista_codigo' => 0], $motor->peticiones[1][1]['tecnicas'][0]);
+
+        // Fin antes que el inicio: no llega al motor
+        $this->assertSame('La fecha de fin no puede ser anterior a la de inicio',
+            $calcular(['inicio' => '2026-12-16T12:00', 'fin' => '2026-12-16T11:00'])['error']);
+        $this->assertCount(2, $motor->peticiones);
+    }
+
+    public function test_historial_de_una_fila_con_acc_aud(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'ACC_AUD', 'PYFNACC' => 1]);
+        $db->table('ACCUSU')->insert(['DEL3COD' => '', 'USU1COD' => 'jefa', 'USUCNOM' => 'Jefa de laboratorio', 'USUNTIP' => 0]);
+        $db->table('ACCSES')->insert([['DEL3COD' => '', 'SES1COD' => 1, 'USU2COD' => 'jefa', 'SESCOBS' => null],
+            ['DEL3COD' => '', 'SES1COD' => 2, 'USU2COD' => null, 'SESCOBS' => 'API REST v2 (token -) - Veolab Web: Tecnico1']]);
+        $fila = \App\Support\VeolabCodes::format('LABOPE', '1', '', '').' '.\App\Support\VeolabCodes::format('LABTEC', 'PH', '');
+        $otra = \App\Support\VeolabCodes::format('LABOPE', '2', '', '').' '.\App\Support\VeolabCodes::format('LABTEC', 'PH', '');
+        $aud = fn (string $filaAud, string $campo, ?string $nuevo, ?string $viejo, int $ses, string $cuando) => ['AUDTFEC' => $cuando, 'AUDCTIP' => 'C',
+            'AUDCTAB' => 'LABRES', 'AUDCFIL' => $filaAud, 'AUDCCAM' => $campo, 'AUDCVAM' => $nuevo, 'AUDCVAA' => $viejo, 'SES2COD' => $ses, 'DEL2COD' => ''];
+        $db->table('ACCAUD')->insert([
+            $aud($fila.' 1', 'Valor', '7,1', null, 1, '2026-12-15 10:00:00'),
+            $aud($fila, 'LABRESEMP2COD', ' 8', ' 7', 1, '2026-12-15 10:00:01'),
+            $aud($otra.' 1', 'Valor', '9', null, 1, '2026-12-15 10:00:02'),
+            $aud($fila.' 1', 'Valor', '7,2', '7,1', 2, '2026-12-16 08:00:00'),
+        ]);
+
+        $this->entrarTecnico()->assertOk();
+        $this->assertTrue($this->web()->getJson('/api/web/resultados/opciones')->json('historial'));
+        $cambios = $this->web()->getJson('/api/web/resultados/historial?fila='.VeolabWebInformes::id(['', '', 1, '', 'PH']))->assertOk()->json('cambios');
+
+        // Solo los de la fila, el más reciente primero, con quién lo hizo
+        $this->assertSame([
+            ['2026-12-16T08:00:00', 'Tecnico1', 'resultado', 'A', 'Valor', '7,2', '7,1'],
+            ['2026-12-15T10:00:01', 'Jefa de laboratorio', 'analista', null, null, 'Luis', 'Marta'],
+            ['2026-12-15T10:00:00', 'Jefa de laboratorio', 'resultado', 'A', 'Valor', '7,1', null],
+        ], array_map(fn ($c) => [$c['fecha'], $c['quien'], $c['campo'], $c['letra'], $c['titulo'], $c['valor'], $c['anterior']], $cambios));
+    }
+
+    public function test_con_delegacion_solo_escribe_en_las_de_su_delegacion(): void
+    {
+        $motor = $this->motor();
+        $db = DB::connection('dynamic');
+        $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['DEL3COD' => 'DA']);
+        \App\Models\WebUsuario::where('usuario_codigo', 'tecnico1')->update(['usuario_delegacion' => 'DA']);
+        $this->entrarTecnico()->assertOk();
+
+        // Ve las comunes, pero como en FichaResultados solo puede cambiar las de su delegación
+        $fila = $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->assertOk()->json('filas.0');
+        $this->assertSame([false, 'La operación no es de tu delegación: sus resultados solo se pueden consultar'], [$fila['editable'], $fila['bloqueo']]);
+        $this->web()->postJson('/api/web/resultados/guardar', ['operaciones' => [[
+            'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => ['A' => '7,2']]],
+        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'La operación no es de tu delegación: sus resultados solo se pueden consultar');
+        $this->assertSame([], $motor->peticiones);
     }
 }
