@@ -1066,7 +1066,7 @@ php artisan migrate          # tablas propias de la API (usuarios y tokens) en l
 | `DB_DATABASE` | BD central de la API (por defecto `veolabapi`). |
 | `SANCTUM_EXPIRATION` | Caducidad de los tokens en minutos (43200 = 30 días; vacío = sin caducidad). |
 | `VEOLAB_SEPARADOR_DECIMAL` | `,` o `.`: el separador decimal de los equipos Veolab de los laboratorios del servidor. |
-| `VEOLAB_ENC_*` | Patrones de la licencia y de las contraseñas de Veolab. Los facilita Spuch; sin ellos se aplican siempre las restricciones de Verifactu y no se pueden poner contraseñas de usuario. |
+| `VEOLAB_ENC_*` | Patrones de la licencia y de las contraseñas de Veolab. Los facilita Spuch; sin ellos se aplican siempre las restricciones de Verifactu y no se pueden poner contraseñas de usuario en bases anteriores a la 3.0 (desde la 3.0 se guardan con hash PBKDF2 y no los necesitan). |
 
 **Laboratorios:** cada laboratorio es un usuario de la API cuyo `name` es **el nombre exacto de su
 base de datos de Veolab**:

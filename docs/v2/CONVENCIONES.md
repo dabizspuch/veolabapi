@@ -868,10 +868,15 @@ PUT: `{ "permisos": [ { "funcionalidad": "LAB_OPE", "acceso": "E", "especial": 2
 - Campo `contrasena` (solo escritura, máx. 40). **Nunca** se devuelve: la respuesta
   lleva `tiene_contrasena` (T/F) y `fecha_contrasena` (`USUDCON`, la del último
   cambio, que Veolab usa para obligar al cambio anual).
-- Se guarda como Veolab (`ENC_Encripta`, Encriptacion.bas) para que el usuario entre
-  en Veolab con ella. Necesita en el `.env` los patrones `VEOLAB_ENC_BUSQUEDA` (el
-  mismo de la licencia) y `VEOLAB_ENC_ENCRIPTA1` (base64 de Windows-1252); sin ellos,
-  `422`.
+- Se guarda como Veolab, para que el usuario entre en Veolab con ella:
+  - **Bases 3.0 o posteriores** (Contrasenas.bas): hash de un solo sentido
+    `$pbkdf2-sha256$<iteraciones>$<sal>$<hash>`, PBKDF2-HMAC-SHA256 sobre la
+    contraseña en UTF-8, sal aleatoria de 16 bytes, hash de 32 bytes, ambos en base64
+    estándar, y 10000 iteraciones. Para comprobarla se usan las iteraciones del valor
+    guardado, que pueden subir. No necesita patrones.
+  - **Bases anteriores** (Veolab 2.4): `ENC_Encripta` (Encriptacion.bas). Necesita en
+    el `.env` los patrones `VEOLAB_ENC_BUSQUEDA` (el mismo de la licencia) y
+    `VEOLAB_ENC_ENCRIPTA1` (base64 de Windows-1252); sin ellos, `422`.
 - Con la seguridad de contraseñas activada en Veolab (`ACCPAR.PARBSEG`), al menos 8
   caracteres con mayúscula, minúscula, número y algún otro carácter (`422` si no).
 - `""` o `null` quita la contraseña (como el botón de la ficha). Al cambiarla o
