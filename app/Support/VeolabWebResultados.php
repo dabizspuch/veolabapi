@@ -158,33 +158,41 @@ class VeolabWebResultados
             });
     }
 
-    /** GET /api/web/resultados/filtros: lo que puede hacer y los parámetros y secciones con pendientes. */
+    /**
+     * GET /api/web/resultados/filtros: lo que puede hacer, los parámetros y secciones de todo lo que
+     * ve (con sus pendientes, para «Pendientes» y «Todos») y el intervalo de estados de su perfil,
+     * que en Veolab también limita la lista de Resultados.
+     */
     public static function filtros(array $ctx): array
     {
-        $parametros = self::pendientes(self::visibles($ctx))
-            ->groupBy('RES.TEC3DEL', 'RES.TEC3COD')
-            ->orderBy('nombre')->limit(500)
-            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n')])
-            ->map(fn ($p) => ['id' => self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
-                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => (int) $p->n])
-            ->all();
-        $secciones = self::pendientes(self::visibles($ctx))
-            ->whereNotNull('RES.SEC2COD')->where('RES.SEC2COD', '<>', 0)
-            ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')
-            ->orderBy('nombre')->limit(200)
-            ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n')])
-            ->map(fn ($s) => ['id' => self::id([(string) ($s->SEC2DEL ?? ''), (int) $s->SEC2COD]),
-                'nombre' => trim((string) $s->nombre) ?: (string) $s->SEC2COD, 'pendientes' => (int) $s->n])
-            ->all();
-        $mias = $ctx['empleado'] === null ? null : self::pendientes(self::visibles($ctx))
-            ->where('RES.EMP2DEL', $ctx['empleado'][0])->where('RES.EMP2COD', $ctx['empleado'][1])->count();
+        $porParametro = fn (Builder $q) => $q->groupBy('RES.TEC3DEL', 'RES.TEC3COD')->limit(1000)
+            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n')]);
+        $pendientes = $porParametro(self::pendientes(self::visibles($ctx)))
+            ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => (int) $p->n]);
+        $parametros = $porParametro(self::visibles($ctx))
+            ->map(fn ($p) => ['id' => $id = self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
+                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id] ?? 0])
+            ->sortBy(fn ($p) => mb_strtolower($p['nombre']))->values()->all();
+
+        $porSeccion = fn (Builder $q) => $q->whereNotNull('RES.SEC2COD')->where('RES.SEC2COD', '<>', 0)
+            ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')->limit(300)
+            ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n')]);
+        $idSeccion = fn ($x) => self::id([(string) ($x->SEC2DEL ?? ''), (int) $x->SEC2COD]);
+        $pendientesSeccion = $porSeccion(self::pendientes(self::visibles($ctx)))->mapWithKeys(fn ($x) => [$idSeccion($x) => (int) $x->n]);
+        $secciones = $porSeccion(self::visibles($ctx))
+            ->map(fn ($x) => ['id' => $id = $idSeccion($x),
+                'nombre' => trim((string) $x->nombre) ?: (string) $x->SEC2COD, 'pendientes' => $pendientesSeccion[$id] ?? 0])
+            ->sortBy(fn ($x) => mb_strtolower($x['nombre']))->values()->all();
+
+        $limitados = $ctx['estado_desde'] > 0 || $ctx['estado_hasta'] > 0;
 
         return [
             'escribe' => $ctx['escribe'],
             'alcance' => $ctx['alcance'],
             'pendientes' => self::pendientes(self::visibles($ctx))->count(),
-            // null: su usuario no tiene ficha de empleado
-            'mias' => $mias,
+            // Intervalo de estados de operación del perfil (ACCPER.PERNESD/PERNESH); null sin límite
+            'estados' => $limitados ? ['desde' => max(0, $ctx['estado_desde']),
+                'hasta' => $ctx['estado_hasta'] > 0 ? $ctx['estado_hasta'] : 7] : null,
             'parametros' => $parametros,
             'secciones' => $secciones,
         ];
@@ -192,7 +200,7 @@ class VeolabWebResultados
 
     /**
      * GET /api/web/resultados/hoja: las filas que cumplen los filtros (parametro, seccion,
-     * operacion: ids; mias y todas: booleanos). Con una operación salen todas sus técnicas; si
+     * operacion: ids; todas: booleano; mias, que ya no usa la web). Con una operación salen todas sus técnicas; si
      * no, solo las pendientes salvo «todas».
      */
     public static function hoja(array $ctx, array $filtros): ?array

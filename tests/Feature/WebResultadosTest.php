@@ -179,8 +179,10 @@ class WebResultadosTest extends TestCase
         $filtros = $this->web()->getJson('/api/web/resultados/filtros')->assertOk()->json();
 
         // pH de las operaciones 1 y 2 y Olor de la 2; el Hierro ya está y la operación 3 está validada
-        $this->assertSame([true, 'todas', 3, 1], [$filtros['escribe'], $filtros['alcance'], $filtros['pendientes'], $filtros['mias']]);
-        $this->assertSame([['id' => $this->idTecnica('OL'), 'nombre' => 'Olor', 'pendientes' => 1],
+        $this->assertSame([true, 'todas', 3, null], [$filtros['escribe'], $filtros['alcance'], $filtros['pendientes'], $filtros['estados']]);
+        // Todos los que ve, también los hechos, con sus pendientes
+        $this->assertSame([['id' => $this->idTecnica('FE'), 'nombre' => 'Hierro', 'pendientes' => 0],
+            ['id' => $this->idTecnica('OL'), 'nombre' => 'Olor', 'pendientes' => 1],
             ['id' => $this->idTecnica('PH'), 'nombre' => 'pH', 'pendientes' => 2]], $filtros['parametros']);
         $this->assertSame(['Fisicoquímica', 'Microbiología'], array_column($filtros['secciones'], 'nombre'));
     }
