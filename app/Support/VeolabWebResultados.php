@@ -28,6 +28,12 @@ class VeolabWebResultados
     /** Filas como mucho en una hoja (protección; la web pide afinar los filtros). */
     public const MAXIMO_FILAS = 300;
 
+    /** Filas por tanda de la hoja: el resto, con «Cargar más» (desde) */
+    public const POR_TANDA = 50;
+
+    /** Muestras como mucho en un lote (las leídas o buscadas para trabajar juntas) */
+    public const MAXIMO_LOTE = 50;
+
     /** Operaciones como mucho en un cálculo o un guardado. */
     public const MAXIMO_OPERACIONES = 50;
 
@@ -159,17 +165,34 @@ class VeolabWebResultados
     }
 
     /**
-     * GET /api/web/resultados/filtros: lo que puede hacer, los parámetros y secciones de todo lo que
-     * ve (con sus pendientes, para «Pendientes» y «Todos») y el intervalo de estados de su perfil,
-     * que en Veolab también limita la lista de Resultados.
+     * GET /api/web/resultados/filtros: la lista de trabajo. Lo que puede hacer, los parámetros de
+     * todo lo que ve (con sus pendientes) según la sección y la recepción elegidas, las secciones
+     * y el intervalo de estados de su perfil, que en Veolab también limita la lista de Resultados.
+     * Null si la sección no es válida.
      */
-    public static function filtros(array $ctx): array
+    public static function filtros(array $ctx, array $f = []): ?array
     {
+        $seccion = null;
+        if (($f['seccion'] ?? null) !== null) {
+            $seccion = self::decodificar($f['seccion']);
+            if (! is_array($seccion) || count($seccion) !== 2) {
+                return null;
+            }
+        }
+        $base = function () use ($ctx, $f, $seccion) {
+            $q = self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+            if ($seccion !== null) {
+                $q->where('RES.SEC2DEL', (string) $seccion[0])->where('RES.SEC2COD', (int) $seccion[1]);
+            }
+
+            return $q;
+        };
+
         $porParametro = fn (Builder $q) => $q->groupBy('RES.TEC3DEL', 'RES.TEC3COD')->limit(1000)
             ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n')]);
-        $pendientes = $porParametro(self::pendientes(self::visibles($ctx)))
+        $pendientes = $porParametro(self::pendientes($base()))
             ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => (int) $p->n]);
-        $parametros = $porParametro(self::visibles($ctx))
+        $parametros = $porParametro($base())
             ->map(fn ($p) => ['id' => $id = self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
                 'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id] ?? 0])
             ->sortBy(fn ($p) => mb_strtolower($p['nombre']))->values()->all();
@@ -178,8 +201,9 @@ class VeolabWebResultados
             ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')->limit(300)
             ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n')]);
         $idSeccion = fn ($x) => self::id([(string) ($x->SEC2DEL ?? ''), (int) $x->SEC2COD]);
-        $pendientesSeccion = $porSeccion(self::pendientes(self::visibles($ctx)))->mapWithKeys(fn ($x) => [$idSeccion($x) => (int) $x->n]);
-        $secciones = $porSeccion(self::visibles($ctx))
+        $conRecepcion = fn () => self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+        $pendientesSeccion = $porSeccion(self::pendientes($conRecepcion()))->mapWithKeys(fn ($x) => [$idSeccion($x) => (int) $x->n]);
+        $secciones = $porSeccion($conRecepcion())
             ->map(fn ($x) => ['id' => $id = $idSeccion($x),
                 'nombre' => trim((string) $x->nombre) ?: (string) $x->SEC2COD, 'pendientes' => $pendientesSeccion[$id] ?? 0])
             ->sortBy(fn ($x) => mb_strtolower($x['nombre']))->values()->all();
@@ -189,7 +213,7 @@ class VeolabWebResultados
         return [
             'escribe' => $ctx['escribe'],
             'alcance' => $ctx['alcance'],
-            'pendientes' => self::pendientes(self::visibles($ctx))->count(),
+            'pendientes' => self::pendientes($base())->count(),
             // Intervalo de estados de operación del perfil (ACCPER.PERNESD/PERNESH); null sin límite
             'estados' => $limitados ? ['desde' => max(0, $ctx['estado_desde']),
                 'hasta' => $ctx['estado_hasta'] > 0 ? $ctx['estado_hasta'] : 7] : null,
@@ -198,21 +222,44 @@ class VeolabWebResultados
         ];
     }
 
+    /** Solo las operaciones recibidas hoy o en los últimos 7 días (OPETREP); sin elegir, todas. */
+    private static function recepcion(Builder $q, ?string $recepcion): Builder
+    {
+        $desde = match ($recepcion) {
+            'hoy' => now()->startOfDay(),
+            'semana' => now()->startOfDay()->subDays(6),
+            default => null,
+        };
+        if ($desde !== null) {
+            $q->where('OPE.OPETREP', '>=', $desde->format('Y-m-d H:i:s'));
+        }
+
+        return $q;
+    }
+
     /**
-     * GET /api/web/resultados/hoja: las filas que cumplen los filtros (parametro, seccion,
-     * operacion: ids; todas: booleano; mias, que ya no usa la web). Con una operación salen todas sus técnicas; si
-     * no, solo las pendientes salvo «todas».
+     * GET /api/web/resultados/hoja: las filas de un parámetro o de un lote de muestras (ids), con
+     * los filtros de sección y recepción; solo las pendientes salvo «todas» (incluir los ya
+     * hechos). Por tandas de POR_TANDA, de la recepción más antigua a la más reciente: «desde» es
+     * la posición de la siguiente. Del lote se devuelve también cada muestra, aunque no tenga filas.
+     * Null si algún id no es válido.
      */
     public static function hoja(array $ctx, array $filtros): ?array
     {
         $q = self::visibles($ctx);
-        if (($filtros['operacion'] ?? null) !== null) {
-            $op = self::claveOperacion($filtros['operacion']);
+        $lote = [];
+        foreach (array_slice($filtros['operaciones'] ?? [], 0, self::MAXIMO_LOTE) as $id) {
+            $op = self::claveOperacion((string) $id);
             if ($op === null) {
                 return null;
             }
-            $q->where('RES.OPE3DEL', $op[0])->where('RES.OPE3SER', $op[1])->where('RES.OPE3COD', $op[2]);
-        } elseif (! ($filtros['todas'] ?? false)) {
+            $lote[self::clave($op)] = $op;
+        }
+        $lote = array_values($lote);
+        if ($lote !== []) {
+            $q->where(fn ($w) => self::whereOperaciones($w, $lote, 'RES'));
+        }
+        if (! ($filtros['todas'] ?? false)) {
             self::pendientes($q);
         }
         if (($filtros['parametro'] ?? null) !== null) {
@@ -229,6 +276,9 @@ class VeolabWebResultados
             }
             $q->where('RES.SEC2DEL', (string) $sec[0])->where('RES.SEC2COD', (int) $sec[1]);
         }
+        if ($lote === []) {
+            self::recepcion($q, $filtros['recepcion'] ?? null);
+        }
         if ($filtros['mias'] ?? false) {
             if ($ctx['empleado'] === null) {
                 $q->whereRaw('1 = 0');
@@ -237,15 +287,85 @@ class VeolabWebResultados
             }
         }
 
-        $tecnicas = $q->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')->orderBy('RES.RESNORD')
-            ->limit(self::MAXIMO_FILAS + 1)
+        $desde = max(0, (int) ($filtros['desde'] ?? 0));
+        $tecnicas = $q->orderBy('OPE.OPETREP')->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')
+            ->orderBy('RES.RESNORD')
+            ->offset($desde)->limit(self::POR_TANDA + 1)
             ->get(self::CAMPOS);
-        $hayMas = $tecnicas->count() > self::MAXIMO_FILAS;
+        $hayMas = $tecnicas->count() > self::POR_TANDA;
 
         return [
-            'filas' => self::filas($ctx, $tecnicas->take(self::MAXIMO_FILAS)->all()),
+            'filas' => self::filas($ctx, $tecnicas->take(self::POR_TANDA)->all()),
             'hay_mas' => $hayMas,
+            'siguiente' => $hayMas ? $desde + self::POR_TANDA : null,
+            'lote' => self::muestras($ctx, $lote),
         ];
+    }
+
+    /**
+     * GET /api/web/resultados/buscar?texto=: muestras que puede ver por su número (26-67 o 67),
+     * su etiqueta, su referencia, su descripción o el cliente; las 20 más recientes.
+     */
+    public static function buscar(array $ctx, string $texto): array
+    {
+        $texto = trim($texto);
+        if ($texto === '' || (mb_strlen($texto) < 2 && ! ctype_digit($texto))) {
+            return ['muestras' => []];
+        }
+        // Sin comodines de LIKE (en SQL Server, también los corchetes)
+        $limpio = trim(str_replace(['%', '_', '[', ']', '\\'], ' ', $texto));
+        $q = self::visibles($ctx)
+            ->leftJoin('SINCLI as CLI', fn ($j) => $j->on('CLI.DEL3COD', '=', 'OPE.CLI2DEL')->on('CLI.CLI1COD', '=', 'OPE.CLI2COD'))
+            ->where(function ($w) use ($texto, $limpio) {
+                if (mb_strlen($limpio) >= 2) {
+                    $like = '%'.$limpio.'%';
+                    $w->orWhere('OPE.OPECREF', 'like', $like)->orWhere('OPE.OPECDES', 'like', $like)->orWhere('CLI.CLICNOM', 'like', $like);
+                }
+                if (preg_match('/^([A-Za-z0-9]*)\s*[-\/]\s*(\d{1,9})$/', $texto, $m)) {
+                    $w->orWhere(fn ($o) => $o->where('OPE.OPE1SER', $m[1])->where('OPE.OPE1COD', (int) $m[2]));
+                } elseif (ctype_digit($texto) && strlen($texto) <= 9) {
+                    $w->orWhere('OPE.OPE1COD', (int) $texto);
+                }
+                $leida = VeolabLabels::operationFromReading($texto);
+                if ($leida !== null) {
+                    $w->orWhere(fn ($o) => $o->where('OPE.DEL3COD', $leida['delegacion'])->where('OPE.OPE1SER', $leida['serie'])
+                        ->where('OPE.OPE1COD', $leida['codigo']));
+                }
+            });
+        $ops = $q->distinct()->orderByDesc('OPE.OPETREP')->limit(20)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPETREP'])
+            ->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all();
+
+        return ['muestras' => self::muestras($ctx, $ops)];
+    }
+
+    /** Código, cliente, descripción y referencia de unas operaciones (las que ve), en su orden. */
+    private static function muestras(array $ctx, array $ops): array
+    {
+        if ($ops === []) {
+            return [];
+        }
+        $filas = self::visibles($ctx)->where(fn ($w) => self::whereOperaciones($w, $ops, 'RES'))->distinct()
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPETREP'])
+            ->keyBy(fn ($o) => self::clave([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]));
+        $clientes = self::nombres('SINCLI', 'CLI1COD', 'CLICNOM', $filas->map(fn ($o) => [(string) $o->CLI2DEL, (string) $o->CLI2COD])->values()->all());
+        $out = [];
+        foreach ($ops as $op) {
+            $o = $filas[self::clave($op)] ?? null;
+            if ($o === null) {
+                continue;
+            }
+            $out[] = [
+                'id' => self::id($op),
+                'codigo' => VeolabCodes::format('LABOPE', (string) $op[2], $op[0], $op[1]),
+                'cliente' => $clientes[self::clave([(string) $o->CLI2DEL, (string) $o->CLI2COD])] ?? null,
+                'descripcion' => self::texto($o->OPECDES),
+                'referencia' => self::texto($o->OPECREF),
+                'recepcion' => self::fecha($o->OPETREP),
+            ];
+        }
+
+        return $out;
     }
 
     /**

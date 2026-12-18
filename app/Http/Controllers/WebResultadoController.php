@@ -12,28 +12,54 @@ use Illuminate\Http\Request;
  */
 class WebResultadoController extends Controller
 {
-    /** GET /api/web/resultados/filtros: permisos y parámetros y secciones con pendientes. */
+    /** GET /api/web/resultados/filtros?seccion=&recepcion=: la lista de trabajo. */
     public function filtros(Request $request)
     {
-        return response()->json(VeolabWebResultados::filtros($this->contexto($request)));
+        $datos = $request->validate([
+            'seccion' => 'nullable|string|max:300',
+            'recepcion' => 'nullable|in:hoy,semana',
+        ]);
+        $filtros = VeolabWebResultados::filtros($this->contexto($request), $datos);
+        abort_if($filtros === null, 404, 'Filtro no válido');
+
+        return response()->json($filtros);
     }
 
-    /** GET /api/web/resultados/hoja?parametro=&seccion=&operacion=&mias=&todas=: las filas. */
+    /** GET /api/web/resultados/buscar?texto=: muestras por número, referencia o cliente. */
+    public function buscar(Request $request)
+    {
+        $datos = $request->validate(['texto' => 'required|string|max:100']);
+
+        return response()->json(VeolabWebResultados::buscar($this->contexto($request), $datos['texto']));
+    }
+
+    /** GET /api/web/resultados/hoja?parametro=&seccion=&recepcion=&lote=&operacion=&todas=&desde=: una tanda de filas. */
     public function hoja(Request $request)
     {
         $datos = $request->validate([
             'parametro' => 'nullable|string|max:300',
             'seccion' => 'nullable|string|max:300',
+            'recepcion' => 'nullable|in:hoy,semana',
+            // Ids de operación separados por comas (el lote); «operacion», una sola
+            'lote' => 'nullable|string|max:20000',
             'operacion' => 'nullable|string|max:300',
             'mias' => 'nullable|boolean',
             'todas' => 'nullable|boolean',
+            'desde' => 'nullable|integer|min:0|max:100000',
         ]);
+        $lote = array_values(array_filter(explode(',', (string) ($datos['lote'] ?? '')), fn ($x) => $x !== ''));
+        if (($datos['operacion'] ?? null) !== null) {
+            $lote[] = $datos['operacion'];
+        }
         $hoja = VeolabWebResultados::hoja($this->contexto($request), [
             'parametro' => $datos['parametro'] ?? null,
             'seccion' => $datos['seccion'] ?? null,
-            'operacion' => $datos['operacion'] ?? null,
+            'recepcion' => $datos['recepcion'] ?? null,
+            'operaciones' => $lote,
             'mias' => (bool) ($datos['mias'] ?? false),
-            'todas' => (bool) ($datos['todas'] ?? false),
+            // Con una sola operación (la etiqueta leída) salen también las hechas, como antes
+            'todas' => (bool) ($datos['todas'] ?? false) || (($datos['operacion'] ?? null) !== null && $lote === [$datos['operacion']]),
+            'desde' => (int) ($datos['desde'] ?? 0),
         ]);
         abort_if($hoja === null, 404, 'Filtro no válido');
 

@@ -187,6 +187,36 @@ class WebResultadosTest extends TestCase
         $this->assertSame(['Fisicoquímica', 'Microbiología'], array_column($filtros['secciones'], 'nombre'));
     }
 
+    public function test_lista_de_trabajo_busqueda_y_lote(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 2)->update(['OPETREP' => now()->format('Y-m-d H:i:s'), 'OPECREF' => 'Depósito 4']);
+
+        // Recibidas hoy: solo la operación 2 (pH y Olor)
+        $hoy = $this->web()->getJson('/api/web/resultados/filtros?recepcion=hoy')->assertOk()->json();
+        $this->assertSame([2, ['Olor' => 1, 'pH' => 1]], [$hoy['pendientes'], array_column($hoy['parametros'], 'pendientes', 'nombre')]);
+        $this->web()->getJson('/api/web/resultados/filtros?recepcion=ayer')->assertStatus(422);
+        $this->assertCount(2, $this->web()->getJson('/api/web/resultados/hoja?recepcion=hoy')->json('filas'));
+
+        // Búsqueda por cliente, referencia o número
+        $porCliente = $this->web()->getJson('/api/web/resultados/buscar?texto=bodegas')->assertOk()->json('muestras');
+        $this->assertSame([[$this->idOperacion(2), 'Bodegas Sur', 'Muestra 2', 'Depósito 4']],
+            array_map(fn ($m) => [$m['id'], $m['cliente'], $m['descripcion'], $m['referencia']], $porCliente));
+        $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/buscar?texto=depósito')->json('muestras'), 'id'));
+        $this->assertSame([$this->idOperacion(1)], array_column($this->web()->getJson('/api/web/resultados/buscar?texto=1')->json('muestras'), 'id'));
+        $this->assertSame([], $this->web()->getJson('/api/web/resultados/buscar?texto=zz')->json('muestras'));
+
+        // Un lote: lo pendiente de sus muestras, de la recepción más antigua a la más reciente
+        $lote = $this->idOperacion(2).','.$this->idOperacion(1);
+        $hoja = $this->web()->getJson('/api/web/resultados/hoja?lote='.$lote)->assertOk()->json();
+        $this->assertSame([['Muestra 1', 'pH'], ['Muestra 2', 'pH'], ['Muestra 2', 'Olor']],
+            array_map(fn ($f) => [$f['operacion']['descripcion'], $f['parametro']['nombre']], $hoja['filas']));
+        $this->assertSame([false, null, ['Muestra 2', 'Muestra 1']], [$hoja['hay_mas'], $hoja['siguiente'], array_column($hoja['lote'], 'descripcion')]);
+        // Con los ya hechos, también el Hierro de la 1
+        $this->assertCount(4, $this->web()->getJson('/api/web/resultados/hoja?todas=1&lote='.$lote)->json('filas'));
+        $this->web()->getJson('/api/web/resultados/hoja?lote=no-vale')->assertNotFound();
+    }
+
     public function test_la_hoja_de_pendientes_y_la_de_una_operacion(): void
     {
         $this->entrarTecnico()->assertOk();
