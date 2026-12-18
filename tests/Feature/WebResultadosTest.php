@@ -47,11 +47,11 @@ class WebResultadosTest extends TestCase
         $tablas = [
             'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST'], 'd' => ['OPETREP']],
             'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL'],
-                'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD'], 'd' => ['RESTINI', 'RESTFIN']],
+                'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],
             'LABCOR' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORCTI2', 'CORCTI3', 'CORBACT', 'CORBEDI', 'CORBRES', 'MAR2DEL'],
                 'i' => ['OPE3COD', 'COR1COD', 'MAR2COD']],
             'LABCOT' => ['s' => ['TEC3DEL', 'TEC3COD', 'COTCTIP', 'COTCSEL', 'COTCPRE', 'COTCFOM'], 'i' => ['COT1COD']],
-            'LABSEC' => ['s' => ['DEL3COD', 'SECCDES', 'DEP2DEL'], 'i' => ['SEC1COD', 'DEP2COD']],
+            'LABSEC' => ['s' => ['DEL3COD', 'SECCDES', 'DEP2DEL'], 'i' => ['SEC1COD', 'DEP2COD', 'SECNICO']],
             'LABMAR' => ['s' => ['DEL3COD', 'MARCDES', 'MARCESF', 'MARCSUS', 'MARBBAJ'], 'i' => ['MAR1COD', 'MARNCOF', 'MARNCOB']],
             'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM'], 'i' => []],
             'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBANA', 'EMPBBAJ'], 'i' => ['EMP1COD']],
@@ -85,8 +85,8 @@ class WebResultadosTest extends TestCase
             ['DEL3COD' => '', 'EMP1COD' => 9, 'EMPCNOM' => 'Ana (recepción)', 'EMPBANA' => 'F', 'EMPBBAJ' => 'F'],
             ['DEL3COD' => '', 'EMP1COD' => 10, 'EMPCNOM' => 'Pedro (de baja)', 'EMPBANA' => 'T', 'EMPBBAJ' => 'T']]);
         $db->table('SINCLI')->insert([['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte'], ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur']]);
-        $db->table('LABSEC')->insert([['DEL3COD' => '', 'SEC1COD' => 1, 'SECCDES' => 'Fisicoquímica', 'DEP2DEL' => '', 'DEP2COD' => 3],
-            ['DEL3COD' => '', 'SEC1COD' => 2, 'SECCDES' => 'Microbiología', 'DEP2DEL' => '', 'DEP2COD' => 4]]);
+        $db->table('LABSEC')->insert([['DEL3COD' => '', 'SEC1COD' => 1, 'SECCDES' => 'Fisicoquímica', 'DEP2DEL' => '', 'DEP2COD' => 3, 'SECNICO' => 13],
+            ['DEL3COD' => '', 'SEC1COD' => 2, 'SECCDES' => 'Microbiología', 'DEP2DEL' => '', 'DEP2COD' => 4, 'SECNICO' => 6]]);
         $db->table('LABMAR')->insert([['DEL3COD' => '', 'MAR1COD' => 1, 'MARCDES' => 'Fuera de rango', 'MARNCOF' => 255, 'MARNCOB' => -1, 'MARCESF' => 'G', 'MARCSUS' => null, 'MARBBAJ' => 'F'],
             ['DEL3COD' => '', 'MAR1COD' => 2, 'MARCDES' => 'No detectado', 'MARNCOF' => -1, 'MARNCOB' => -1, 'MARCESF' => '', 'MARCSUS' => 'N.D.', 'MARBBAJ' => null],
             ['DEL3COD' => '', 'MAR1COD' => 3, 'MARCDES' => 'Antigua', 'MARNCOF' => -1, 'MARNCOB' => -1, 'MARCESF' => '', 'MARCSUS' => null, 'MARBBAJ' => 'T']]);
@@ -97,7 +97,7 @@ class WebResultadosTest extends TestCase
 
         $res = fn (int $op, string $tec, string $nom, int $orden, int $emp, int $sec) => ['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => $op,
             'TEC3DEL' => '', 'TEC3COD' => $tec, 'RESCNOM' => $nom, 'RESCUNI' => $tec === 'PH' ? 'ud. pH' : null, 'RESNORD' => $orden,
-            'EMP2DEL' => '', 'EMP2COD' => $emp, 'SEC2DEL' => '', 'SEC2COD' => $sec];
+            'EMP2DEL' => '', 'EMP2COD' => $emp, 'SEC2DEL' => '', 'SEC2COD' => $sec, 'RESDACR' => $tec === 'PH' ? '2020-01-01 00:00:00' : null];
         $db->table('LABRES')->insert([
             $res(1, 'PH', 'pH', 1, 7, 1), $res(1, 'FE', 'Hierro', 2, 8, 1),
             $res(2, 'PH', 'pH', 1, 8, 1), $res(2, 'OL', 'Olor', 2, 0, 2),
@@ -181,9 +181,12 @@ class WebResultadosTest extends TestCase
         // pH de las operaciones 1 y 2 y Olor de la 2; el Hierro ya está y la operación 3 está validada
         $this->assertSame([true, 'todas', 3, null], [$filtros['escribe'], $filtros['alcance'], $filtros['pendientes'], $filtros['estados']]);
         // Todos los que ve, también los hechos, con sus pendientes
-        $this->assertSame([['id' => $this->idTecnica('FE'), 'nombre' => 'Hierro', 'pendientes' => 0],
-            ['id' => $this->idTecnica('OL'), 'nombre' => 'Olor', 'pendientes' => 1],
-            ['id' => $this->idTecnica('PH'), 'nombre' => 'pH', 'pendientes' => 2]], $filtros['parametros']);
+        $this->assertSame([[$this->idTecnica('FE'), 'Hierro', 0], [$this->idTecnica('OL'), 'Olor', 1], [$this->idTecnica('PH'), 'pH', 2]],
+            array_map(fn ($p) => [$p['id'], $p['nombre'], $p['pendientes']], $filtros['parametros']));
+        // Con la bola de su sección (el color de Veolab) y la medalla si está acreditado
+        $this->assertSame(['Hierro' => [13, false], 'Olor' => [6, false], 'pH' => [13, true]],
+            array_combine(array_column($filtros['parametros'], 'nombre'), array_map(fn ($p) => [$p['icono'], $p['acreditado']], $filtros['parametros'])));
+        $this->assertSame([13, 6], array_column($filtros['secciones'], 'icono'));
         $this->assertSame(['Fisicoquímica', 'Microbiología'], array_column($filtros['secciones'], 'nombre'));
     }
 
@@ -205,6 +208,13 @@ class WebResultadosTest extends TestCase
         $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/buscar?texto=depósito')->json('muestras'), 'id'));
         $this->assertSame([$this->idOperacion(1)], array_column($this->web()->getJson('/api/web/resultados/buscar?texto=1')->json('muestras'), 'id'));
         $this->assertSame([], $this->web()->getJson('/api/web/resultados/buscar?texto=zz')->json('muestras'));
+
+        // La lista para elegir: con pendientes, de la recepción más antigua a la más reciente
+        $lista = $this->web()->getJson('/api/web/resultados/muestras')->assertOk()->json();
+        $this->assertSame([[$this->idOperacion(1), 1], [$this->idOperacion(2), 2]],
+            array_map(fn ($m) => [$m['id'], $m['pendientes']], $lista['muestras']));
+        $this->assertNull($lista['siguiente']);
+        $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/muestras?recepcion=hoy')->json('muestras'), 'id'));
 
         // Un lote: lo pendiente de sus muestras, de la recepción más antigua a la más reciente
         $lote = $this->idOperacion(2).','.$this->idOperacion(1);

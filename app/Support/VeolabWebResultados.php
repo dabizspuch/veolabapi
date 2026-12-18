@@ -188,24 +188,28 @@ class VeolabWebResultados
             return $q;
         };
 
+        // Con el icono de su sección (SECNICO: el color de la bola de Veolab) y si está acreditado (RESDACR)
         $porParametro = fn (Builder $q) => $q->groupBy('RES.TEC3DEL', 'RES.TEC3COD')->limit(1000)
-            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n')]);
+            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n'),
+                DB::raw('MAX(SEC.SECNICO) as icono'), DB::raw('MAX(RES.RESDACR) as acreditado')]);
         $pendientes = $porParametro(self::pendientes($base()))
             ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => (int) $p->n]);
         $parametros = $porParametro($base())
             ->map(fn ($p) => ['id' => $id = self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
-                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id] ?? 0])
+                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id] ?? 0,
+                'icono' => $p->icono === null ? null : (int) $p->icono, 'acreditado' => $p->acreditado !== null && $p->acreditado !== ''])
             ->sortBy(fn ($p) => mb_strtolower($p['nombre']))->values()->all();
 
         $porSeccion = fn (Builder $q) => $q->whereNotNull('RES.SEC2COD')->where('RES.SEC2COD', '<>', 0)
             ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')->limit(300)
-            ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n')]);
+            ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n'), DB::raw('MAX(SEC.SECNICO) as icono')]);
         $idSeccion = fn ($x) => self::id([(string) ($x->SEC2DEL ?? ''), (int) $x->SEC2COD]);
         $conRecepcion = fn () => self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
         $pendientesSeccion = $porSeccion(self::pendientes($conRecepcion()))->mapWithKeys(fn ($x) => [$idSeccion($x) => (int) $x->n]);
         $secciones = $porSeccion($conRecepcion())
             ->map(fn ($x) => ['id' => $id = $idSeccion($x),
-                'nombre' => trim((string) $x->nombre) ?: (string) $x->SEC2COD, 'pendientes' => $pendientesSeccion[$id] ?? 0])
+                'nombre' => trim((string) $x->nombre) ?: (string) $x->SEC2COD, 'pendientes' => $pendientesSeccion[$id] ?? 0,
+                'icono' => $x->icono === null ? null : (int) $x->icono])
             ->sortBy(fn ($x) => mb_strtolower($x['nombre']))->values()->all();
 
         $limitados = $ctx['estado_desde'] > 0 || $ctx['estado_hasta'] > 0;
@@ -337,6 +341,37 @@ class VeolabWebResultados
             ->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all();
 
         return ['muestras' => self::muestras($ctx, $ops)];
+    }
+
+    /**
+     * GET /api/web/resultados/muestras: las muestras con algo pendiente (con la sección y la
+     * recepción elegidas), con cuántos parámetros les faltan, para elegirlas de una lista. Por
+     * tandas, de la recepción más antigua a la más reciente. Null si la sección no es válida.
+     */
+    public static function muestrasPendientes(array $ctx, array $f): ?array
+    {
+        $q = self::pendientes(self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null));
+        if (($f['seccion'] ?? null) !== null) {
+            $sec = self::decodificar($f['seccion']);
+            if (! is_array($sec) || count($sec) !== 2) {
+                return null;
+            }
+            $q->where('RES.SEC2DEL', (string) $sec[0])->where('RES.SEC2COD', (int) $sec[1]);
+        }
+        $desde = max(0, (int) ($f['desde'] ?? 0));
+        $grupos = $q->groupBy('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD')
+            ->orderBy(DB::raw('MIN(OPE.OPETREP)'))->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')
+            ->offset($desde)->limit(self::POR_TANDA + 1)
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', DB::raw('COUNT(*) as n')]);
+        $hayMas = $grupos->count() > self::POR_TANDA;
+        $grupos = $grupos->take(self::POR_TANDA);
+        $ops = $grupos->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all();
+        $pendientes = $grupos->mapWithKeys(fn ($o) => [self::id([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]) => (int) $o->n]);
+
+        return [
+            'muestras' => array_map(fn ($m) => $m + ['pendientes' => $pendientes[$m['id']] ?? 0], self::muestras($ctx, $ops)),
+            'siguiente' => $hayMas ? $desde + self::POR_TANDA : null,
+        ];
     }
 
     /** Código, cliente, descripción y referencia de unas operaciones (las que ve), en su orden. */
@@ -700,7 +735,7 @@ class VeolabWebResultados
     // --- Filas ----------------------------------------------------------------------------------
 
     private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
-        'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES',
+        'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES', 'SEC.SECNICO', 'RES.RESDACR',
         'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP'];
 
     /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
@@ -780,6 +815,9 @@ class VeolabWebResultados
                     'unidad' => self::texto($t->RESCUNI),
                 ],
                 'seccion' => self::texto($t->SECCDES),
+                // La bola de la sección en Veolab (SECNICO) y la medalla si el resultado está acreditado
+                'seccion_icono' => $t->SECNICO === null ? null : (int) $t->SECNICO,
+                'acreditado' => $t->RESDACR !== null && $t->RESDACR !== '',
                 'inicio' => self::fecha($campo('RESTINI')),
                 'fin' => self::fecha($campo('RESTFIN')),
                 'analista' => $analista[1] > 0 ? ($empleados[self::clave($analista)] ?? null) : null,

@@ -25,6 +25,20 @@ class WebResultadoController extends Controller
         return response()->json($filtros);
     }
 
+    /** GET /api/web/resultados/muestras?seccion=&recepcion=&desde=: muestras con pendientes, para elegirlas. */
+    public function muestras(Request $request)
+    {
+        $datos = $request->validate([
+            'seccion' => 'nullable|string|max:300',
+            'recepcion' => 'nullable|in:hoy,semana',
+            'desde' => 'nullable|integer|min:0|max:100000',
+        ]);
+        $muestras = VeolabWebResultados::muestrasPendientes($this->contexto($request), $datos);
+        abort_if($muestras === null, 404, 'Filtro no válido');
+
+        return response()->json($muestras);
+    }
+
     /** GET /api/web/resultados/buscar?texto=: muestras por número, referencia o cliente. */
     public function buscar(Request $request)
     {
