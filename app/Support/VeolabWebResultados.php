@@ -192,15 +192,20 @@ class VeolabWebResultados
             return $q;
         };
 
-        // Con el icono de su sección (SECNICO: el color de la bola de Veolab) y si está acreditado (RESDACR)
+        // Con el icono de su sección (SECNICO: el color de la bola de Veolab), si está acreditado
+        // (RESDACR), su unidad, su sección (para agruparlos) y la recepción más antigua (OPETREP)
         $porParametro = fn (Builder $q) => $q->groupBy('RES.TEC3DEL', 'RES.TEC3COD')->limit(1000)
             ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('MAX(RES.RESCNOM) as nombre'), DB::raw('COUNT(*) as n'),
-                DB::raw('MAX(SEC.SECNICO) as icono'), DB::raw('MAX(RES.RESDACR) as acreditado')]);
+                DB::raw('MAX(SEC.SECNICO) as icono'), DB::raw('MAX(RES.RESDACR) as acreditado'), DB::raw('MAX(RES.RESCUNI) as unidad'),
+                DB::raw('MAX(SEC.SECCDES) as seccion'), DB::raw('MIN(OPE.OPETREP) as antigua')]);
         $pendientes = $porParametro(self::pendientes($base()))
-            ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => (int) $p->n]);
+            ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => ['n' => (int) $p->n, 'antigua' => self::fecha($p->antigua)]]);
         $parametros = $porParametro($base())
             ->map(fn ($p) => ['id' => $id = self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
-                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id] ?? 0,
+                'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id]['n'] ?? 0,
+                // Recepción de la muestra pendiente que más lleva esperando (null sin pendientes)
+                'antigua' => $pendientes[$id]['antigua'] ?? null,
+                'unidad' => trim((string) $p->unidad) ?: null, 'seccion' => trim((string) $p->seccion) ?: null,
                 'icono' => $p->icono === null ? null : (int) $p->icono, 'acreditado' => $p->acreditado !== null && $p->acreditado !== ''])
             ->sortBy(fn ($p) => mb_strtolower($p['nombre']))->values()->all();
 

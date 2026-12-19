@@ -197,6 +197,12 @@ class WebResultadosTest extends TestCase
             array_combine(array_column($filtros['parametros'], 'nombre'), array_map(fn ($p) => [$p['icono'], $p['acreditado']], $filtros['parametros'])));
         $this->assertSame([13, 6], array_column($filtros['secciones'], 'icono'));
         $this->assertSame(['Fisicoquímica', 'Microbiología'], array_column($filtros['secciones'], 'nombre'));
+        // Unidad, sección y la recepción de la pendiente más antigua (sin pendientes, null)
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 2)->update(['OPETREP' => '2026-12-17 10:00:00']);
+        $parametros = collect($this->web()->getJson('/api/web/resultados/filtros')->json('parametros'))->keyBy('nombre');
+        $this->assertSame(['ud. pH', 'Fisicoquímica', '2026-12-15T09:00:00'], [$parametros['pH']['unidad'], $parametros['pH']['seccion'], $parametros['pH']['antigua']]);
+        $this->assertSame('2026-12-17T10:00:00', $parametros['Olor']['antigua']);
+        $this->assertNull($parametros['Hierro']['antigua']);
     }
 
     public function test_lista_de_trabajo_busqueda_y_lote(): void
