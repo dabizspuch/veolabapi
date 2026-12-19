@@ -12,12 +12,13 @@ use Illuminate\Http\Request;
  */
 class WebResultadoController extends Controller
 {
-    /** GET /api/web/resultados/filtros?seccion=&recepcion=: la lista de trabajo. */
+    /** GET /api/web/resultados/filtros?seccion=&recepcion=&estados=: la lista de trabajo. */
     public function filtros(Request $request)
     {
         $datos = $request->validate([
             'seccion' => 'nullable|string|max:300',
             'recepcion' => 'nullable|in:hoy,semana',
+            'estados' => ['nullable', 'string', 'max:40', 'regex:/^[0-7](,[0-7])*$/'],
         ]);
         $filtros = VeolabWebResultados::filtros($this->contexto($request), $datos);
         abort_if($filtros === null, 404, 'Filtro no válido');
@@ -25,12 +26,13 @@ class WebResultadoController extends Controller
         return response()->json($filtros);
     }
 
-    /** GET /api/web/resultados/muestras?seccion=&recepcion=&todas=&desde=: muestras con pendientes (o todas), para elegirlas. */
+    /** GET /api/web/resultados/muestras?seccion=&recepcion=&estados=&todas=&desde=: muestras con algo por introducir (o todas), para elegirlas. */
     public function muestras(Request $request)
     {
         $datos = $request->validate([
             'seccion' => 'nullable|string|max:300',
             'recepcion' => 'nullable|in:hoy,semana',
+            'estados' => ['nullable', 'string', 'max:40', 'regex:/^[0-7](,[0-7])*$/'],
             'todas' => 'nullable|boolean',
             'desde' => 'nullable|integer|min:0|max:100000',
         ]);
@@ -55,6 +57,7 @@ class WebResultadoController extends Controller
             'parametro' => 'nullable|string|max:300',
             'seccion' => 'nullable|string|max:300',
             'recepcion' => 'nullable|in:hoy,semana',
+            'estados' => ['nullable', 'string', 'max:40', 'regex:/^[0-7](,[0-7])*$/'],
             // Ids de operación separados por comas (el lote); «operacion», una sola
             'lote' => 'nullable|string|max:20000',
             'operacion' => 'nullable|string|max:300',
@@ -70,9 +73,10 @@ class WebResultadoController extends Controller
             'parametro' => $datos['parametro'] ?? null,
             'seccion' => $datos['seccion'] ?? null,
             'recepcion' => $datos['recepcion'] ?? null,
+            'estados' => $datos['estados'] ?? null,
             'operaciones' => $lote,
             'mias' => (bool) ($datos['mias'] ?? false),
-            // Con una sola operación (la etiqueta leída) salen también las hechas, como antes
+            // Con una sola operación (la etiqueta leída) salen también las completas, como antes
             'todas' => (bool) ($datos['todas'] ?? false) || (($datos['operacion'] ?? null) !== null && $lote === [$datos['operacion']]),
             'desde' => (int) ($datos['desde'] ?? 0),
         ]);

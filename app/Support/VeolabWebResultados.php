@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
  * laboratorio para introducir resultados desde el móvil o la tableta.
  *
  * Una fila es una técnica de una operación (LABRES) con sus celdas (LABCOR). La hoja se elige
- * con filtros (pendientes, parámetro, sección, operación, mías) y la web la agrupa por parámetro
+ * con filtros (por introducir, estados, parámetro, sección, operación, mías) y la web la agrupa por parámetro
  * o por muestra. El cálculo es siempre el de la API (ResultadoController::aplicar, el mismo que
  * graba FichaResultados): «calcular» aplica lo tecleado sin grabar y devuelve cómo quedarían las
  * filas (fórmulas, marcas, sustituciones, fechas); «guardar» lo graba.
@@ -40,8 +40,11 @@ class VeolabWebResultados
     /** Tipo de columna de Veolab (LABCOT.COTCTIP) => tipo de la web. */
     private const TIPOS = ['N' => 'numero', 'T' => 'texto', 'F' => 'fecha', 'H' => 'hora', 'C' => 'casilla'];
 
-    /** Estado desde el que una operación ya no está pendiente (validada). */
-    private const ESTADO_VALIDADA = 5;
+    /**
+     * Estados de la operación que enseña Resultados de Veolab con el panel de búsqueda cerrado:
+     * Preparada, Iniciada y Finalizada (Recepción lleva hasta Preparada; Informes, desde Finalizada).
+     */
+    public const ESTADOS_PREDETERMINADOS = [2, 3, 4];
 
     // --- Contexto -------------------------------------------------------------------------------
 
@@ -81,6 +84,7 @@ class VeolabWebResultados
             'departamentos' => $alcance === 'departamento' ? self::departamentos($empleado) : [],
             'estado_desde' => (int) ($perfil->PERNESD ?? 0),
             'estado_hasta' => (int) ($perfil->PERNESH ?? 0),
+            'estados' => self::estadosPermitidos((int) ($perfil->PERNESD ?? 0), (int) ($perfil->PERNESH ?? 0)),
             'delegacion' => (string) $usuario->DEL3COD,
             'usuario' => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
             'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
@@ -88,6 +92,32 @@ class VeolabWebResultados
             'auditoria' => VeolabPermissions::access((int) ($db->table('ACCPYF')->where('DEL3COD', $perfilDel)
                 ->where('PER3COD', $perfilCod)->where('FUN3COD', 'ACC_AUD')->value('PYFNACC') ?? 0)) !== null,
         ];
+    }
+
+    /** Estados de operación (0 Registrada … 7 Archivada) dentro del intervalo del perfil (PERNESD–PERNESH). */
+    private static function estadosPermitidos(int $desde, int $hasta): array
+    {
+        return range(max(0, $desde), $hasta > 0 ? min(7, $hasta) : 7);
+    }
+
+    /**
+     * Los estados con los que se filtra, como las casillas de estado de Resultados de Veolab: los
+     * elegidos («2,3,4») dentro de los del perfil; sin elegir o si ninguno es del perfil (la web
+     * los recuerda en el dispositivo, que puede usar otra cuenta), los de Veolab (Preparada,
+     * Iniciada y Finalizada) o, si el perfil no llega a ninguno de ellos, todos los del perfil.
+     */
+    public static function estadosElegidos(array $ctx, ?string $elegidos): array
+    {
+        $predeterminados = array_values(array_intersect(self::ESTADOS_PREDETERMINADOS, $ctx['estados'])) ?: $ctx['estados'];
+        $validos = array_values(array_intersect($ctx['estados'], array_map('intval', array_filter(explode(',', (string) $elegidos), 'is_numeric'))));
+
+        return $validos ?: $predeterminados;
+    }
+
+    /** Solo las operaciones en esos estados (ninguno: ninguna operación). */
+    private static function enEstados(Builder $q, array $estados): Builder
+    {
+        return $estados === [] ? $q->whereRaw('1 = 0') : $q->whereIn('OPE.OPENEST', $estados);
     }
 
     /** Departamentos de los cargos del empleado (GRHEYC → GRHCAR), [[del, cod]...]. */
@@ -148,24 +178,23 @@ class VeolabWebResultados
     }
 
     /**
-     * Solo técnicas pendientes: de operaciones aún no validadas con alguna celda editable vacía
-     * (las casillas siempre tienen valor), lo que falta para que Veolab dé la técnica por acabada
-     * (MarcarFechas).
+     * Solo técnicas por introducir: con alguna celda editable vacía (las casillas siempre tienen
+     * valor), lo que falta para que Veolab dé la técnica por finalizada (MarcarFechas). El estado
+     * de la operación es otro filtro (enEstados).
      */
     private static function pendientes(Builder $q): Builder
     {
-        return $q->where('OPE.OPENEST', '<', self::ESTADO_VALIDADA)
-            ->whereExists(function ($e) {
-                $e->select(DB::raw(1))->from('LABCOR as PCO')
-                    ->leftJoin('LABCOT as PCT', fn ($j) => $j->on('PCT.TEC3DEL', '=', 'PCO.TEC3DEL')
-                        ->on('PCT.TEC3COD', '=', 'PCO.TEC3COD')->on('PCT.COT1COD', '=', 'PCO.COR1COD'))
-                    ->whereColumn('PCO.OPE3DEL', 'RES.OPE3DEL')->whereColumn('PCO.OPE3SER', 'RES.OPE3SER')
-                    ->whereColumn('PCO.OPE3COD', 'RES.OPE3COD')->whereColumn('PCO.TEC3DEL', 'RES.TEC3DEL')
-                    ->whereColumn('PCO.TEC3COD', 'RES.TEC3COD')
-                    ->where('PCO.CORBACT', 'T')->where('PCO.CORBEDI', 'T')
-                    ->where(fn ($w) => $w->whereNull('PCT.COTCTIP')->orWhere('PCT.COTCTIP', '<>', 'C'))
-                    ->where(fn ($w) => $w->whereNull('PCO.CORCVAL')->orWhere('PCO.CORCVAL', ''));
-            });
+        return $q->whereExists(function ($e) {
+            $e->select(DB::raw(1))->from('LABCOR as PCO')
+                ->leftJoin('LABCOT as PCT', fn ($j) => $j->on('PCT.TEC3DEL', '=', 'PCO.TEC3DEL')
+                    ->on('PCT.TEC3COD', '=', 'PCO.TEC3COD')->on('PCT.COT1COD', '=', 'PCO.COR1COD'))
+                ->whereColumn('PCO.OPE3DEL', 'RES.OPE3DEL')->whereColumn('PCO.OPE3SER', 'RES.OPE3SER')
+                ->whereColumn('PCO.OPE3COD', 'RES.OPE3COD')->whereColumn('PCO.TEC3DEL', 'RES.TEC3DEL')
+                ->whereColumn('PCO.TEC3COD', 'RES.TEC3COD')
+                ->where('PCO.CORBACT', 'T')->where('PCO.CORBEDI', 'T')
+                ->where(fn ($w) => $w->whereNull('PCT.COTCTIP')->orWhere('PCT.COTCTIP', '<>', 'C'))
+                ->where(fn ($w) => $w->whereNull('PCO.CORCVAL')->orWhere('PCO.CORCVAL', ''));
+        });
     }
 
     /**
@@ -183,8 +212,9 @@ class VeolabWebResultados
                 return null;
             }
         }
-        $base = function () use ($ctx, $f, $seccion) {
-            $q = self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+        $estados = self::estadosElegidos($ctx, $f['estados'] ?? null);
+        $base = function () use ($ctx, $f, $seccion, $estados) {
+            $q = self::enEstados(self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null), $estados);
             if ($seccion !== null) {
                 $q->where('RES.SEC2DEL', (string) $seccion[0])->where('RES.SEC2COD', (int) $seccion[1]);
             }
@@ -213,7 +243,7 @@ class VeolabWebResultados
             ->groupBy('RES.SEC2DEL', 'RES.SEC2COD')->limit(300)
             ->get(['RES.SEC2DEL', 'RES.SEC2COD', DB::raw('MAX(SEC.SECCDES) as nombre'), DB::raw('COUNT(*) as n'), DB::raw('MAX(SEC.SECNICO) as icono')]);
         $idSeccion = fn ($x) => self::id([(string) ($x->SEC2DEL ?? ''), (int) $x->SEC2COD]);
-        $conRecepcion = fn () => self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+        $conRecepcion = fn () => self::enEstados(self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null), $estados);
         $pendientesSeccion = $porSeccion(self::pendientes($conRecepcion()))->mapWithKeys(fn ($x) => [$idSeccion($x) => (int) $x->n]);
         $secciones = $porSeccion($conRecepcion())
             ->map(fn ($x) => ['id' => $id = $idSeccion($x),
@@ -230,6 +260,10 @@ class VeolabWebResultados
             // Intervalo de estados de operación del perfil (ACCPER.PERNESD/PERNESH); null sin límite
             'estados' => $limitados ? ['desde' => max(0, $ctx['estado_desde']),
                 'hasta' => $ctx['estado_hasta'] > 0 ? $ctx['estado_hasta'] : 7] : null,
+            // Los estados que puede elegir (los del perfil), los que se eligen sin decir nada y los aplicados
+            'estados_permitidos' => $ctx['estados'],
+            'estados_predeterminados' => self::estadosElegidos($ctx, null),
+            'estados_elegidos' => $estados,
             'parametros' => $parametros,
             'secciones' => $secciones,
         ];
@@ -252,8 +286,9 @@ class VeolabWebResultados
 
     /**
      * GET /api/web/resultados/hoja: las filas de un parámetro o de un lote de muestras (ids), con
-     * los filtros de sección y recepción; solo las pendientes salvo «todas» (incluir los ya
-     * hechos). Por tandas de POR_TANDA, de la recepción más antigua a la más reciente: «desde» es
+     * los filtros de sección, recepción y estados (estos dos, sin lote: las muestras elegidas salen
+     * en cualquier estado); solo las técnicas por introducir salvo «todas» (también las completas).
+     * Por tandas de POR_TANDA, de la recepción más antigua a la más reciente: «desde» es
      * la posición de la siguiente. Del lote se devuelve también cada muestra, aunque no tenga filas.
      * Null si algún id no es válido.
      */
@@ -291,6 +326,7 @@ class VeolabWebResultados
         }
         if ($lote === []) {
             self::recepcion($q, $filtros['recepcion'] ?? null);
+            self::enEstados($q, self::estadosElegidos($ctx, $filtros['estados'] ?? null));
         }
         if ($filtros['mias'] ?? false) {
             if ($ctx['empleado'] === null) {
@@ -353,10 +389,10 @@ class VeolabWebResultados
     }
 
     /**
-     * GET /api/web/resultados/muestras: las muestras con algo pendiente (con la sección y la
-     * recepción elegidas), con cuántos parámetros les faltan, para elegirlas de una lista. Por
-     * tandas, de la recepción más antigua a la más reciente. Con «todas», también las ya hechas
-     * y de la más reciente a la más antigua, como el listado de Resultados de Veolab. Null si la
+     * GET /api/web/resultados/muestras: las muestras con algo por introducir (con la sección, la
+     * recepción y los estados elegidos), con cuántos parámetros les faltan, para elegirlas de una
+     * lista. Por tandas, de la recepción más antigua a la más reciente. Con «todas», también las
+     * completas y de la más reciente a la más antigua, como el listado de Resultados de Veolab. Null si la
      * sección no es válida.
      */
     public static function muestrasPendientes(array $ctx, array $f): ?array
@@ -373,7 +409,8 @@ class VeolabWebResultados
 
             return $q;
         };
-        $base = fn () => self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+        $estados = self::estadosElegidos($ctx, $f['estados'] ?? null);
+        $base = fn () => self::enEstados(self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null), $estados);
         $q = $filtrar($todas ? $base() : self::pendientes($base()));
         if ($q === null) {
             return null;

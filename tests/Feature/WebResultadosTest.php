@@ -66,6 +66,7 @@ class WebResultadosTest extends TestCase
             'LABINF' => ['s' => ['DEL3COD', 'INF1SER', 'INFCVAL', 'INFBSUS'], 'i' => ['INF1COD']],
             'LABFIR' => ['s' => ['INF3DEL', 'INF3SER', 'FIRBVAL', 'DEP3DEL'], 'i' => ['INF3COD', 'DEP3COD'], 'd' => ['FIRDFEC']],
             'ACCCFC' => ['s' => ['CFCCNOM'], 'i' => []],
+            'ACCPER' => ['s' => ['DEL3COD'], 'i' => ['PER1COD', 'PERNESD', 'PERNESH']],
         ];
         foreach ($tablas as $tabla => $tipos) {
             Schema::connection('dynamic')->create($tabla, function (Blueprint $t) use ($tipos) {
@@ -98,7 +99,7 @@ class WebResultadosTest extends TestCase
 
         $op = fn (int $cod, string $cli, int $estado) => ['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => $cod, 'OPECDES' => "Muestra {$cod}",
             'OPECREF' => null, 'OPEBANU' => 'F', 'CLI2DEL' => '', 'CLI2COD' => $cli, 'OPENEST' => $estado, 'OPETREP' => '2026-12-15 09:00:00'];
-        $db->table('LABOPE')->insert([$op(1, 'C00001', 1), $op(2, 'C00002', 1), $op(3, 'C00001', 5)]);
+        $db->table('LABOPE')->insert([$op(1, 'C00001', 2), $op(2, 'C00002', 2), $op(3, 'C00001', 5)]);
 
         $res = fn (int $op, string $tec, string $nom, int $orden, int $emp, int $sec) => ['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => $op,
             'TEC3DEL' => '', 'TEC3COD' => $tec, 'RESCNOM' => $nom, 'RESCUNI' => $tec === 'PH' ? 'ud. pH' : null, 'RESNORD' => $orden,
@@ -189,6 +190,9 @@ class WebResultadosTest extends TestCase
 
         // pH de las operaciones 1 y 2 y Olor de la 2; el Hierro ya está y la operación 3 está validada
         $this->assertSame([true, 'todas', 3, null], [$filtros['escribe'], $filtros['alcance'], $filtros['pendientes'], $filtros['estados']]);
+        // Sin elegir estados, los de Resultados de Veolab: Preparada, Iniciada y Finalizada
+        $this->assertSame([range(0, 7), [2, 3, 4], [2, 3, 4]],
+            [$filtros['estados_permitidos'], $filtros['estados_predeterminados'], $filtros['estados_elegidos']]);
         // Todos los que ve, también los hechos, con sus pendientes
         $this->assertSame([[$this->idTecnica('FE'), 'Hierro', 0], [$this->idTecnica('OL'), 'Olor', 1], [$this->idTecnica('PH'), 'pH', 2]],
             array_map(fn ($p) => [$p['id'], $p['nombre'], $p['pendientes']], $filtros['parametros']));
@@ -230,10 +234,11 @@ class WebResultadosTest extends TestCase
             array_map(fn ($m) => [$m['id'], $m['pendientes']], $lista['muestras']));
         $this->assertNull($lista['siguiente']);
         $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/muestras?recepcion=hoy')->json('muestras'), 'id'));
-        // Con las ya hechas (la 3 está validada): de la más reciente a la más antigua, con lo que les falta, fechas y estado
+        // Con las completas y también las validadas (la 3): de la más reciente a la más antigua, con lo que les falta, fechas y estado
         DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 1)->update(['OPEDINI' => '2026-12-15 10:00:00']);
-        $todas = $this->web()->getJson('/api/web/resultados/muestras?todas=1')->assertOk()->json('muestras');
-        $this->assertSame([[$this->idOperacion(2), 2, 1], [$this->idOperacion(3), 0, 5], [$this->idOperacion(1), 1, 1]],
+        $this->assertCount(2, $this->web()->getJson('/api/web/resultados/muestras?todas=1')->json('muestras'));
+        $todas = $this->web()->getJson('/api/web/resultados/muestras?todas=1&estados=2,3,4,5')->assertOk()->json('muestras');
+        $this->assertSame([[$this->idOperacion(2), 2, 2], [$this->idOperacion(3), 1, 5], [$this->idOperacion(1), 1, 2]],
             array_map(fn ($m) => [$m['id'], $m['pendientes'], $m['estado']], $todas));
         $this->assertSame(['2026-12-15T10:00:00', null], [$todas[2]['inicio'], $todas[2]['fin']]);
 
@@ -246,6 +251,37 @@ class WebResultadosTest extends TestCase
         // Con los ya hechos, también el Hierro de la 1
         $this->assertCount(4, $this->web()->getJson('/api/web/resultados/hoja?todas=1&lote='.$lote)->json('filas'));
         $this->web()->getJson('/api/web/resultados/hoja?lote=no-vale')->assertNotFound();
+    }
+
+    public function test_estados_elegidos_dentro_de_los_del_perfil(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $db = DB::connection('dynamic');
+        $db->table('LABOPE')->where('OPE1COD', 2)->update(['OPENEST' => 1]);
+
+        // Solo Recibida: el Olor y el pH de la 2
+        $recibidas = $this->web()->getJson('/api/web/resultados/filtros?estados=1')->assertOk()->json();
+        $this->assertSame([2, [1]], [$recibidas['pendientes'], $recibidas['estados_elegidos']]);
+        $this->assertSame(['Muestra 2', 'Muestra 2'],
+            array_column(array_column($this->web()->getJson('/api/web/resultados/hoja?estados=1')->json('filas'), 'operacion'), 'descripcion'));
+        $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/muestras?estados=1')->json('muestras'), 'id'));
+        // Validada: el pH de la 3 también está por introducir
+        $this->assertSame(1, $this->web()->getJson('/api/web/resultados/filtros?estados=5')->json('pendientes'));
+        $this->assertSame(4, $this->web()->getJson('/api/web/resultados/filtros?estados=1,2,5')->json('pendientes'));
+        $this->web()->getJson('/api/web/resultados/filtros?estados=8')->assertStatus(422);
+        // Las muestras elegidas salen en cualquier estado
+        $this->assertCount(1, $this->web()->getJson('/api/web/resultados/hoja?estados=1&lote='.$this->idOperacion(3))->json('filas'));
+
+        // El perfil limita lo que se puede elegir: Recibida a Preparada; sin elegir, las preparadas
+        $db->table('ACCPER')->insert(['DEL3COD' => '', 'PER1COD' => 5, 'PERNESD' => 1, 'PERNESH' => 2]);
+        $filtros = $this->web()->getJson('/api/web/resultados/filtros')->json();
+        $this->assertSame([[1, 2], [2], [2], 1], [$filtros['estados_permitidos'], $filtros['estados_predeterminados'], $filtros['estados_elegidos'], $filtros['pendientes']]);
+        // Elegidos fuera del perfil (otra cuenta en el mismo dispositivo): los de sin elegir
+        $this->assertSame([2], $this->web()->getJson('/api/web/resultados/filtros?estados=5')->json('estados_elegidos'));
+        $this->assertSame([1], $this->web()->getJson('/api/web/resultados/filtros?estados=1,5')->json('estados_elegidos'));
+        // Un perfil que no llega a Preparada: sin elegir, todos los suyos
+        $db->table('ACCPER')->update(['PERNESH' => 1]);
+        $this->assertSame([1], $this->web()->getJson('/api/web/resultados/filtros')->json('estados_elegidos'));
     }
 
     public function test_la_hoja_de_pendientes_y_la_de_una_operacion(): void
