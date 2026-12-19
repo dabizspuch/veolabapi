@@ -461,6 +461,53 @@ class WebResultadosTest extends TestCase
         $this->web()->getJson('/api/web/resultados/lectura?codigo=2')->assertOk()->assertJsonPath('operacion', $this->idOperacion(2));
         $this->web()->getJson('/api/web/resultados/lectura?codigo=99')->assertNotFound();
         $this->web()->getJson('/api/web/resultados/lectura?codigo=hola')->assertNotFound();
+        $this->assertArrayNotHasKey('inicio', $this->web()->getJson('/api/web/resultados/lectura?codigo=1')->json());
+    }
+
+    public function test_al_leer_la_etiqueta_se_propone_la_fecha_de_inicio(): void
+    {
+        $db = DB::connection('dynamic');
+        Schema::connection('dynamic')->create('LABCON', function (Blueprint $t) {
+            $t->integer('CON1COD')->nullable();
+            $t->string('CONBFIB')->nullable();
+        });
+        $db->table('LABCON')->insert(['CON1COD' => 1, 'CONBFIB' => 'T']);
+        $db->table('LABRES')->where('OPE3COD', 1)->where('TEC3COD', 'FE')->update(['RESTINI' => '2026-12-18 08:00:00']);
+
+        $this->entrarTecnico()->assertOk();
+        $leida = $this->web()->getJson('/api/web/resultados/lectura?codigo=1')->assertOk()->json();
+        // Solo el pH, que no tiene inicio; la hora, la del servidor
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $leida['inicio']);
+        $this->assertSame([['id' => VeolabWebInformes::id(['', '', 1, '', 'PH']), 'operacion' => $this->idOperacion(1), 'tecnica' => $this->idTecnica('PH')]],
+            $leida['filas']);
+
+        // Sin escritura, nada
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_RES')->update(['PYFNACC' => 1 | 4]);
+        $this->assertArrayNotHasKey('inicio', $this->web()->getJson('/api/web/resultados/lectura?codigo=1')->json());
+    }
+
+    public function test_casilla_marcada_por_defecto(): void
+    {
+        $db = DB::connection('dynamic');
+        if (! Schema::connection('dynamic')->hasTable('IDICAD')) {
+            Schema::connection('dynamic')->create('IDICAD', function (Blueprint $t) {
+                $t->integer('IDI3COD')->nullable();
+                $t->string('CAD1COD')->nullable();
+                $t->string('CADCDES')->nullable();
+            });
+        }
+        $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'CL', 'RESCNOM' => 'Cloro',
+            'RESNORD' => 3, 'EMP2DEL' => '', 'EMP2COD' => 7, 'SEC2DEL' => '', 'SEC2COD' => 1]);
+        $db->table('LABCOT')->insert([['TEC3DEL' => '', 'TEC3COD' => 'CL', 'COT1COD' => 1, 'COTCTIP' => 'C', 'COTCPRE' => 'Sí'],
+            ['TEC3DEL' => '', 'TEC3COD' => 'CL', 'COT1COD' => 2, 'COTCTIP' => 'C', 'COTCPRE' => 'No']]);
+        foreach ([1, 2] as $col) {
+            $db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 1, 'TEC3DEL' => '', 'TEC3COD' => 'CL', 'COR1COD' => $col,
+                'CORCVAL' => 'No', 'CORBACT' => 'T', 'CORBEDI' => 'T', 'CORBRES' => 'T', 'MAR2DEL' => '', 'MAR2COD' => 0]);
+        }
+
+        $this->entrarTecnico()->assertOk();
+        $filas = collect($this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->json('filas'))->keyBy('parametro.nombre');
+        $this->assertSame(['T', null], array_column($filas['Cloro']['celdas'], 'predeterminado'));
     }
 
     public function test_opciones_del_detalle_de_la_fila(): void

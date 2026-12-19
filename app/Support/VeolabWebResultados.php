@@ -529,8 +529,37 @@ class VeolabWebResultados
             return null;
         }
         $op = $ops->first();
+        $clave = [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD];
 
-        return ['operacion' => self::id([(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD])];
+        return ['operacion' => self::id($clave)] + self::inicioAlLeer($ctx, $clave);
+    }
+
+    /**
+     * Con «Fecha de inicio al leer el código de barras» (LABCON.CONBFIB), leer la etiqueta pone la
+     * fecha y hora del servidor como inicio de los parámetros sin ella (FichaResultados.
+     * ModificarFechasInicioBarras): como en Veolab, no se graba hasta «Guardar». Devuelve
+     * `inicio` (aaaa-mm-ddThh:mm) y las `filas` [{id, operacion, tecnica}] editables sin inicio.
+     */
+    private static function inicioAlLeer(array $ctx, array $op): array
+    {
+        $db = DB::connection('dynamic');
+        if (! $ctx['escribe'] || ! VeolabEsquema::tieneColumna('LABCON', 'CONBFIB')
+            || (string) $db->table('LABCON')->where('CON1COD', 1)->value('CONBFIB') !== 'T') {
+            return [];
+        }
+        $tecnicas = self::visibles($ctx)
+            ->where('RES.OPE3DEL', $op[0])->where('RES.OPE3SER', $op[1])->where('RES.OPE3COD', $op[2])
+            ->whereNull('RES.RESTINI')
+            ->orderBy('RES.RESNORD')->get(self::CAMPOS)->all();
+        $filas = array_values(array_filter(self::filas($ctx, $tecnicas), fn ($f) => $f['editable']));
+        if ($filas === []) {
+            return [];
+        }
+
+        return [
+            'inicio' => now()->format('Y-m-d\TH:i'),
+            'filas' => array_map(fn ($f) => ['id' => $f['id'], 'operacion' => $f['operacion']['id'], 'tecnica' => $f['parametro']['id']], $filas),
+        ];
     }
 
     // --- Calcular y guardar ---------------------------------------------------------------------
@@ -853,7 +882,10 @@ class VeolabWebResultados
                         'formula' => trim((string) ($c->COTCFOM ?? '')) !== '',
                         'opciones' => $opciones === '' ? [] : array_values(array_filter(array_map('trim',
                             explode(str_contains($opciones, ';') ? ';' : ',', $opciones)), fn ($o) => $o !== '')),
-                        'predeterminado' => self::texto($c->COTCPRE),
+                        // En las casillas, «T» si se marcan por defecto (el «Sí» del idioma de Veolab)
+                        'predeterminado' => $tipo === 'casilla'
+                            ? (trim((string) ($c->COTCPRE ?? '')) === VeolabResults::yesNo()[0] ? 'T' : null)
+                            : self::texto($c->COTCPRE),
                         'marca' => $definicion === null ? null : VeolabWebInformes::marca($definicion),
                         'marca_id' => $definicion === null ? null : self::id([$marca[0], $marca[1]]),
                         // La web la guarda para avisar si otro cambia la celda mientras se teclea
