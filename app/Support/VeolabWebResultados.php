@@ -355,27 +355,45 @@ class VeolabWebResultados
     /**
      * GET /api/web/resultados/muestras: las muestras con algo pendiente (con la sección y la
      * recepción elegidas), con cuántos parámetros les faltan, para elegirlas de una lista. Por
-     * tandas, de la recepción más antigua a la más reciente. Null si la sección no es válida.
+     * tandas, de la recepción más antigua a la más reciente. Con «todas», también las ya hechas
+     * y de la más reciente a la más antigua, como el listado de Resultados de Veolab. Null si la
+     * sección no es válida.
      */
     public static function muestrasPendientes(array $ctx, array $f): ?array
     {
-        $q = self::pendientes(self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null));
-        if (($f['seccion'] ?? null) !== null) {
-            $sec = self::decodificar($f['seccion']);
-            if (! is_array($sec) || count($sec) !== 2) {
-                return null;
+        $todas = (bool) ($f['todas'] ?? false);
+        $filtrar = function (Builder $q) use ($f): ?Builder {
+            if (($f['seccion'] ?? null) !== null) {
+                $sec = self::decodificar($f['seccion']);
+                if (! is_array($sec) || count($sec) !== 2) {
+                    return null;
+                }
+                $q->where('RES.SEC2DEL', (string) $sec[0])->where('RES.SEC2COD', (int) $sec[1]);
             }
-            $q->where('RES.SEC2DEL', (string) $sec[0])->where('RES.SEC2COD', (int) $sec[1]);
+
+            return $q;
+        };
+        $base = fn () => self::recepcion(self::visibles($ctx), $f['recepcion'] ?? null);
+        $q = $filtrar($todas ? $base() : self::pendientes($base()));
+        if ($q === null) {
+            return null;
         }
         $desde = max(0, (int) ($f['desde'] ?? 0));
         $grupos = $q->groupBy('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD')
-            ->orderBy(DB::raw('MIN(OPE.OPETREP)'))->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')
+            ->orderBy(DB::raw('MIN(OPE.OPETREP)'), $todas ? 'desc' : 'asc')
+            ->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD', $todas ? 'desc' : 'asc')
             ->offset($desde)->limit(self::POR_TANDA + 1)
             ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', DB::raw('COUNT(*) as n')]);
         $hayMas = $grupos->count() > self::POR_TANDA;
         $grupos = $grupos->take(self::POR_TANDA);
         $ops = $grupos->map(fn ($o) => [(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD])->all();
-        $pendientes = $grupos->mapWithKeys(fn ($o) => [self::id([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]) => (int) $o->n]);
+        $cuenta = $todas && $ops !== []
+            // Con todas, lo que les falta se cuenta aparte (solo las de esta tanda)
+            ? $filtrar(self::pendientes($base()))->where(fn ($w) => self::whereOperaciones($w, $ops, 'RES'))
+                ->groupBy('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD')
+                ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', DB::raw('COUNT(*) as n')])
+            : $grupos;
+        $pendientes = $cuenta->mapWithKeys(fn ($o) => [self::id([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]) => (int) $o->n]);
 
         return [
             'muestras' => array_map(fn ($m) => $m + ['pendientes' => $pendientes[$m['id']] ?? 0], self::muestras($ctx, $ops)),
@@ -383,14 +401,15 @@ class VeolabWebResultados
         ];
     }
 
-    /** Código, cliente, descripción y referencia de unas operaciones (las que ve), en su orden. */
+    /** Código, cliente, descripción, referencia, fechas y estado de unas operaciones (las que ve), en su orden. */
     private static function muestras(array $ctx, array $ops): array
     {
         if ($ops === []) {
             return [];
         }
         $filas = self::visibles($ctx)->where(fn ($w) => self::whereOperaciones($w, $ops, 'RES'))->distinct()
-            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPETREP'])
+            ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPETREP',
+                'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.OPENEST'])
             ->keyBy(fn ($o) => self::clave([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]));
         $clientes = self::nombres('SINCLI', 'CLI1COD', 'CLICNOM', $filas->map(fn ($o) => [(string) $o->CLI2DEL, (string) $o->CLI2COD])->values()->all());
         $out = [];
@@ -406,6 +425,9 @@ class VeolabWebResultados
                 'descripcion' => self::texto($o->OPECDES),
                 'referencia' => self::texto($o->OPECREF),
                 'recepcion' => self::fecha($o->OPETREP),
+                'inicio' => self::fecha($o->OPEDINI),
+                'fin' => self::fecha($o->OPEDFIN),
+                'estado' => (int) $o->OPENEST,
             ];
         }
 

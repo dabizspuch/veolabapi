@@ -230,6 +230,12 @@ class WebResultadosTest extends TestCase
             array_map(fn ($m) => [$m['id'], $m['pendientes']], $lista['muestras']));
         $this->assertNull($lista['siguiente']);
         $this->assertSame([$this->idOperacion(2)], array_column($this->web()->getJson('/api/web/resultados/muestras?recepcion=hoy')->json('muestras'), 'id'));
+        // Con las ya hechas (la 3 está validada): de la más reciente a la más antigua, con lo que les falta, fechas y estado
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 1)->update(['OPEDINI' => '2026-12-15 10:00:00']);
+        $todas = $this->web()->getJson('/api/web/resultados/muestras?todas=1')->assertOk()->json('muestras');
+        $this->assertSame([[$this->idOperacion(2), 2, 1], [$this->idOperacion(3), 0, 5], [$this->idOperacion(1), 1, 1]],
+            array_map(fn ($m) => [$m['id'], $m['pendientes'], $m['estado']], $todas));
+        $this->assertSame(['2026-12-15T10:00:00', null], [$todas[2]['inicio'], $todas[2]['fin']]);
 
         // Un lote: lo pendiente de sus muestras, de la recepción más antigua a la más reciente
         $lote = $this->idOperacion(2).','.$this->idOperacion(1);
