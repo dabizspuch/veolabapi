@@ -48,7 +48,9 @@ class WebResultadosTest extends TestCase
     private function crearTablas(): void
     {
         $tablas = [
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST'], 'd' => ['OPETREP', 'OPEDINI']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD', 'DIC2DEL'], 'i' => ['OPE1COD', 'OPENEST', 'DIC2COD'],
+                'd' => ['OPETREP', 'OPEDINI', 'OPEDFIN']],
+            'LABDIC' => ['s' => ['DEL3COD', 'DICCDES', 'DICBBAJ'], 'i' => ['DIC1COD']],
             'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL'],
                 'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],
             'LABCOR' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORCTI2', 'CORCTI3', 'CORBACT', 'CORBEDI', 'CORBRES', 'MAR2DEL'],
@@ -549,6 +551,48 @@ class WebResultadosTest extends TestCase
         // Fin antes que el inicio: no llega al motor
         $this->assertSame('La fecha de fin no puede ser anterior a la de inicio',
             $calcular(['inicio' => '2026-12-16T12:00', 'fin' => '2026-12-16T11:00'])['error']);
+        $this->assertCount(2, $motor->peticiones);
+    }
+
+    public function test_fechas_y_dictamen_de_la_muestra(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABDIC')->insert([['DEL3COD' => '', 'DIC1COD' => 1, 'DICCDES' => 'Apta', 'DICBBAJ' => 'F'],
+            ['DEL3COD' => '', 'DIC1COD' => 2, 'DICCDES' => 'No apta', 'DICBBAJ' => null],
+            ['DEL3COD' => '', 'DIC1COD' => 3, 'DICCDES' => 'Antiguo', 'DICBBAJ' => 'T']]);
+        $db->table('LABOPE')->where('OPE1COD', 1)->update(['OPEDINI' => '2026-12-16 09:30:00', 'OPEDFIN' => '2026-12-16 11:00:00', 'DIC2DEL' => '', 'DIC2COD' => 2]);
+        // El motor devuelve las fechas y el dictamen como quedan
+        $motor = $this->motor(fn () => ['estado' => 4, 'avisos' => [], 'fecha_inicio' => '2026-12-16 09:30:00', 'fecha_fin' => '2026-12-17 10:00:00',
+            'dictamen_delegacion' => '', 'dictamen_codigo' => 1, 'rejilla' => ['tecnicas' => [], 'celdas' => [], 'cambios' => []]]);
+        $this->entrarTecnico()->assertOk();
+
+        // En la hoja, con cada fila
+        $op = $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->json('filas.0.operacion');
+        $this->assertSame(['2026-12-16T09:30:00', '2026-12-16T11:00:00', ['id' => VeolabWebInformes::id(['', 2]), 'nombre' => 'No apta']],
+            [$op['inicio'], $op['fin'], $op['dictamen']]);
+        $this->assertNull($this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(2))->json('filas.0.operacion.dictamen'));
+        // Los dictámenes que se pueden elegir: sin los de baja
+        $this->assertSame(['Apta', 'No apta'], array_column($this->web()->getJson('/api/web/resultados/opciones')->json('dictamenes'), 'nombre'));
+
+        // Solo la muestra, sin técnicas: llega al motor y vuelve como queda
+        $guardar = fn (array $muestra) => $this->web()->postJson('/api/web/resultados/guardar', ['operaciones' => [[
+            'id' => $this->idOperacion(1), 'tecnicas' => [], 'muestra' => $muestra]]])->assertOk()->json('operaciones.0');
+        $hecho = $guardar(['fin' => '2026-12-17T10:00', 'dictamen' => VeolabWebInformes::id(['', 1])]);
+        $this->assertTrue($hecho['guardada']);
+        $this->assertSame(['tecnicas' => [], 'usuario_delegacion' => '', 'usuario_codigo' => 'tecnico1', 'fecha_fin' => '2026-12-17 10:00:00',
+            'dictamen_delegacion' => '', 'dictamen_codigo' => 1], $motor->peticiones[0][1]);
+        $this->assertSame(['inicio' => '2026-12-16T09:30:00', 'fin' => '2026-12-17T10:00:00', 'dictamen' => ['id' => VeolabWebInformes::id(['', 1]), 'nombre' => 'Apta']],
+            $hecho['muestra']);
+
+        // Quitar el dictamen y vaciar el inicio
+        $guardar(['inicio' => null, 'dictamen' => null]);
+        $this->assertSame(['fecha_inicio' => null, 'dictamen_delegacion' => '', 'dictamen_codigo' => 0],
+            array_intersect_key($motor->peticiones[1][1], array_flip(['fecha_inicio', 'dictamen_delegacion', 'dictamen_codigo'])));
+
+        // Errores que no llegan al motor
+        $this->assertSame('La fecha de fin no puede ser anterior a la de inicio', $guardar(['inicio' => '2026-12-17T10:00', 'fin' => '2026-12-16T10:00'])['error']);
+        $this->assertSame('El dictamen no existe', $guardar(['dictamen' => 'nada'])['error']);
+        $this->assertSame('No hay nada que cambiar', $guardar([])['error']);
         $this->assertCount(2, $motor->peticiones);
     }
 

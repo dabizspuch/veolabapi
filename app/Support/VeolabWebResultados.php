@@ -428,6 +428,10 @@ class VeolabWebResultados
             ->where('EMPBANA', 'T')
             ->where(fn ($w) => $w->whereNull('EMPBBAJ')->orWhere('EMPBBAJ', '<>', 'T'))
             ->orderBy('EMPCNOM')->get(['DEL3COD', 'EMP1COD', 'EMPCNOM']);
+        // Los dictámenes de la muestra (ConstruirListaDictamenes): de su delegación o comunes y sin los de baja
+        $dictamenes = VeolabEsquema::tieneTabla('LABDIC') ? $deDelegacion($db->table('LABDIC'))
+            ->where(fn ($w) => $w->whereNull('DICBBAJ')->orWhere('DICBBAJ', '<>', 'T'))
+            ->orderBy('DICCDES')->get(['DEL3COD', 'DIC1COD', 'DICCDES']) : collect();
 
         return [
             'marcas' => $marcas->map(fn ($m) => [
@@ -438,6 +442,10 @@ class VeolabWebResultados
             'analistas' => $analistas->map(fn ($e) => [
                 'id' => self::id([(string) $e->DEL3COD, (int) $e->EMP1COD]),
                 'nombre' => trim((string) $e->EMPCNOM) ?: (string) $e->EMP1COD,
+            ])->values()->all(),
+            'dictamenes' => $dictamenes->map(fn ($d) => [
+                'id' => self::id([(string) $d->DEL3COD, (int) $d->DIC1COD]),
+                'nombre' => trim((string) $d->DICCDES) ?: (string) $d->DIC1COD,
             ])->values()->all(),
             'historial' => $ctx['auditoria'],
         ];
@@ -601,7 +609,7 @@ class VeolabWebResultados
     {
         $id = (string) ($entrada['id'] ?? '');
         $op = self::claveOperacion($id);
-        $resultado = ['id' => $id, 'guardada' => false, 'error' => null, 'conflictos' => [], 'avisos' => [], 'filas' => []];
+        $resultado = ['id' => $id, 'guardada' => false, 'error' => null, 'conflictos' => [], 'avisos' => [], 'filas' => [], 'muestra' => null];
         if ($op === null) {
             return ['error' => 'Operación no encontrada'] + $resultado;
         }
@@ -635,8 +643,16 @@ class VeolabWebResultados
             $originales[VeolabResults::key((string) $tec[0], (string) $tec[1])] = (array) ($t['originales'] ?? []);
         }
 
+        $muestra = self::muestra((array) ($entrada['muestra'] ?? []));
+        if (is_string($muestra)) {
+            return ['error' => $muestra] + $resultado;
+        }
+        if ($lineas === [] && $muestra === []) {
+            return ['error' => 'No hay nada que cambiar'] + $resultado;
+        }
+
         $motor = app(ResultadoController::class);
-        $cuerpo = ['tecnicas' => $lineas, 'usuario_delegacion' => $ctx['usuario'][0], 'usuario_codigo' => $ctx['usuario'][1]];
+        $cuerpo = ['tecnicas' => $lineas, 'usuario_delegacion' => $ctx['usuario'][0], 'usuario_codigo' => $ctx['usuario'][1]] + $muestra;
         try {
             if ($grabar) {
                 $bloqueo = self::ajena($ctx, $op) ? 'delegacion' : (self::bloqueos($ctx, [$op])[self::clave($op)] ?? null);
@@ -665,10 +681,55 @@ class VeolabWebResultados
 
         return [
             'guardada' => $grabar,
+            // Las fechas y el dictamen de la muestra como quedan (el cálculo también los cambia: MarcarFechas)
+            'muestra' => [
+                'inicio' => self::fecha($datos['fecha_inicio'] ?? null),
+                'fin' => self::fecha($datos['fecha_fin'] ?? null),
+                'dictamen' => self::dictamen((string) ($datos['dictamen_delegacion'] ?? ''), (int) ($datos['dictamen_codigo'] ?? 0)),
+            ],
             'avisos' => self::avisos($op, $datos['avisos'] ?? []),
             // Guardado, lo grabado (otro pudo cambiar otras celdas); calculado, lo que quedaría
             'filas' => self::filasDe($ctx, $op, $visibles, $grabar ? null : ($datos['rejilla'] ?? null)),
         ] + $resultado;
+    }
+
+    /**
+     * Lo cambiado en las fechas y el dictamen de la muestra, como lo espera el motor (lo que no
+     * viene no se toca): fecha_inicio y fecha_fin (null para vaciarlas) y el dictamen (id de LABDIC
+     * o null para quitarlo). Como en la ficha de Veolab, el motor ajusta el estado: con fin o
+     * dictamen, finalizada; sin inicio, se quitan también el fin y el dictamen.
+     */
+    private static function muestra(array $m): array|string
+    {
+        $out = [];
+        foreach (['inicio' => 'fecha_inicio', 'fin' => 'fecha_fin'] as $campo => $motor) {
+            if (! array_key_exists($campo, $m)) {
+                continue;
+            }
+            if ($m[$campo] === null || $m[$campo] === '') {
+                $out[$motor] = null;
+
+                continue;
+            }
+            $momento = strtotime((string) $m[$campo]);
+            if ($momento === false) {
+                return 'La fecha no es válida';
+            }
+            $out[$motor] = date('Y-m-d H:i:s', $momento);
+        }
+        if (isset($out['fecha_inicio'], $out['fecha_fin']) && $out['fecha_fin'] < $out['fecha_inicio']) {
+            return 'La fecha de fin no puede ser anterior a la de inicio';
+        }
+        if (array_key_exists('dictamen', $m)) {
+            $dic = $m['dictamen'] === null || $m['dictamen'] === '' ? ['', 0] : self::decodificar((string) $m['dictamen']);
+            if (! is_array($dic) || count($dic) !== 2) {
+                return 'El dictamen no existe';
+            }
+            $out['dictamen_delegacion'] = (string) $dic[0];
+            $out['dictamen_codigo'] = (int) $dic[1];
+        }
+
+        return $out;
     }
 
     /**
@@ -769,7 +830,7 @@ class VeolabWebResultados
 
     private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
         'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES', 'SEC.SECNICO', 'RES.RESDACR',
-        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI'];
+        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.DIC2DEL', 'OPE.DIC2COD'];
 
     /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
     private static function filasDe(array $ctx, array $op, array $visibles, ?array $rejilla): array
@@ -819,6 +880,8 @@ class VeolabWebResultados
         $empleados = self::nombres('GRHEMP', 'EMP1COD', 'EMPCNOM', array_merge(
             array_map(fn ($t) => [(string) $t->EMP2DEL, (int) $t->EMP2COD], $tecnicas),
             array_map(fn ($c) => [(string) ($c['EMP2DEL'] ?? ''), (int) ($c['EMP2COD'] ?? 0)], array_values($rejilla['cambios'] ?? []))));
+        $dictamenes = self::nombres('LABDIC', 'DIC1COD', 'DICCDES', array_map(fn ($t) => [(string) $t->DIC2DEL, (int) $t->DIC2COD],
+            array_filter($tecnicas, fn ($t) => (int) $t->DIC2COD > 0)));
         $bloqueos = self::bloqueos($ctx, $ops);
         $bloqueosParametro = self::bloqueosParametro($ctx, $tecnicas);
 
@@ -843,6 +906,10 @@ class VeolabWebResultados
                     'cliente' => $clientes[self::clave([(string) $t->CLI2DEL, (string) $t->CLI2COD])] ?? null,
                     'estado' => (int) $t->OPENEST,
                     'recepcion' => self::fecha($t->OPETREP),
+                    // Fechas y dictamen de la muestra (los de arriba de la ficha de Veolab)
+                    'inicio' => self::fecha($t->OPEDINI),
+                    'fin' => self::fecha($t->OPEDFIN),
+                    'dictamen' => self::dictamen((string) $t->DIC2DEL, (int) $t->DIC2COD, $dictamenes),
                 ],
                 'parametro' => [
                     'id' => self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD]),
@@ -982,6 +1049,17 @@ class VeolabWebResultados
         }
 
         return $out;
+    }
+
+    /** El dictamen de una operación {id, nombre}, o null sin él. */
+    private static function dictamen(string $del, int $cod, ?array $nombres = null): ?array
+    {
+        if ($cod === 0) {
+            return null;
+        }
+        $nombres ??= self::nombres('LABDIC', 'DIC1COD', 'DICCDES', [[$del, $cod]]);
+
+        return ['id' => self::id([$del, $cod]), 'nombre' => $nombres[self::clave([$del, $cod])] ?? (string) $cod];
     }
 
     /** Departamentos cuyas firmas bloquean (además de la total) o null si bloquea cualquiera. */

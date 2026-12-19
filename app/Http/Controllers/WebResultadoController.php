@@ -127,7 +127,8 @@ class WebResultadoController extends Controller
         $datos = $request->validate([
             'operaciones' => 'required|array|min:1|max:'.VeolabWebResultados::MAXIMO_OPERACIONES,
             'operaciones.*.id' => 'required|string|max:300',
-            'operaciones.*.tecnicas' => 'required|array|min:1|max:200',
+            // Sin técnicas si solo cambian las fechas o el dictamen de la muestra
+            'operaciones.*.tecnicas' => 'present|array|max:200',
             'operaciones.*.tecnicas.*.tecnica' => 'required|string|max:300',
             'operaciones.*.tecnicas.*.valores' => 'nullable|array|max:100',
             'operaciones.*.tecnicas.*.valores.*' => 'nullable|string|max:255',
@@ -141,6 +142,11 @@ class WebResultadoController extends Controller
             'operaciones.*.tecnicas.*.fin' => 'nullable|date',
             'operaciones.*.tecnicas.*.analista' => 'nullable|string|max:200',
             'operaciones.*.tecnicas.*.observaciones' => 'nullable|string|max:255',
+            // La muestra: fechas de inicio y fin y dictamen (id o null), solo lo cambiado
+            'operaciones.*.muestra' => 'nullable|array',
+            'operaciones.*.muestra.inicio' => 'nullable|date',
+            'operaciones.*.muestra.fin' => 'nullable|date',
+            'operaciones.*.muestra.dictamen' => 'nullable|string|max:200',
         ]);
 
         return $datos['operaciones'];
