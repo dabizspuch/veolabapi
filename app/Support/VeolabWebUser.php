@@ -3,10 +3,12 @@
 namespace App\Support;
 
 use App\Models\User;
+use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * Comprobaciones y datos de una cuenta de Veolab Web en su laboratorio.
@@ -129,6 +131,14 @@ class VeolabWebUser
                 'usuario_codigo'     => $codigo,
                 'activo'             => true,
             ]);
+        // El laboratorio ha cambiado el email del usuario de Veolab: puede ser otra persona (un
+        // usuario reutilizado), así que la contraseña, el «recordar» y los enlaces pendientes de la
+        // anterior dejan de valer (y con la huella de la contraseña, también sus sesiones abiertas)
+        if ($cuenta->exists && $cuenta->email !== $email) {
+            $cuenta->password = null;
+            $cuenta->setRememberToken(Str::random(60));
+            WebEnlace::where('web_usuario_id', $cuenta->id)->whereNull('usado')->delete();
+        }
         $cuenta->email = $email;
         $cuenta->save();
 

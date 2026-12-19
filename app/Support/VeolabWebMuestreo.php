@@ -2475,12 +2475,13 @@ class VeolabWebMuestreo
         return $ctx['delegacion'] === '' || $delegacion === '' || $delegacion === $ctx['delegacion'];
     }
 
-    /** Recolector cuya ruta se pide: otro solo para quien organiza. */
+    /** Recolector cuya ruta se pide: otro solo para quien organiza, y de su delegación (o común). */
     private static function recolectorPedido(array $ctx, ?string $empleadoId): ?array
     {
         if ($empleadoId !== null && $empleadoId !== '') {
             $clave = self::decodificar($empleadoId);
-            if (! $ctx['organiza'] || ! is_array($clave) || count($clave) !== 2 || ! is_string($clave[0]) || ! is_int($clave[1])) {
+            if (! $ctx['organiza'] || ! is_array($clave) || count($clave) !== 2 || ! is_string($clave[0]) || ! is_int($clave[1])
+                || ! self::deSuDelegacion($ctx, $clave[0])) {
                 return null;
             }
 

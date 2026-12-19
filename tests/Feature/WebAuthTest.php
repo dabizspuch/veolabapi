@@ -519,9 +519,10 @@ class WebAuthTest extends TestCase
         Mail::assertNothingSent();
     }
 
-    public function test_si_cambia_el_email_en_veolab_la_cuenta_pasa_al_nuevo(): void
+    public function test_si_cambia_el_email_en_veolab_la_cuenta_pasa_al_nuevo_sin_la_contrasena_anterior(): void
     {
         Mail::fake();
+        $anterior = WebEnlace::crear(WebUsuario::where('usuario_codigo', 'tecnico1')->sole(), false, 15);
         $this->emailVeolab('tecnico1', 'tecnico.nuevo@ejemplo.com');
 
         // El email antiguo ya no entra
@@ -531,9 +532,12 @@ class WebAuthTest extends TestCase
         $this->pedirEnlace('tecnico.nuevo@ejemplo.com')->assertStatus(202);
         $cuenta = WebUsuario::where('usuario_codigo', 'tecnico1')->sole();
         $this->assertSame('tecnico.nuevo@ejemplo.com', $cuenta->email);
-        $this->assertNotNull($cuenta->password);
         Mail::assertSent(WebEnlaceMail::class, fn ($mail) => $mail->hasTo('tecnico.nuevo@ejemplo.com'));
-        $this->web()->postJson('/api/web/login', ['email' => 'tecnico.nuevo@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+
+        // Puede ser otra persona (usuario reutilizado): la contraseña y los enlaces de la anterior no valen
+        $this->assertNull($cuenta->password);
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico.nuevo@ejemplo.com', 'password' => 'clave-correcta-1'])->assertUnauthorized();
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $anterior])->assertUnauthorized();
     }
 
     public function test_sin_email_en_veolab_las_cuentas_creadas_a_mano_siguen_valiendo(): void
