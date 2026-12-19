@@ -117,6 +117,21 @@ class WebMensajesTest extends TestCase
         $this->assertSame(['otro1'], DB::connection('dynamic')->table('ACCAVI')->where('AVICTIP', 'M')->pluck('USU2COD')->all());
     }
 
+    public function test_con_el_mismo_uuid_no_envia_el_mensaje_dos_veces(): void
+    {
+        $uuid = '8f14e45f-ceea-467a-9575-2f6c1a7b3d10';
+        $primero = $this->web()->postJson('/api/web/mensajes', ['texto' => 'Hola', 'uuid' => $uuid])->assertCreated()->json();
+        $segundo = $this->web()->postJson('/api/web/mensajes', ['texto' => 'Hola', 'uuid' => $uuid])->assertCreated()->json();
+
+        $this->assertSame($primero['id'], $segundo['id']);
+        $this->assertSame(1, DB::connection('dynamic')->table('MENMEN')->count());
+        // Otro uuid (u otro mensaje sin uuid) sí es otro mensaje
+        $this->web()->postJson('/api/web/mensajes', ['texto' => 'Hola', 'uuid' => '9a2c1b7e-0d3f-4e5a-8b6c-7d8e9f0a1b2c'])->assertCreated();
+        $this->web()->postJson('/api/web/mensajes', ['texto' => 'Hola'])->assertCreated();
+        $this->assertSame(3, DB::connection('dynamic')->table('MENMEN')->count());
+        $this->web()->postJson('/api/web/mensajes', ['texto' => 'Hola', 'uuid' => 'no-es-un-uuid'])->assertStatus(422);
+    }
+
     public function test_no_liga_lo_que_el_usuario_no_ve(): void
     {
         $this->web()->postJson('/api/web/mensajes', [

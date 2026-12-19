@@ -167,6 +167,8 @@ class WebAuthController extends Controller
         // Invalida las sesiones recordadas («Mantener la sesión iniciada») de otros dispositivos
         $cuenta->setRememberToken(Str::random(60));
         $cuenta->save();
+        // Y los enlaces de acceso pendientes: quien pidió uno antes del cambio ya no entra con él
+        WebEnlace::anularPendientes($cuenta);
         $request->session()->regenerate();
         // Las demás sesiones abiertas de la cuenta se cierran en su siguiente petición (WebSesion)
         WebSesion::guardarHuella($request, $cuenta);

@@ -204,6 +204,18 @@ class WebAuthTest extends TestCase
         $this->web()->getJson('/api/web/me')->assertUnauthorized();
     }
 
+    public function test_salir_cierra_la_sesion_aunque_no_conecte_con_la_base_del_laboratorio(): void
+    {
+        $this->entrar()->assertOk();
+        \App\Support\VeolabTenant::$conector = fn (string $bd) => throw new \RuntimeException('Base caída');
+
+        // Las demás rutas avisan del error sin cerrar la sesión...
+        $this->web()->getJson('/api/web/me')->assertStatus(500);
+        // ...pero salir la cierra igualmente
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->getJson('/api/web/me')->assertUnauthorized();
+    }
+
     public function test_el_enlace_responde_igual_exista_o_no_la_cuenta(): void
     {
         Mail::fake();
@@ -233,6 +245,27 @@ class WebAuthTest extends TestCase
         $this->web()->postJson('/api/web/enlace/verificar', ['token' => $token])->assertUnauthorized();
         $this->web()->postJson('/api/web/enlace/verificar', ['token' => 'inventado'])->assertUnauthorized();
         $this->web()->postJson('/api/web/enlace/verificar', [])->assertUnauthorized();
+    }
+
+    public function test_solo_vale_el_ultimo_enlace_pedido(): void
+    {
+        $primero = WebEnlace::crear(WebUsuario::first(), false, 15);
+        $segundo = WebEnlace::crear(WebUsuario::first(), false, 15);
+
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $primero])->assertUnauthorized();
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $segundo])->assertOk();
+    }
+
+    public function test_cambiar_la_contrasena_anula_los_enlaces_pendientes(): void
+    {
+        $cuenta = WebUsuario::where('email', 'cliente@ejemplo.com')->first();
+        $pendiente = WebEnlace::crear($cuenta, false, 15);
+        $this->entrar()->assertOk();
+        $this->web()->putJson('/api/web/contrasena', ['actual' => 'clave-correcta-1', 'nueva' => 'nueva-clave-2026'])->assertNoContent();
+        $this->assertSame(0, WebEnlace::where('web_usuario_id', $cuenta->id)->whereNull('usado')->count());
+
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $pendiente])->assertUnauthorized();
     }
 
     public function test_primera_contrasena_sin_la_actual_y_cambio_con_ella(): void

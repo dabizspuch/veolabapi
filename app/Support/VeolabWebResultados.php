@@ -86,6 +86,9 @@ class VeolabWebResultados
             'estado_hasta' => (int) ($perfil->PERNESH ?? 0),
             'estados' => self::estadosPermitidos((int) ($perfil->PERNESD ?? 0), (int) ($perfil->PERNESH ?? 0)),
             'delegacion' => (string) $usuario->DEL3COD,
+            // Clientes asociados al empleado (GRHCLI) o null si no tiene: Resultados.frm solo lista las
+            // operaciones que pasan SES_ClienteAsociado (las de esos clientes y las que no tienen cliente)
+            'asociados' => VeolabWebInformes::asociados($usuario),
             'usuario' => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
             'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
             // «Ver modificaciones» de FichaResultados: con acceso a la auditoría (ACC_AUD)
@@ -147,6 +150,15 @@ class VeolabWebResultados
             ->where(fn ($w) => $w->whereNull('OPE.OPEBANU')->orWhere('OPE.OPEBANU', '<>', 'T'));
         if ($ctx['delegacion'] !== '') {
             $q->whereIn('OPE.DEL3COD', [$ctx['delegacion'], '']);
+        }
+        if (($ctx['asociados'] ?? null) !== null) {
+            // Como el escritorio (y Informes): las de sus clientes asociados y las que no tienen cliente
+            $q->where(function ($w) use ($ctx) {
+                $w->whereNull('OPE.CLI2COD')->orWhere('OPE.CLI2COD', '');
+                foreach ($ctx['asociados'] as [$del, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('OPE.CLI2DEL', $del)->where('OPE.CLI2COD', $cod));
+                }
+            });
         }
         if ($ctx['estado_desde'] > 0) {
             $q->where('OPE.OPENEST', '>=', $ctx['estado_desde']);

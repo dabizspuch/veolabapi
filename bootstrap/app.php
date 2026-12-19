@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\VeolabCors;
 use App\Http\Middleware\WebEstado;
 use App\Support\ServerError;
 use Illuminate\Auth\AuthenticationException;
@@ -7,6 +8,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Middleware\HandleCors;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -32,6 +34,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // WebEstado es el middleware de Sanctum (y hereda su prioridad), salvo que las
         // lecturas de /api/web no necesitan Origin ni Referer (véase la clase).
         $middleware->api(prepend: [WebEstado::class]);
+
+        // CORS: solo el origen de Veolab Web, salvo las rutas con token (config/cors.php)
+        $middleware->replace(HandleCors::class, VeolabCors::class);
 
         // veolab.es reenvía /api y /sanctum a esta API desde el propio servidor: sin esto,
         // todas las peticiones de Veolab Web llegarían con la IP del servidor y los límites

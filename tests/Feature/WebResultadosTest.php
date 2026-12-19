@@ -62,6 +62,7 @@ class WebResultadosTest extends TestCase
             'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBANA', 'EMPBBAJ'], 'i' => ['EMP1COD']],
             'GRHEYC' => ['s' => ['EMP3DEL', 'CAR3DEL'], 'i' => ['EMP3COD', 'CAR3COD']],
             'GRHCAR' => ['s' => ['DEL3COD', 'DEP2DEL'], 'i' => ['CAR1COD', 'DEP2COD']],
+            'GRHCLI' => ['s' => ['EMP3DEL', 'CLI3DEL', 'CLI3COD'], 'i' => ['EMP3COD']],
             'LABIYO' => ['s' => ['OPE3DEL', 'OPE3SER', 'INF3DEL', 'INF3SER', 'IYOBHIS'], 'i' => ['OPE3COD', 'INF3COD']],
             'LABINF' => ['s' => ['DEL3COD', 'INF1SER', 'INFCVAL', 'INFBSUS'], 'i' => ['INF1COD']],
             'LABFIR' => ['s' => ['INF3DEL', 'INF3SER', 'FIRBVAL', 'DEP3DEL'], 'i' => ['INF3COD', 'DEP3COD'], 'd' => ['FIRDFEC']],
@@ -339,6 +340,36 @@ class WebResultadosTest extends TestCase
         $db->table('GRHEYC')->delete();
         $filas = $this->web()->getJson('/api/web/resultados/hoja?todas=1')->json('filas');
         $this->assertSame(['Hierro'], array_column(array_column($filas, 'parametro'), 'nombre'));
+    }
+
+    public function test_con_clientes_asociados_solo_ve_y_graba_las_de_sus_clientes(): void
+    {
+        $motor = $this->motor();
+        $db = DB::connection('dynamic');
+        $guardar = fn (int $op) => $this->web()->postJson('/api/web/resultados/guardar', ['operaciones' => [[
+            'id' => $this->idOperacion($op), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => ['A' => '7,2'], 'originales' => ['A' => '']]],
+        ]]]);
+
+        // Sin clientes asociados ve todos
+        $this->entrarTecnico()->assertOk();
+        $this->assertSame(['Muestra 1', 'Muestra 2', 'Muestra 2'],
+            array_column(array_column($this->web()->getJson('/api/web/resultados/hoja')->json('filas'), 'operacion'), 'descripcion'));
+
+        // Asociado solo a C00002 (Resultados.frm, SES_ClienteAsociado): las de C00001 no se ven ni se graban
+        $db->table('GRHCLI')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'CLI3DEL' => '', 'CLI3COD' => 'C00002']);
+        $this->assertSame(['Muestra 2', 'Muestra 2'],
+            array_column(array_column($this->web()->getJson('/api/web/resultados/hoja')->json('filas'), 'operacion'), 'descripcion'));
+        $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->assertOk()->assertJsonCount(0, 'filas');
+        $guardar(1)->assertOk()->assertJsonPath('operaciones.0.error', 'Operación no encontrada');
+        $this->web()->postJson('/api/web/resultados/calcular', ['operaciones' => [[
+            'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => ['A' => '7,2']]],
+        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'Operación no encontrada');
+        $this->assertSame([], $motor->peticiones);
+        $guardar(2)->assertOk()->assertJsonPath('operaciones.0.guardada', true);
+
+        // Las operaciones sin cliente sí se ven, como en el escritorio
+        $db->table('LABOPE')->where('OPE1COD', 1)->update(['CLI2COD' => '']);
+        $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->assertOk()->assertJsonCount(2, 'filas');
     }
 
     public function test_las_firmas_de_un_departamento_tambien_bloquean(): void

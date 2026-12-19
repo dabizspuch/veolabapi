@@ -52,6 +52,17 @@ class WebSesion
             $error = ! self::claveVigente($request, $cuenta) ? 'La sesión se ha cerrado porque la contraseña ha cambiado'
                 : ($usuario ? $this->mantenerConexion($request, $cuenta, $usuario) : 'No autenticado');
         } catch (\Exception $e) {
+            if ($request->routeIs('web.logout')) {
+                // Salir no depende de la BD del laboratorio: la sesión se cierra igualmente. Su
+                // conexión de ACCCNX caduca sola y la sesión del registro queda sin hora de salida
+                ServerError::log('web logout sin BD '.$cuenta->laboratorio?->name, $e);
+                $guard->logout();
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
+
+                return response()->noContent();
+            }
+
             return ServerError::response('web conexión BD '.$cuenta->laboratorio?->name, $e, 'No se ha podido conectar con la base de datos del laboratorio');
         }
 

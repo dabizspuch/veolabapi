@@ -33,9 +33,13 @@ class WebEnlace extends Model
         return $this->belongsTo(WebUsuario::class, 'web_usuario_id');
     }
 
-    /** Crea un enlace y devuelve el token en claro (no se guarda). */
+    /**
+     * Crea un enlace y devuelve el token en claro (no se guarda). Solo vale el
+     * último: los que la cuenta tuviera sin usar dejan de valer.
+     */
     public static function crear(WebUsuario $usuario, bool $recordar, int $minutos): string
     {
+        static::anularPendientes($usuario);
         $token = Str::random(64);
         static::create([
             'web_usuario_id' => $usuario->id,
@@ -45,6 +49,12 @@ class WebEnlace extends Model
         ]);
 
         return $token;
+    }
+
+    /** Borra los enlaces sin usar de la cuenta (otro enlace nuevo, cambio de contraseña o de email). */
+    public static function anularPendientes(WebUsuario $usuario): void
+    {
+        static::where('web_usuario_id', $usuario->id)->whereNull('usado')->delete();
     }
 
     /**

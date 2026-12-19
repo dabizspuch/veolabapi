@@ -1038,6 +1038,10 @@ class VeolabWebInformes
             } elseif (($ctx['asociados'] ?? null) !== null && $elegido !== null
                 && ! in_array([(string) $elegido[0], (string) $elegido[1]], $ctx['asociados'], true)) {
                 $clientes = [];
+            } elseif ($ctx['clientes'] === null && $elegido !== null && $ctx['delegacion'] !== ''
+                && ! in_array((string) $elegido[0], [$ctx['delegacion'], ''], true)) {
+                // El personal solo ve los puntos de los clientes de su delegación (o comunes)
+                $clientes = [];
             }
             $varios = count($clientes) > 1;
             $out['puntos'] = $clientes === [] ? [] : $db->table('LABPUM as PUM')

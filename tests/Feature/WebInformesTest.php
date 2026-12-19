@@ -665,6 +665,30 @@ class WebInformesTest extends TestCase
         $this->assertSame('Bodegas Sur', $this->web()->getJson('/api/web/informes/exportar?cliente='.$sur)->json('data.0.cliente'));
     }
 
+    public function test_el_personal_no_ve_los_puntos_de_clientes_de_otra_delegacion(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('ACCPER')->update(['PERCCAO' => 'LABOPE.OPE1COD;LABOPE.OPECDES#200;LABPUM.PUMCDES']);
+        $db->table('SINCLI')->insert([
+            ['DEL3COD' => '02', 'CLI1COD' => 'C00050', 'CLICNOM' => 'De otra', 'CLI2DEL' => '', 'CLI2COD' => ''],
+            ['DEL3COD' => '01', 'CLI1COD' => 'C00051', 'CLICNOM' => 'De la suya', 'CLI2DEL' => '', 'CLI2COD' => ''],
+        ]);
+        $db->table('LABPUM')->insert([
+            ['DEL3COD' => '02', 'CLI3COD' => 'C00050', 'PUM1COD' => 'P1', 'PUMCDES' => 'Pozo ajeno'],
+            ['DEL3COD' => '01', 'CLI3COD' => 'C00051', 'PUM1COD' => 'P1', 'PUMCDES' => 'Pozo propio'],
+        ]);
+        // El técnico pasa a la delegación 01
+        $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['DEL3COD' => '01']);
+        \App\Models\WebUsuario::where('usuario_codigo', 'tecnico1')->update(['usuario_delegacion' => '01']);
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+
+        $this->assertSame([], $this->web()->getJson('/api/web/informes/filtros?cliente='.VeolabWebInformes::id(['02', 'C00050']))
+            ->assertOk()->json('puntos'));
+        $this->assertSame(['Pozo propio'], array_column($this->web()
+            ->getJson('/api/web/informes/filtros?cliente='.VeolabWebInformes::id(['01', 'C00051']))->json('puntos'), 'nombre'));
+    }
+
     public function test_un_cliente_ve_tambien_los_analisis_e_informes_de_sus_subclientes(): void
     {
         $db = DB::connection('dynamic');

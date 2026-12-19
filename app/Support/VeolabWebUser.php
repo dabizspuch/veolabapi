@@ -137,7 +137,7 @@ class VeolabWebUser
         if ($cuenta->exists && $cuenta->email !== $email) {
             $cuenta->password = null;
             $cuenta->setRememberToken(Str::random(60));
-            WebEnlace::where('web_usuario_id', $cuenta->id)->whereNull('usado')->delete();
+            WebEnlace::anularPendientes($cuenta);
         }
         $cuenta->email = $email;
         $cuenta->save();
