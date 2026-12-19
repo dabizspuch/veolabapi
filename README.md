@@ -384,19 +384,23 @@ observaciones de la recogida. `--borrar` las quita, con las operaciones de las t
 Para el personal (nunca clientes) con `LAB_RES` en el perfil (si no, `403`). Los especiales limitan
 lo que se ve como en Resultados de Veolab: 1 o 3 todas las operaciones, 2 o 4 las técnicas vinculadas
 al empleado del usuario (`LABRES.EMP2`), 5 o 6 las de las secciones de los departamentos de sus
-puestos (o sin departamento); además, la delegación del usuario, los estados del perfil
+puestos (sin ninguno, solo las secciones sin departamento); además, la delegación del usuario, los estados del perfil
 (`PERNESD`/`PERNESH`) y nunca las anuladas. Una fila es una técnica de una operación; «pendiente»,
 estado < 5 con alguna celda activa, editable, no casilla y vacía. El cálculo es el de
 `ResultadoController` (fórmulas, rangos, marcas, fechas, estado): la web nunca calcula. Como en
 FichaResultados, un usuario con delegación solo escribe en las operaciones de su delegación (las
-comunes las ve, pero `editable: false` y `bloqueo` con el motivo).
+comunes las ve, pero `editable: false` y `bloqueo` con el motivo). Tampoco se escribe en una
+operación con un informe validado o pendiente con alguna firma aplicada (con acceso por
+departamento, la de uno de sus departamentos o la total), ni en un parámetro que FichaResultados
+deja en rojo al abrirla: gráfico de control en error (módulo CDC), equipos vencidos con
+«Bloquear» (módulo ALM) o analista sin autorización vigente con «Bloquear» (`bloqueo_parametro`).
 
 | Método | Ruta | Qué hace |
 |---|---|---|
 | `GET` | `/api/web/resultados/filtros?seccion&recepcion` | La lista de trabajo: `escribe`, `alcance` (todas, vinculadas, departamento), `pendientes`, `estados` (`{desde, hasta}` del perfil, PERNESD/PERNESH, que también limitan lo que ve; null sin límite), `parametros` `[{id, nombre, pendientes, icono, acreditado}]` de todo lo que ve con la sección y la recepción (`hoy`, `semana`: últimos 7 días) elegidas, y `secciones` `[{id, nombre, pendientes, icono}]`. `icono` es `LABSEC.SECNICO` (0-16, la bola de color de la sección en Veolab); `acreditado`, si tiene `RESDACR` (la medalla). Las filas de la hoja llevan igual `seccion_icono` y `acreditado`. |
 | `GET` | `/api/web/resultados/muestras?seccion&recepcion&desde` | `{muestras, siguiente}`: las muestras con algo pendiente, cada una con `pendientes` (parámetros que le faltan), para elegirlas de una lista; tandas de 50, de la recepción más antigua a la más reciente. |
 | `GET` | `/api/web/resultados/buscar?texto=` | `muestras [{id, codigo, cliente, descripcion, referencia, recepcion}]` que ve por número (`26-67` o `67`), etiqueta, referencia, descripción o cliente; las 20 más recientes. |
-| `GET` | `/api/web/resultados/hoja?parametro&seccion&recepcion&lote&operacion&todas&desde` | `{filas, hay_mas, siguiente, lote}`: una tanda de 50, de la recepción más antigua a la más reciente (`desde` = `siguiente` para la próxima). `lote`: ids de operación separados por comas (50 como mucho), y en la respuesta esas muestras aunque no tengan filas. Solo lo pendiente salvo `todas`; `operacion` (una, de antes) incluye lo hecho. Cada fila: `operacion`, `parametro`, `seccion`, `inicio`, `fin`, `analista`, `observaciones`, `editable`, `bloqueo` (informe validado o firmado) y `celdas [{letra, titulo, tipo (numero, texto, fecha, hora, casilla), valor, marcada, editable, formula, opciones, predeterminado, marca, grabado}]` (solo las visibles en resultados). |
+| `GET` | `/api/web/resultados/hoja?parametro&seccion&recepcion&lote&operacion&todas&desde` | `{filas, hay_mas, siguiente, lote}`: una tanda de 50, de la recepción más antigua a la más reciente (`desde` = `siguiente` para la próxima). `lote`: ids de operación separados por comas (50 como mucho), y en la respuesta esas muestras aunque no tengan filas. Solo lo pendiente salvo `todas`; `operacion` (una, de antes) incluye lo hecho. Cada fila: `operacion`, `parametro`, `seccion`, `inicio`, `fin`, `analista`, `observaciones`, `editable`, `bloqueo` (de la operación: delegación, informe validado o firmado), `bloqueo_parametro` (solo de ese parámetro: carta, equipos o autorización) y `celdas [{letra, titulo, tipo (numero, texto, fecha, hora, casilla), valor, marcada, editable, formula, opciones, predeterminado, marca, grabado}]` (solo las visibles en resultados). |
 | `GET` | `/api/web/resultados/opciones` | Lo que ofrece el detalle de una fila: `marcas [{id, nombre, color, fondo, estilo, sustituye}]` (LABMAR sin dar de baja, comunes o de la delegación del usuario), `analistas [{id, nombre}]` (GRHEMP con `EMPBANA` y sin baja, igual) e `historial` (acceso a `ACC_AUD`). |
 | `GET` | `/api/web/resultados/historial?fila=` | «Ver modificaciones»: `cambios [{fecha, quien, campo (resultado, inicio, fin, analista, observaciones, otro), letra, titulo, valor, anterior}]` de `ACCAUD` (tabla `LABRES`, fila «operación técnica [columna]»), el más reciente primero, 200 como mucho. Exige `ACC_AUD`; 404 sin él o si no ve la fila. Solo hay lo que Veolab audita (nivel 3). |
 | `GET` | `/api/web/resultados/lectura?codigo=` | `{operacion}`: la operación de una etiqueta leída o de un número tecleado; 404 si no es exactamente una de las que ve. |
@@ -721,7 +725,7 @@ El trabajo diario del laboratorio: operaciones (muestras), sus resultados, lotes
 - Si un servicio está varias veces en el presupuesto de la operación (con técnicas o precios distintos), `servicios: [{ "codigo": "160", "linea_presupuesto": 25 }]` elige la línea: su `codigo` en las `lineas` de `GET /presupuestos`. Se toman el precio de esa línea y solo las técnicas que tiene debajo. Sin `linea_presupuesto` se comporta como Veolab: precio de la primera línea del servicio y técnicas de todas ellas. Un servicio solo puede estar una vez en la operación: se crea una operación por línea.
 - Los campos autodefinibles van como `"autodefinibles": {"Nombre": valor}`, por nombre.
 - Desde Veolab 3: campos de recolección (`fecha_elaboracion`, `fecha_caducidad`, `cloro_libre`, `ph`, `conductividad`, `condiciones_recepcion`, `informacion_cliente`, `pedido`, `transporte`, `conservacion`) en operaciones y planificaciones, comercial de la planificación (heredado del presupuesto) y valores predeterminados y fórmulas de autodefinibles y campos, como en las fichas de Veolab.
-- Una operación en un informe validado o firmado no se modifica.
+- Una operación en un informe validado, o pendiente con alguna firma aplicada (de un departamento o la total), no se modifica.
 - Resultados: `PUT /resultados` con los valores por letra de columna. La API aplica el formato de la columna, calcula las fórmulas, asigna las marcas por rangos y actualiza fechas, estado y dictamen como la ficha de resultados de Veolab.
 - Los números de los resultados se aceptan como número JSON o como texto con coma o punto, y se guardan con el separador decimal del laboratorio.
 - Planificaciones: sin fecha, fecha única o periódica (`repeticion`). Con aviso, la API crea el evento de agenda para los usuarios con acceso a planificaciones.

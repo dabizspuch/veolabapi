@@ -9,6 +9,7 @@ use App\Support\VeolabAuthorizations;
 use App\Support\VeolabCodes;
 use App\Support\VeolabControlCharts;
 use App\Support\VeolabFormat;
+use App\Support\VeolabFirmas;
 use App\Support\VeolabFormulas;
 use App\Support\VeolabLicense;
 use App\Support\VeolabResults;
@@ -245,9 +246,10 @@ class ResultadoController extends BaseController
      * Valida el cuerpo del PUT y lo aplica a la operación: con $grabar, en una transacción con la
      * operación bloqueada; sin él, solo calcula lo que quedaría (Veolab Web lo usa para enseñar
      * fórmulas, marcas y avisos mientras se teclea). null si la operación no existe; lanza
-     * ValidationException o BusinessRuleException como el PUT.
+     * ValidationException o BusinessRuleException como el PUT. $departamentosFirma: las firmas
+     * que bloquean con acceso por departamento (null, cualquiera; ver VeolabFirmas).
      */
-    public function aplicar(array $operation, array $body, bool $grabar = true): ?array
+    public function aplicar(array $operation, array $body, bool $grabar = true, ?array $departamentosFirma = null): ?array
     {
         $rules = [
             'tecnicas'            => 'nullable|array',
@@ -284,7 +286,7 @@ class ResultadoController extends BaseController
 
                 return null;
             }
-            $this->assertReportsNotValidated($operation);
+            $this->assertReportsNotValidated($operation, $departamentosFirma);
             $data = $this->save($operation, $current, $body);
             $db->commit();
 
@@ -1008,13 +1010,13 @@ class ResultadoController extends BaseController
     }
 
     /**
-     * InformesSinValidar (acceso a todas las operaciones): no se graba si algún
-     * informe de la operación (no histórico) está validado o, estando
-     * pendiente, tiene la firma total aplicada.
+     * InformesSinValidar: no se graba si algún informe de la operación (no
+     * histórico ni sustituido) está validado o, estando pendiente, tiene
+     * alguna firma aplicada (con acceso por departamento, la de uno de sus
+     * departamentos o la total; VeolabFirmas).
      */
-    private function assertReportsNotValidated(array $operation): void
+    private function assertReportsNotValidated(array $operation, ?array $departamentosFirma = null): void
     {
-        $db = DB::connection('dynamic');
         $reports = $this->reports($operation);
 
         foreach ($reports as $report) {
@@ -1022,12 +1024,7 @@ class ResultadoController extends BaseController
                 throw new BusinessRuleException('La operación está en un informe validado y sus resultados no pueden modificarse');
             }
             if ($report->INFCVAL !== 'R') {
-                $signed = $db->table('LABFIR')
-                    ->where('INF3DEL', $report->DEL3COD)->where('INF3SER', $report->INF1SER)->where('INF3COD', $report->INF1COD)
-                    ->whereNotNull('FIRDFEC')->where('FIRBVAL', 'T')
-                    ->where('DEP3DEL', '')->where('DEP3COD', 0)
-                    ->exists();
-                if ($signed) {
+                if (VeolabFirmas::bloquean((string) $report->DEL3COD, (string) $report->INF1SER, (int) $report->INF1COD, $departamentosFirma)) {
                     throw new BusinessRuleException('La operación está en un informe firmado y sus resultados no pueden modificarse');
                 }
             }

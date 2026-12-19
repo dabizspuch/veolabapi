@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Http\Controllers\ResultadoController;
 use App\Support\VeolabAudit;
+use App\Support\VeolabAuthorizations;
 use App\Support\VeolabResults;
 use App\Support\VeolabVersion;
 use App\Support\VeolabWebInformes;
@@ -38,6 +39,8 @@ class WebResultadosTest extends TestCase
     protected function tearDown(): void
     {
         VeolabVersion::forget();
+        VeolabAuthorizations::forget();
+        (new \ReflectionProperty(VeolabAuthorizations::class, 'available'))->setValue(null, []);
         $this->cerrarLaboratorioWeb();
         parent::tearDown();
     }
@@ -45,7 +48,7 @@ class WebResultadosTest extends TestCase
     private function crearTablas(): void
     {
         $tablas = [
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST'], 'd' => ['OPETREP']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD', 'OPENEST'], 'd' => ['OPETREP', 'OPEDINI']],
             'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL'],
                 'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],
             'LABCOR' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORCTI2', 'CORCTI3', 'CORBACT', 'CORBEDI', 'CORBRES', 'MAR2DEL'],
@@ -146,11 +149,15 @@ class WebResultadosTest extends TestCase
 
             public array $actores = [];
 
+            /** Departamentos cuyas firmas bloquean en cada petición (null: cualquiera) */
+            public array $firmas = [];
+
             public $respuesta;
 
-            public function aplicar(array $op, array $cuerpo, bool $grabar = true): ?array
+            public function aplicar(array $op, array $cuerpo, bool $grabar = true, ?array $departamentosFirma = null): ?array
             {
                 $this->peticiones[] = [$op, $cuerpo, $grabar];
+                $this->firmas[] = $departamentosFirma;
                 $this->actores[] = (new \ReflectionProperty(VeolabAudit::class, 'actor'))->getValue();
 
                 return ($this->respuesta)($op, $cuerpo, $grabar);
@@ -272,6 +279,96 @@ class WebResultadosTest extends TestCase
         $db->table('GRHEYC')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'CAR3DEL' => '', 'CAR3COD' => 1]);
         $filas = $this->web()->getJson('/api/web/resultados/hoja')->json('filas');
         $this->assertSame(['Olor'], array_column(array_column($filas, 'parametro'), 'nombre'));
+
+        // Las secciones sin departamento no son de quien tiene departamentos (FichaResultados)...
+        $db->table('LABSEC')->insert(['DEL3COD' => '', 'SEC1COD' => 3, 'SECCDES' => 'General', 'DEP2DEL' => '', 'DEP2COD' => 0, 'SECNICO' => 0]);
+        $db->table('LABRES')->where('TEC3COD', 'FE')->update(['SEC2COD' => 3]);
+        $filas = $this->web()->getJson('/api/web/resultados/hoja?todas=1')->json('filas');
+        $this->assertSame(['Olor'], array_column(array_column($filas, 'parametro'), 'nombre'));
+        // ...sino de quien no tiene ninguno, que solo ve esas
+        $db->table('GRHEYC')->delete();
+        $filas = $this->web()->getJson('/api/web/resultados/hoja?todas=1')->json('filas');
+        $this->assertSame(['Hierro'], array_column(array_column($filas, 'parametro'), 'nombre'));
+    }
+
+    public function test_las_firmas_de_un_departamento_tambien_bloquean(): void
+    {
+        $motor = $this->motor();
+        $db = DB::connection('dynamic');
+        // Informe pendiente de la operación 2 con la firma de Fisicoquímica (departamento 3) aplicada
+        $db->table('LABINF')->insert(['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 1, 'INFCVAL' => 'P', 'INFBSUS' => 'F']);
+        $db->table('LABIYO')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 2, 'INF3DEL' => '', 'INF3SER' => '', 'INF3COD' => 1, 'IYOBHIS' => 'F']);
+        $db->table('LABFIR')->insert(['INF3DEL' => '', 'INF3SER' => '', 'INF3COD' => 1, 'FIRBVAL' => 'T', 'DEP3DEL' => '', 'DEP3COD' => 3,
+            'FIRDFEC' => '2026-12-18 10:00:00']);
+        $hoja = fn () => $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(2))->json('filas');
+        $guardar = fn () => $this->web()->postJson('/api/web/resultados/guardar', ['operaciones' => [[
+            'id' => $this->idOperacion(2), 'tecnicas' => [['tecnica' => $this->idTecnica('OL'), 'valores' => ['A' => 'Normal'], 'originales' => ['A' => '']]],
+        ]]]);
+
+        // Con acceso a todas: cualquier firma aplicada bloquea
+        $this->entrarTecnico()->assertOk();
+        $this->assertSame([false, 'La operación está en un informe firmado y sus resultados no pueden modificarse'],
+            [$hoja()[0]['editable'], $hoja()[0]['bloqueo']]);
+        $guardar()->assertOk()->assertJsonPath('operaciones.0.error', 'La operación está en un informe firmado y sus resultados no pueden modificarse');
+        $this->assertSame([], $motor->peticiones);
+
+        // Por departamento (Microbiología, el 4): la firma de otro departamento no bloquea, y el motor lo sabe
+        $db->table('ACCPYF')->where('FUN3COD', 'LAB_RES')->update(['PYFNACC' => 3 | (4 << 4)]);
+        $db->table('GRHCAR')->insert(['DEL3COD' => '', 'CAR1COD' => 1, 'DEP2DEL' => '', 'DEP2COD' => 4]);
+        $db->table('GRHEYC')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'CAR3DEL' => '', 'CAR3COD' => 1]);
+        $this->assertSame([true, null], [$hoja()[0]['editable'], $hoja()[0]['bloqueo']]);
+        $guardar()->assertOk()->assertJsonPath('operaciones.0.guardada', true);
+        $this->assertSame([[['', 4]]], $motor->firmas);
+
+        // La de su departamento sí
+        $db->table('LABFIR')->update(['DEP3COD' => 4]);
+        $this->assertFalse($hoja()[0]['editable']);
+    }
+
+    public function test_analista_sin_autorizacion_vigente_bloquea_el_parametro(): void
+    {
+        $this->motor();
+        $db = DB::connection('dynamic');
+        Schema::connection('dynamic')->create('LABCON', function (Blueprint $t) {
+            $t->integer('CON1COD')->nullable();
+            $t->string('CONCAUT')->nullable();
+        });
+        Schema::connection('dynamic')->create('LABTEC', function (Blueprint $t) {
+            $t->string('DEL3COD')->nullable();
+            $t->string('TEC1COD')->nullable();
+            $t->dateTime('TECDACR')->nullable();
+        });
+        Schema::connection('dynamic')->create('GRHAUT', function (Blueprint $t) {
+            $t->string('EMP3DEL')->nullable();
+            $t->integer('EMP3COD')->nullable();
+            $t->string('TEC3DEL')->nullable();
+            $t->string('TEC3COD')->nullable();
+            $t->string('AUTCEST')->nullable();
+            $t->dateTime('AUTDCAD')->nullable();
+        });
+        // Las autorizaciones son de Veolab 3
+        Schema::connection('dynamic')->table('ACCPAR', fn (Blueprint $t) => $t->string('PARCVBD')->nullable());
+        $db->table('ACCPAR')->update(['PARCVBD' => '3.0']);
+        VeolabVersion::forget();
+        VeolabAuthorizations::forget();
+        // Si hay tablas de autorizaciones se recuerda por base de datos (la de otros tests no tenía)
+        (new \ReflectionProperty(VeolabAuthorizations::class, 'available'))->setValue(null, []);
+        $db->table('LABCON')->insert(['CON1COD' => 1, 'CONCAUT' => 'B']);
+        $db->table('LABTEC')->insert(['DEL3COD' => '', 'TEC1COD' => 'PH', 'TECDACR' => '2020-01-01 00:00:00']);
+        // Marta (7) tenía autorización para el pH, caducada antes del inicio del análisis
+        $db->table('GRHAUT')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'TEC3DEL' => '', 'TEC3COD' => 'PH', 'AUTCEST' => 'A', 'AUTDCAD' => '2026-12-01 00:00:00']);
+        $db->table('LABOPE')->update(['OPEDINI' => '2026-12-10 00:00:00']);
+
+        $this->entrarTecnico()->assertOk();
+        $filas = collect($this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->json('filas'))->keyBy('parametro.nombre');
+        $this->assertSame([false, null, 'El analista no tiene autorización vigente para este parámetro en la fecha del análisis'],
+            [$filas['pH']['editable'], $filas['pH']['bloqueo'], $filas['pH']['bloqueo_parametro']]);
+        // Hierro no es acreditado y lo analiza Luis: se puede editar
+        $this->assertSame([true, null], [$filas['Hierro']['editable'], $filas['Hierro']['bloqueo_parametro']]);
+
+        // Con «Avisar», no bloquea (el motor avisa al grabar)
+        $db->table('LABCON')->update(['CONCAUT' => 'A']);
+        $this->assertTrue($this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->json('filas.0.editable'));
     }
 
     public function test_calcular_devuelve_como_quedarian_las_filas(): void

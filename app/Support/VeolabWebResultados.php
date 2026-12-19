@@ -131,13 +131,17 @@ class VeolabWebResultados
                 $q->where('RES.EMP2DEL', $ctx['empleado'][0])->where('RES.EMP2COD', $ctx['empleado'][1]);
             }
         } elseif ($ctx['alcance'] === 'departamento') {
-            // Las secciones de sus departamentos y las que no son de ninguno (FichaResultados)
-            $q->where(function ($w) use ($ctx) {
-                $w->whereNull('SEC.DEP2COD')->orWhere('SEC.DEP2COD', 0);
-                foreach ($ctx['departamentos'] as [$del, $cod]) {
-                    $w->orWhere(fn ($o) => $o->where('SEC.DEP2DEL', $del)->where('SEC.DEP2COD', $cod));
-                }
-            });
+            // FichaResultados: las secciones de sus departamentos; sin ninguno (sin cargo o cargos sin
+            // departamento), solo las secciones que no son de ningún departamento
+            if ($ctx['departamentos'] === []) {
+                $q->where(fn ($w) => $w->whereNull('SEC.DEP2COD')->orWhere('SEC.DEP2COD', 0));
+            } else {
+                $q->where(function ($w) use ($ctx) {
+                    foreach ($ctx['departamentos'] as [$del, $cod]) {
+                        $w->orWhere(fn ($o) => $o->where('SEC.DEP2DEL', $del)->where('SEC.DEP2COD', $cod));
+                    }
+                });
+            }
         }
 
         return $q;
@@ -606,7 +610,7 @@ class VeolabWebResultados
         $cuerpo = ['tecnicas' => $lineas, 'usuario_delegacion' => $ctx['usuario'][0], 'usuario_codigo' => $ctx['usuario'][1]];
         try {
             if ($grabar) {
-                $bloqueo = self::ajena($ctx, $op) ? 'delegacion' : (self::bloqueos([$op])[self::clave($op)] ?? null);
+                $bloqueo = self::ajena($ctx, $op) ? 'delegacion' : (self::bloqueos($ctx, [$op])[self::clave($op)] ?? null);
                 if ($bloqueo !== null) {
                     throw new BusinessRuleException(self::textoBloqueo($bloqueo));
                 }
@@ -617,7 +621,7 @@ class VeolabWebResultados
             }
             VeolabAudit::actingAs($ctx['actor']);
             try {
-                $datos = $motor->aplicar($op, $cuerpo, $grabar);
+                $datos = $motor->aplicar($op, $cuerpo, $grabar, self::departamentosFirma($ctx));
             } finally {
                 VeolabAudit::actingAs(null);
             }
@@ -736,7 +740,7 @@ class VeolabWebResultados
 
     private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
         'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES', 'SEC.SECNICO', 'RES.RESDACR',
-        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP'];
+        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI'];
 
     /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
     private static function filasDe(array $ctx, array $op, array $visibles, ?array $rejilla): array
@@ -786,7 +790,8 @@ class VeolabWebResultados
         $empleados = self::nombres('GRHEMP', 'EMP1COD', 'EMPCNOM', array_merge(
             array_map(fn ($t) => [(string) $t->EMP2DEL, (int) $t->EMP2COD], $tecnicas),
             array_map(fn ($c) => [(string) ($c['EMP2DEL'] ?? ''), (int) ($c['EMP2COD'] ?? 0)], array_values($rejilla['cambios'] ?? []))));
-        $bloqueos = self::bloqueos($ops);
+        $bloqueos = self::bloqueos($ctx, $ops);
+        $bloqueosParametro = self::bloqueosParametro($ctx, $tecnicas);
 
         $out = [];
         foreach ($tecnicas as $t) {
@@ -797,6 +802,7 @@ class VeolabWebResultados
             $campo = fn (string $c) => array_key_exists($c, $cambios) ? $cambios[$c] : $t->{$c};
             $analista = [(string) ($campo('EMP2DEL') ?? ''), (int) ($campo('EMP2COD') ?? 0)];
             $bloqueo = self::ajena($ctx, $op) ? 'delegacion' : ($bloqueos[self::clave($op)] ?? null);
+            $bloqueoParametro = $bloqueosParametro[self::clave([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD])] ?? null;
 
             $out[] = [
                 'id' => self::id([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD]),
@@ -823,8 +829,10 @@ class VeolabWebResultados
                 'analista' => $analista[1] > 0 ? ($empleados[self::clave($analista)] ?? null) : null,
                 'analista_id' => $analista[1] > 0 ? self::id($analista) : null,
                 'observaciones' => self::texto($campo('RESCOBS')),
-                'editable' => $ctx['escribe'] && $bloqueo === null,
+                'editable' => $ctx['escribe'] && $bloqueo === null && $bloqueoParametro === null,
                 'bloqueo' => $bloqueo === null ? null : self::textoBloqueo($bloqueo),
+                // Lo que bloquea solo este parámetro, como la fila en rojo de FichaResultados
+                'bloqueo_parametro' => $bloqueoParametro,
                 'celdas' => array_values(array_map(function ($c) use ($calculadas, $marcas) {
                     $calculada = $calculadas[(int) $c->COR1COD] ?? null;
                     $valor = $calculada !== null ? $calculada['value'] : (string) ($c->CORCVAL ?? '');
@@ -860,9 +868,10 @@ class VeolabWebResultados
 
     /**
      * Operaciones cuyos resultados no se pueden cambiar (InformesSinValidar): en un informe (no
-     * histórico ni sustituido) validado, o pendiente con la firma total. clave => 'validado'|'firmado'.
+     * histórico ni sustituido) validado, o pendiente con alguna firma aplicada: cualquiera, o con
+     * acceso por departamento, la de uno de sus departamentos o la total. clave => 'validado'|'firmado'.
      */
-    private static function bloqueos(array $ops): array
+    private static function bloqueos(array $ctx, array $ops): array
     {
         $db = DB::connection('dynamic');
         if ($ops === [] || ! VeolabEsquema::tieneTabla('LABIYO')) {
@@ -883,13 +892,70 @@ class VeolabWebResultados
             if ($i->INFCVAL === 'V') {
                 $out[$clave] = 'validado';
             } elseif ($i->INFCVAL !== 'R' && ! isset($out[$clave]) && VeolabEsquema::tieneTabla('LABFIR')
-                && $db->table('LABFIR')->where('INF3DEL', $i->DEL3COD)->where('INF3SER', $i->INF1SER)->where('INF3COD', $i->INF1COD)
-                    ->whereNotNull('FIRDFEC')->where('FIRBVAL', 'T')->where('DEP3DEL', '')->where('DEP3COD', 0)->exists()) {
+                && VeolabFirmas::bloquean($i->DEL3COD, (string) $i->INF1SER, (int) $i->INF1COD, self::departamentosFirma($ctx))) {
                 $out[$clave] = 'firmado';
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Parámetros que FichaResultados deja en rojo y sin admitir resultados al abrirla (el motor
+     * tampoco los graba): con el módulo CDC, gráfico de control en error (RevisarBloqueosCartas);
+     * con el módulo ALM y «Bloquear», equipos vencidos o fuera de uso en la fecha del análisis
+     * (RevisarEquiposVencidos); con «Bloquear», analista de una técnica acreditada con su
+     * autorización registrada y no vigente (RevisarAutorizaciones). La fecha, la de inicio de la
+     * operación o hoy. clave de operación y técnica => texto.
+     */
+    private static function bloqueosParametro(array $ctx, array $tecnicas): array
+    {
+        $db = DB::connection('dynamic');
+        $cartas = VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'CDC');
+        $equipos = VeolabStock::expiredEquipmentMode() === VeolabStock::VENCIDOS_BLOQUEAR;
+        $autorizaciones = VeolabAuthorizations::available()
+            && (string) $db->table('LABCON')->where('CON1COD', 1)->value('CONCAUT') === VeolabAuthorizations::BLOQUEAR;
+        if (! $cartas && ! $equipos && ! $autorizaciones) {
+            return [];
+        }
+
+        $vencidos = [];
+        $acreditadas = [];
+        $out = [];
+        foreach ($tecnicas as $t) {
+            $op = [(string) $t->OPE3DEL, (string) $t->OPE3SER, (int) $t->OPE3COD];
+            [$tecDel, $tecCod] = [(string) $t->TEC3DEL, (string) $t->TEC3COD];
+            $tec = VeolabResults::key($tecDel, $tecCod);
+            $fecha = $t->OPEDINI ? substr((string) $t->OPEDINI, 0, 10) : date('Y-m-d');
+            $texto = null;
+            if ($cartas && VeolabControlCharts::blocked($tecDel, $tecCod, $op, $ctx['usuario'][0])) {
+                $texto = 'El gráfico de control del parámetro está en error: hay que corregirlo antes de grabar sus resultados';
+            }
+            if ($texto === null && $equipos) {
+                $vencidos[self::clave($op)] ??= VeolabStock::expiredEquipment($op[0], $op[1], $op[2], $fecha);
+                if (isset($vencidos[self::clave($op)][$tec])) {
+                    $texto = 'Usa equipos vencidos o fuera de uso en la fecha del análisis: '.implode('; ', $vencidos[self::clave($op)][$tec]);
+                }
+            }
+            if ($texto === null && $autorizaciones && (int) $t->EMP2COD > 0) {
+                $acreditadas[$tec] ??= $db->table('LABTEC')->where('DEL3COD', $tecDel)->where('TEC1COD', $tecCod)
+                    ->whereNotNull('TECDACR')->exists();
+                if ($acreditadas[$tec] && VeolabAuthorizations::notAuthorized((string) $t->EMP2DEL, (int) $t->EMP2COD, $tecDel, $tecCod, $fecha)) {
+                    $texto = 'El analista no tiene autorización vigente para este parámetro en la fecha del análisis';
+                }
+            }
+            if ($texto !== null) {
+                $out[self::clave([$op[0], $op[1], $op[2], $tecDel, $tecCod])] = $texto;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Departamentos cuyas firmas bloquean (además de la total) o null si bloquea cualquiera. */
+    private static function departamentosFirma(array $ctx): ?array
+    {
+        return $ctx['alcance'] === 'departamento' ? $ctx['departamentos'] : null;
     }
 
     private static function textoBloqueo(string $bloqueo): string
