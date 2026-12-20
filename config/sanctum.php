@@ -48,6 +48,9 @@ return [
     |
     */
 
+    // Veolab: la ruta /sanctum/csrf-cookie se define en routes/web.php, con límite de peticiones
+    'routes' => false,
+
     // Veolab: 30 días por defecto (SANCTUM_EXPIRATION en minutos; vacío = sin caducidad).
     'expiration' => env('SANCTUM_EXPIRATION', 43200) ?: null,
 

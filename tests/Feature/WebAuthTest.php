@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Mail\WebContrasenaMail;
 use App\Mail\WebEnlaceMail;
+use App\Models\WebPush;
 use App\Models\User;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
@@ -184,12 +186,22 @@ class WebAuthTest extends TestCase
 
     public function test_las_lecturas_no_necesitan_origen_y_las_escrituras_si(): void
     {
-        // «Ver PDF» en otra pestaña, recargado o desde un marcador llega sin Origin ni Referer.
-        $this->entrar()->assertOk();
+        // «Ver PDF» en otra pestaña, recargado o desde un marcador llega sin Origin ni Referer,
+        // pero con la cookie de sesión.
+        $cookie = $this->entrar()->assertOk()->getCookie((string) config('session.cookie'), false);
         $this->flushHeaders();
+        $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue());
         $this->getJson('/api/web/me')->assertOk();
         $this->postJson('/api/web/logout')->assertUnauthorized();
         $this->web()->getJson('/api/web/me')->assertOk();
+    }
+
+    public function test_sin_origen_ni_cookie_no_se_abre_sesion(): void
+    {
+        // Un bot que pide sin cookie no crea una sesión en cada petición
+        $this->entrar()->assertOk();
+        $this->flushHeaders();
+        $this->getJson('/api/web/me')->assertUnauthorized();
     }
 
     public function test_la_sesion_web_no_da_acceso_a_la_api_v2(): void
@@ -267,6 +279,21 @@ class WebAuthTest extends TestCase
 
         $this->web()->postJson('/api/web/logout')->assertNoContent();
         $this->web()->postJson('/api/web/enlace/verificar', ['token' => $pendiente])->assertUnauthorized();
+    }
+
+    public function test_cambiar_la_contrasena_quita_los_avisos_de_otros_dispositivos_y_lo_avisa(): void
+    {
+        Mail::fake();
+        $cuenta = WebUsuario::where('email', 'cliente@ejemplo.com')->first();
+        foreach (['https://fcm.googleapis.com/fcm/send/este', 'https://fcm.googleapis.com/fcm/send/otro'] as $endpoint) {
+            WebPush::create(['web_usuario_id' => $cuenta->id, 'endpoint' => $endpoint, 'endpoint_hash' => WebPush::hash($endpoint), 'p256dh' => 'p', 'auth' => 'a']);
+        }
+        $this->entrar()->assertOk();
+        $this->web()->putJson('/api/web/contrasena', ['actual' => 'clave-correcta-1', 'nueva' => 'nueva-clave-2026',
+            'push' => 'https://fcm.googleapis.com/fcm/send/este'])->assertNoContent();
+        $this->assertSame(['https://fcm.googleapis.com/fcm/send/este'], WebPush::where('web_usuario_id', $cuenta->id)->pluck('endpoint')->all());
+        app()->terminate();
+        Mail::assertSent(WebContrasenaMail::class, fn ($m) => $m->hasTo('cliente@ejemplo.com'));
     }
 
     public function test_primera_contrasena_sin_la_actual_y_cambio_con_ella(): void

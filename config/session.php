@@ -34,7 +34,9 @@ return [
 
     'lifetime' => env('SESSION_LIFETIME', 120),
 
-    'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
+    // Veolab Web: sin «Mantener la sesión iniciada» la sesión acaba al cerrar el navegador
+    // (equipos compartidos); con ella, lo que dura es la cookie de recordar.
+    'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', true),
 
     /*
     |--------------------------------------------------------------------------

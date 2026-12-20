@@ -27,9 +27,12 @@ class AppServiceProvider extends ServiceProvider
     {
         // Login: 5 intentos por minuto por laboratorio e IP, y 20 por IP
         // (el token da acceso total al laboratorio).
+        // Y 30 por hora a un mismo laboratorio desde cualquier IP: sin él, con muchas IP se
+        // prueban muchas contraseñas contra un laboratorio.
         RateLimiter::for('login', fn (Request $request) => [
             Limit::perMinute(5)->by(mb_strtolower((string) $request->input('name')).'|'.$request->ip()),
             Limit::perMinute(20)->by($request->ip()),
+            Limit::perHour(30)->by('laboratorio|'.(is_string($n = $request->input('name')) ? mb_strtolower(trim($n)) : '')),
         ]);
 
         // Veolab Web: 5 intentos por minuto por email e IP, 20 por IP y 30 por hora a una misma cuenta
@@ -47,11 +50,24 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinutes(15, 10)->by('ip|'.$request->ip()),
         ]);
         RateLimiter::for('web-enlace-verificar', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));
+        // Cambio de contraseña, por cuenta (no lleva email: con web-login todas las cuentas
+        // compartirían el mismo contador)
+        RateLimiter::for('web-contrasena', fn (Request $request) => Limit::perHour(10)
+            ->by('contrasena|'.(Auth::guard('web_usuario')->id() ?? $request->ip())));
+        // Cookie CSRF: la pide la web al cargar; sin tope, un bot llenaría la tabla de sesiones
+        RateLimiter::for('csrf-cookie', fn (Request $request) => Limit::perMinute(60)->by($request->ip()));
 
         // Con sesión de Veolab Web, por cuenta: el throttle:n,m de Laravel cuenta por IP cuando
         // $request->user() está vacío (lo está: la sesión web es de otro guard), y en una oficina
         // todos salen por la misma IP.
         $cuentaWeb = fn (Request $request) => 'cuenta|'.(Auth::guard('web_usuario')->id() ?? $request->ip());
+        // Todo /api/web, por cuenta: muy por encima del uso normal (la hoja de resultados calcula al
+        // salir de cada casilla), pero frena un script que descargue o consulte sin parar
+        RateLimiter::for('web-general', fn (Request $request) => Limit::perMinute(600)->by('general|'.$cuentaWeb($request)));
+        // PDF, documentos, firmas, actas y fotos sueltos
+        RateLimiter::for('web-descargas', fn (Request $request) => Limit::perMinute(120)->by('descargas|'.$cuentaWeb($request)));
+        // Subida de fotos de muestreo (hasta 8 MB cada una): la cola del dispositivo reintenta tras un 429
+        RateLimiter::for('web-fotos', fn (Request $request) => Limit::perMinute(40)->by('fotos|'.$cuentaWeb($request)));
         RateLimiter::for('web-exportar', fn (Request $request) => Limit::perMinute(10)->by($cuentaWeb($request)));
         RateLimiter::for('web-pdfs', fn (Request $request) => Limit::perMinute(5)->by($cuentaWeb($request)));
         RateLimiter::for('web-push', fn (Request $request) => Limit::perMinute(30)->by($cuentaWeb($request)));

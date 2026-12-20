@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Http\Middleware\WebSesion;
+use App\Mail\WebContrasenaMail;
 use App\Mail\WebEnlaceMail;
+use App\Models\WebPush;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
 use App\Support\ServerError;
@@ -165,7 +167,10 @@ class WebAuthController extends Controller
         $pideActual = $cuenta->password !== null && ! self::entroConEnlace($request);
         $validator = Validator::make($request->all(), [
             'actual' => $pideActual ? 'required|string' : 'nullable|string',
-            'nueva'  => ['required', 'string', 'max:255', Password::min(10)->letters()->numbers()],
+            // bcrypt solo tiene en cuenta los primeros 72 bytes: más largas darían una falsa seguridad
+            'nueva'  => ['required', 'string', 'max:72', Password::min(10)->letters()->numbers()],
+            // Suscripción a avisos de este dispositivo, que se conserva (las de los demás se borran)
+            'push'   => 'nullable|string|max:500',
         ]);
         if ($validator->fails()) {
             return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
@@ -174,6 +179,7 @@ class WebAuthController extends Controller
             return response()->json(['message' => 'Datos no válidos', 'errors' => ['actual' => ['La contraseña actual no es correcta']]], 422);
         }
 
+        $primera = $cuenta->password === null;
         $cuenta->password = $request->input('nueva');
         // Invalida las sesiones recordadas («Mantener la sesión iniciada») de otros dispositivos
         $cuenta->setRememberToken(Str::random(60));
@@ -185,6 +191,21 @@ class WebAuthController extends Controller
         $request->session()->regenerate();
         // Las demás sesiones abiertas de la cuenta se cierran en su siguiente petición (WebSesion)
         WebSesion::guardarHuella($request, $cuenta);
+        // Y sus avisos: quien tuvo la sesión un rato y activó las notificaciones en su navegador
+        // dejaría de entrar, pero seguiría recibiéndolas
+        WebPush::where('web_usuario_id', $cuenta->id)
+            ->when(is_string($request->input('push')) && $request->input('push') !== '',
+                fn ($q) => $q->where('endpoint_hash', '!=', WebPush::hash((string) $request->input('push'))))
+            ->delete();
+        // Aviso a la persona, por si no ha sido ella
+        $email = $cuenta->email;
+        defer(function () use ($email, $primera) {
+            try {
+                Mail::to($email)->send(new WebContrasenaMail($primera));
+            } catch (\Throwable $e) {
+                ServerError::log('web aviso contraseña', $e);
+            }
+        });
 
         return response()->noContent();
     }

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\CabecerasSeguridad;
 use App\Http\Middleware\VeolabCors;
 use App\Http\Middleware\WebEstado;
 use App\Support\ServerError;
@@ -43,8 +44,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // de intentos por IP serían comunes a todos. Solo se confía en las IP del propio
         // servidor (VEOLAB_PROXIES, separadas por comas); la IP real se toma de
         // X-Forwarded-For por la derecha, así que un cliente no la puede falsear.
+        // Solo X-Forwarded-For y -Proto: el host y el puerto los pondría el cliente, porque el
+        // proxy de veolab.es no los sobrescribe.
         $middleware->trustProxies(at: array_values(array_filter(array_map('trim',
-            explode(',', (string) env('VEOLAB_PROXIES', '127.0.0.1,::1'))))));
+            explode(',', (string) env('VEOLAB_PROXIES', '127.0.0.1,::1'))))),
+            headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO);
+
+        // Cabeceras de seguridad en todas las respuestas (el .htaccess de la web no cubre /api)
+        $middleware->append(CabecerasSeguridad::class);
     })
     ->withExceptions(function (Exceptions $exceptions) {
         // La API responde siempre en JSON, aunque el cliente no envíe

@@ -237,7 +237,10 @@ class WebInformeController extends Controller
      */
     private function avisosLeidos(Request $request, array $informes, ?string $operacion = null): void
     {
-        if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1) {
+        // Una página de otro sitio puede cargar el PDF con la cookie del cliente (un <img> o un
+        // enlace): eso no es que lo haya leído (como en VeolabWebInformes::marcarVistos)
+        if ((int) $request->attributes->get('web_usuario')->USUNTIP === 1
+            && $request->headers->get('Sec-Fetch-Site') !== 'cross-site') {
             $cuenta = $request->attributes->get('web_cuenta');
             VeolabWebAvisos::informesLeidos($cuenta->laboratorio_id, $informes);
             if ($operacion !== null) {

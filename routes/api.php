@@ -54,11 +54,11 @@ Route::prefix('web')->group(function () {
     Route::post('/enlace', [WebAuthController::class, 'enlace'])->middleware('throttle:web-enlace');
     Route::post('/enlace/verificar', [WebAuthController::class, 'verificarEnlace'])->middleware('throttle:web-enlace-verificar');
 
-    Route::middleware(WebSesion::class)->group(function () {
+    Route::middleware([WebSesion::class, 'throttle:web-general'])->group(function () {
         Route::post('/logout', [WebAuthController::class, 'logout'])->name('web.logout');
         Route::get('/me', [WebAuthController::class, 'me']);
         Route::get('/delegacion/logo', [WebAuthController::class, 'logo']);
-        Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-login');
+        Route::put('/contrasena', [WebAuthController::class, 'contrasena'])->middleware('throttle:web-contrasena');
         Route::post('/condiciones', [WebAuthController::class, 'aceptarCondiciones']);
 
         // Todo lo demás exige haber aceptado la versión vigente de las condiciones de uso
@@ -84,7 +84,7 @@ Route::prefix('web')->group(function () {
         Route::delete('/informes/vista', [WebInformeController::class, 'restablecerVista']);
         Route::get('/informes/operaciones/{id}', [WebInformeController::class, 'show']);
         Route::get('/informes/operaciones/{id}/evolucion/{tecnica}', [WebInformeController::class, 'evolucion']);
-        Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf']);
+        Route::get('/informes/{id}/pdf', [WebInformeController::class, 'pdf'])->middleware('throttle:web-descargas');
 
         // Solicitudes (LAB_SOL): las del usuario, su ficha y, para clientes, pedir, modificar y cancelar
         Route::get('/solicitudes', [WebSolicitudController::class, 'index']);
@@ -98,15 +98,15 @@ Route::prefix('web')->group(function () {
         // Presupuestos (VEN_PRE): los enviados al usuario, su ficha, su PDF y, para clientes, aceptar o rechazar
         Route::get('/presupuestos', [WebPresupuestoController::class, 'index']);
         Route::get('/presupuestos/{id}', [WebPresupuestoController::class, 'show']);
-        Route::get('/presupuestos/{id}/pdf', [WebPresupuestoController::class, 'pdf']);
+        Route::get('/presupuestos/{id}/pdf', [WebPresupuestoController::class, 'pdf'])->middleware('throttle:web-descargas');
         Route::post('/presupuestos/{id}/aceptar', [WebPresupuestoController::class, 'aceptar'])->middleware('throttle:web-solicitudes');
         Route::post('/presupuestos/{id}/rechazar', [WebPresupuestoController::class, 'rechazar'])->middleware('throttle:web-solicitudes');
         Route::get('/facturas', [WebFacturaController::class, 'index']);
         Route::get('/facturas/{id}', [WebFacturaController::class, 'show']);
-        Route::get('/facturas/{id}/pdf', [WebFacturaController::class, 'pdf']);
+        Route::get('/facturas/{id}/pdf', [WebFacturaController::class, 'pdf'])->middleware('throttle:web-descargas');
         Route::get('/documentos/carpetas', [WebDocumentoController::class, 'carpetas']);
         Route::get('/documentos', [WebDocumentoController::class, 'index']);
-        Route::get('/documentos/{id}/contenido', [WebDocumentoController::class, 'contenido']);
+        Route::get('/documentos/{id}/contenido', [WebDocumentoController::class, 'contenido'])->middleware('throttle:web-descargas');
 
         // Mensajes (MEN_MEN, solo clientes): la conversación con el laboratorio en la mensajería de Veolab
         Route::get('/mensajes', [WebMensajeController::class, 'index']);
@@ -140,10 +140,10 @@ Route::prefix('web')->group(function () {
         Route::get('/muestreo/lectura', [WebMuestreoController::class, 'lectura'])->middleware('throttle:web-muestreo');
         Route::get('/muestreo/visitas/{id}', [WebMuestreoController::class, 'visita']);
         Route::put('/muestreo/visitas/{id}', [WebMuestreoController::class, 'actualizarVisita'])->middleware('throttle:web-muestreo');
-        Route::get('/muestreo/visitas/{id}/firma', [WebMuestreoController::class, 'firma']);
-        Route::get('/muestreo/visitas/{id}/actas/{acta}', [WebMuestreoController::class, 'acta']);
-        Route::post('/muestreo/fotos', [WebMuestreoController::class, 'foto'])->middleware('throttle:web-muestreo');
-        Route::get('/muestreo/fotos/{id}', [WebMuestreoController::class, 'verFoto']);
+        Route::get('/muestreo/visitas/{id}/firma', [WebMuestreoController::class, 'firma'])->middleware('throttle:web-descargas');
+        Route::get('/muestreo/visitas/{id}/actas/{acta}', [WebMuestreoController::class, 'acta'])->middleware('throttle:web-descargas');
+        Route::post('/muestreo/fotos', [WebMuestreoController::class, 'foto'])->middleware('throttle:web-fotos');
+        Route::get('/muestreo/fotos/{id}', [WebMuestreoController::class, 'verFoto'])->middleware('throttle:web-descargas');
         Route::get('/muestreo/muestras/{id}/toma', [WebMuestreoController::class, 'toma']);
         Route::put('/muestreo/muestras/{id}/toma', [WebMuestreoController::class, 'corregirToma'])->middleware('throttle:web-muestreo');
         Route::post('/muestreo/tomas', [WebMuestreoController::class, 'nuevaToma'])->middleware('throttle:web-muestreo');

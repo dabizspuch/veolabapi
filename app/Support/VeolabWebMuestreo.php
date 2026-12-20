@@ -1257,7 +1257,11 @@ class VeolabWebMuestreo
         if (! $ctx['escribe']) {
             return null;
         }
-        if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
+        $hecha = self::operacionDeUuid($ctx, (string) $datos['uuid']);
+        if ($hecha === false) {
+            return null;
+        }
+        if ($hecha !== null) {
             // Un reintento: las medidas que no llegaron a grabarse (solo en celdas vacías)
             self::medidasDeToma($ctx, (string) $datos['uuid'], $datos, true);
 
@@ -1410,7 +1414,11 @@ class VeolabWebMuestreo
         if (! $ctx['escribe'] || $ctx['empleado'] === null) {
             return null;
         }
-        if (($hecha = self::operacionDeUuid((string) $datos['uuid'])) !== null) {
+        $hecha = self::operacionDeUuid($ctx, (string) $datos['uuid']);
+        if ($hecha === false) {
+            return null;
+        }
+        if ($hecha !== null) {
             return $hecha;
         }
         $cliente = self::decodificar((string) $datos['cliente']);
@@ -1901,12 +1909,22 @@ class VeolabWebMuestreo
         return $valor;
     }
 
-    /** Código de la operación ya tomada con ese uuid, o null. */
-    private static function operacionDeUuid(string $uuid): ?string
+    /**
+     * Código de la operación ya creada con ese uuid (un reintento), null si no hay ninguna o false
+     * si es de otro recolector que el usuario no ve: el uuid no da acceso a la toma de otro.
+     */
+    private static function operacionDeUuid(array $ctx, string $uuid): string|false|null
     {
-        $op = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPECINF']);
+        $op = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $uuid)
+            ->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPECINF', 'EMP2DEL', 'EMP2COD', 'RCG2DEL', 'RCG2SER', 'RCG2COD']);
+        if ($op === null) {
+            return null;
+        }
+        if (! self::puedeVer($ctx, self::recolectorDeOperacion($op))) {
+            return false;
+        }
 
-        return $op === null ? null : VeolabCodes::format('LABOPE', (string) $op->OPE1COD, (string) $op->DEL3COD, (string) $op->OPE1SER, (string) ($op->OPECINF ?? ''));
+        return VeolabCodes::format('LABOPE', (string) $op->OPE1COD, (string) $op->DEL3COD, (string) $op->OPE1SER, (string) ($op->OPECINF ?? ''));
     }
 
     /**

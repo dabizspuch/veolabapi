@@ -20,8 +20,12 @@ class AuthController extends Controller
         }
 
         $user = User::where('name', $request->input('name'))->first();
+        // Sin laboratorio se comprueba igualmente un hash, para que el tiempo de respuesta
+        // no delate qué laboratorios existen
+        $valida = Hash::check((string) $request->input('password'),
+            $user?->password ?? '$2y$12$SA8wmKeUbK0Cl.n8MdS5SegOvnOS9MdkklboeNnX5yLMGYGdLOjwq');
 
-        if (! $user || ! Hash::check($request->input('password'), $user->password)) {
+        if (! $user || ! $valida) {
             return response()->json(['message' => 'Credenciales no válidas'], 401);
         }
 
