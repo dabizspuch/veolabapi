@@ -756,7 +756,8 @@ class VeolabWebMuestreo
         // La firma dibujada: PNG en base64 (también como data URL); vacía, la borra
         if (array_key_exists('firma_imagen', $datos) && VeolabCollections::signatureAvailable()) {
             $png = self::png((string) ($datos['firma_imagen'] ?? ''));
-            VeolabCollections::setSignature($clave[1], $clave[2], $clave[3], $png, $ctx['actor']);
+            // Con `firmada` en la petición se respeta esa hora; si no, la de ahora
+            VeolabCollections::setSignature($clave[1], $clave[2], $clave[3], $png, $ctx['actor'], isset($campos['firmada']));
         }
 
         return true;
@@ -1111,6 +1112,10 @@ class VeolabWebMuestreo
         // «Se toma en campo» (LABAUT.AUTBCAM, en los autodefinibles y en la configuración de los campos
         // fijos): con alguno marcado, la toma pide solo los marcados; sin ninguno, todos los activos
         $deCampo = fn (?object $f) => $f !== null && ($f->AUTBCAM ?? null) === 'T';
+        // Campos fijos sin fila de configuración (ni de la delegación ni común): las medidas in situ
+        // cuentan como marcadas, como las muestra «Campos» (AUT_CampoFijoEnCampoInicial)
+        $fijoDeCampo = fn (string $columna, ?object $f) => $f === null
+            ? in_array($columna, ['OPECCLO', 'OPECPHS', 'OPECCDT'], true) : $deCampo($f);
         $ligados = [];
         if (VeolabEsquema::tieneTabla('LABAYS')) {
             foreach ($db->table('LABAYS')->whereIn('AUT3DEL', $delegaciones)->get(['AUT3DEL', 'AUT3COD', 'SER3DEL', 'SER3COD']) as $l) {
@@ -1143,7 +1148,8 @@ class VeolabWebMuestreo
         if ($soloDeCampo && $conMarca) {
             foreach (array_keys(self::CAMPOS_FIJOS) as $columna) {
                 $f = $config[$columna] ?? null;
-                $filtrar = $filtrar || ($deCampo($f) && $f->AUTBBAJ !== 'T');
+                $visible = $f ? $f->AUTBBAJ !== 'T' : ! in_array($columna, VeolabCustomFields::RECOLLECTION_FIELDS, true);
+                $filtrar = $filtrar || ($fijoDeCampo($columna, $f) && $visible);
             }
             foreach ($porNombre as $f) {
                 $filtrar = $filtrar || $deCampo($f);
@@ -1156,7 +1162,7 @@ class VeolabWebMuestreo
             $posicion++;
             $f = $config[$columna] ?? null;
             $oculto = $f ? $f->AUTBBAJ === 'T' : in_array($columna, VeolabCustomFields::RECOLLECTION_FIELDS, true);
-            if ($oculto || ($filtrar && ! $deCampo($f))) {
+            if ($oculto || ($filtrar && ! $fijoDeCampo($columna, $f))) {
                 continue;
             }
             $predeterminado = trim((string) ($f->AUTCPRE ?? ''));

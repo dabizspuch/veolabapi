@@ -289,7 +289,8 @@ class RecogidaController extends BaseController
                     'recogidas'      => $collections,
                     'fechas_sueltas' => VeolabPlanningDates::listBetween([
                         'desde' => $day, 'hasta' => $day, 'recolector_delegacion' => $empDel,
-                        'recolector_codigo' => $empCode, 'recogida' => 'F',
+                        // Solo las que tienen día: las de plazo mensual sin día fijado no son del día 1
+                        'recolector_codigo' => $empCode, 'recogida' => 'F', 'plazo' => 'dia',
                     ]),
                 ],
             ]);

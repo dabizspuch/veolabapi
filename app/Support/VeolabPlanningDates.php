@@ -354,6 +354,9 @@ class VeolabPlanningDates
      * recogida, F = solo sueltas), plazo (dia = las que tienen día; mes =
      * las de plazo mensual sin día fijado; mensual = todas las de plazo
      * mensual, con día fijado o sin él). Orden: orden en la ruta, hora.
+     * Con desde/hasta, las de plazo mensual sin día fijado entran si su mes
+     * toca el periodo (PLN_SQLEntreFechas del escritorio); para la ruta o la
+     * agenda de un día, plazo = dia las deja fuera.
      */
     public static function listBetween(array $filters, int $limit = 500): array
     {
@@ -364,11 +367,27 @@ class VeolabPlanningDates
                 $j->on('p.DEL3COD', '=', 'f.PLO3DEL')->on('p.PLO1COD', '=', 'f.PLO3COD');
             })
             ->whereNotNull('f.FEPTINI');
-        if (! empty($filters['desde'])) {
-            $query->where('f.FEPTINI', '>=', substr((string) $filters['desde'], 0, 10).' 00:00:00');
-        }
-        if (! empty($filters['hasta'])) {
-            $query->where('f.FEPTINI', '<=', substr((string) $filters['hasta'], 0, 10).' 23:59:59');
+        // Periodo (como PLN_SQLEntreFechas): las fechas con día, entre los dos días; las de plazo
+        // mensual sin día fijado, si su mes toca el periodo (se pueden hacer cualquier día del mes)
+        $desde = ! empty($filters['desde']) ? substr((string) $filters['desde'], 0, 10) : null;
+        $hasta = ! empty($filters['hasta']) ? substr((string) $filters['hasta'], 0, 10) : null;
+        if ($desde !== null || $hasta !== null) {
+            $entre = function ($q, ?string $desde, ?string $hasta) {
+                if ($desde !== null) {
+                    $q->where('f.FEPTINI', '>=', $desde.' 00:00:00');
+                }
+                if ($hasta !== null) {
+                    $q->where('f.FEPTINI', '<=', $hasta.' 23:59:59');
+                }
+            };
+            if (self::conPlazoMensual()) {
+                $mesDesde = $desde !== null ? substr($desde, 0, 7).'-01' : null;
+                $mesHasta = $hasta !== null ? (new \DateTimeImmutable($hasta))->modify('last day of this month')->format('Y-m-d') : null;
+                $query->where(fn ($q) => $q->where(fn ($d) => $entre($d, $desde, $hasta))
+                    ->orWhere(fn ($m) => self::whereDelMes($m->where(fn ($r) => $entre($r, $mesDesde, $mesHasta)), true)));
+            } else {
+                $entre($query, $desde, $hasta);
+            }
         }
         if (isset($filters['recolector_codigo']) && (int) $filters['recolector_codigo'] > 0) {
             $empDel = (string) ($filters['recolector_delegacion'] ?? '');

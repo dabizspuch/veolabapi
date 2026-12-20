@@ -11,8 +11,10 @@ use Illuminate\Support\Facades\Schema;
  * 3.1) se distinguen por su estructura, y comprobarla en cada petición cuesta una consulta al
  * esquema cada vez (con PHP-FPM una caché `static` solo dura la petición).
  *
- * Se guarda en la caché de la aplicación por base de datos: lo que existe, un día; lo que no, una
- * hora, para que una base que se actualiza a una versión nueva de Veolab lo note pronto. Dentro de
+ * Se guarda en la caché de la aplicación por base de datos y versión (ACCPAR.PARCVBD): lo que existe,
+ * un día; lo que no, una hora. Al convertir la base a otra versión (o restaurar una copia anterior)
+ * cambia la clave y se vuelve a mirar en el acto; las horas solo cubren cambios de estructura sin
+ * cambio de versión (bases de desarrollo, scripts a mano). Dentro de
  * la petición se recuerda en memoria (Cache::memo), sin volver a la caché.
  */
 class VeolabEsquema
@@ -50,7 +52,10 @@ class VeolabEsquema
 
     private static function recordar(string $conexion, string $que, \Closure $comprobar): bool
     {
-        $clave = 'veolab.esquema.'.DB::connection($conexion)->getDatabaseName().'.'.$que;
+        // Con la versión de la base (ACCPAR.PARCVBD) en la clave: al convertirla a otra versión, o al
+        // restaurar una copia anterior, lo recordado deja de valer en el acto. VeolabVersion no usa
+        // VeolabEsquema (no hay recursión) y ya lee la versión una vez por petición.
+        $clave = 'veolab.esquema.'.DB::connection($conexion)->getDatabaseName().'.v'.VeolabVersion::current($conexion).'.'.$que;
         self::$claves[$clave] = true;
         $cache = Cache::memo();
         $valor = $cache->get($clave);

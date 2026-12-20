@@ -74,6 +74,7 @@ class PlanificacionController extends BaseController
     /**
      * Plazo de la toma (PLOCPLZ, Veolab 3.1): D (o vacío) el día de cada fecha, M cualquier día de
      * su mes. Se mira la columna y no la versión: las bases 3.1 anteriores al campo no lo tienen.
+     * Sin la columna no se devuelve ni filtra, y escribirlo responde 422 (como los campos de $since).
      */
     protected function prepareForDatabase()
     {
@@ -82,6 +83,7 @@ class PlanificacionController extends BaseController
         }
         if (! VeolabEsquema::tieneColumna('LABPLO', 'PLOCPLZ')) {
             unset($this->mapping['plazo']);
+            $this->unsupported['plazo'] = '3.1';
         }
 
         return null;

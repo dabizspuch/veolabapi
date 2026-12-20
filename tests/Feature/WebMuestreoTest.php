@@ -1196,9 +1196,16 @@ class WebMuestreoTest extends TestCase
         $respuesta = $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/firma')->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->assertSame($png, $respuesta->getContent());
 
-        // Lo que no es un PNG no se guarda; vacía, se borra
+        // Sin `firmada`, la hora de la firma es la de grabar la imagen
+        $firmada = $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => base64_encode($png)])
+            ->assertOk()->json('firmada');
+        $this->assertNotNull($firmada);
+        $this->assertNotSame('2026-12-09T09:40:00', $firmada);
+
+        // Lo que no es un PNG no se guarda; vacía, se borra (y la hora con ella)
         $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => base64_encode('GIF89a')])->assertStatus(422);
-        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => ''])->assertOk()->assertJsonPath('firma_imagen', false);
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma_imagen' => ''])->assertOk()->assertJsonPath('firma_imagen', false)
+            ->assertJsonPath('firmada', null);
         $this->web()->get('/api/web/muestreo/visitas/'.$visita.'/firma')->assertNotFound();
     }
 

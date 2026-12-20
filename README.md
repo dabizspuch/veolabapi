@@ -310,7 +310,9 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   en su orden. `obligatorio`: lo exige `CONCCAO` para recibir; la toma no lo impide.
   Con la casilla «Se toma en campo» (`LABAUT.AUTBCAM`) marcada en alguno, solo los marcados; sin
   ninguna, todos los activos (solo cuenta la marca de un campo que se vería: ni filas tapadas por la
-  de la delegación ni campos de baja). `medida`: temperatura, cloro, pH, conductividad y autodefinibles
+  de la delegación ni campos de baja). Como en «Campos» del escritorio, cloro libre, pH y
+  conductividad sin fila de configuración (ni de la delegación ni común) cuentan como marcados; con
+  fila, solo si tienen la marca. `medida`: temperatura, cloro, pH, conductividad y autodefinibles
   numéricos. `servicios`: los autodefinibles ligados a servicios (`LABAYS`) solo van en las muestras
   que llevan alguno (la muestra trae `claves_servicios`).
 - **Medidas in situ:** las técnicas con «In situ» (`LABTEC.TECBCAM`) de cada muestra por tomar
@@ -326,7 +328,9 @@ recolector. Sin ficha de empleado (`ACCUSU.EMP2*`) solo puede ver la de otro si 
   otra operación, anulada, sin emitir u otro código) no impide la toma y vuelve en `avisos`.
 - **Firma del cliente:** en una visita que es una recogida, `PUT` admite `firma_imagen` (PNG en
   base64 o data URL; vacía, la borra) y `firmada` (fecha y hora). Se guarda en `LABRFI` (Veolab 3.1,
-  en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR` (al borrar la imagen se vacía; al borrar la recogida se borra la imagen); sin esa tabla solo se guarda el nombre.
+  en trozos como el logotipo) y la hora en `LABRCG.RCGTFIR`: la de `firmada` si viene y, si no, la
+  del momento de grabar la imagen (al borrar la imagen se vacía; al borrar la recogida se borra la
+  imagen); sin esa tabla solo se guarda el nombre. La auditoría anota el campo `LABRFI`, como la ficha.
   El detalle de la visita trae `firma_imagen` (si la tiene), `firma_dibujada` (si la base la guarda)
   y `firmada`; `GET /api/web/muestreo/visitas/{id}/firma` da el PNG.
 - **Fotos:** `POST /api/web/muestreo/fotos {uuid, toma | muestra | visita, tomada, descripcion?, contenido}`
@@ -710,12 +714,12 @@ El trabajo diario del laboratorio: operaciones (muestras), sus resultados, lotes
 | `/resultados` | G U | `LABRES` | Resultados: técnicas de cada operación con sus columnas. Lectura y grabación (PUT). Técnicas de las operaciones con sus `columnas` (valor, tipo, formato, fórmula, marca...). `?operacion_*` (cuerpo `{tecnicas: [...], usuario_*...}`) o además `&tecnica_*` (cuerpo de la técnica). |
 | `/lotes` | G P U D | `LABLOT` | Lotes de operaciones, con sus autodefinibles de lote. |
 | `/ordenes` | G P U D | `LABORD` | Órdenes de trabajo con sus operaciones y su personal. |
-| `/planificaciones` | G P U D | `LABPLO` | Planificaciones: operaciones previstas, con fechas únicas o periódicas. `plazo` (Veolab 3.1, si la base tiene `PLOCPLZ`): D o vacío, el día de cada fecha; M, cualquier día de su mes. Solo con periodicidad mensual o anual. Al regenerar las fechas de una planificación mensual, cada fecha se reconoce por su mes: la que tiene el día fijado lo conserva. |
+| `/planificaciones` | G P U D | `LABPLO` | Planificaciones: operaciones previstas, con fechas únicas o periódicas. `plazo` (Veolab 3.1, si la base tiene `PLOCPLZ`; sin la columna no se devuelve y escribirlo da `422`): D o vacío, el día de cada fecha; M, cualquier día de su mes. Solo con periodicidad mensual o anual. Al regenerar las fechas de una planificación mensual, cada fecha se reconoce por su mes: la que tiene el día fijado lo conserva. |
 | `/planificaciones/generar` | P | `LABOPE` | Genera una operación a partir de una planificación. Cuerpo `{delegacion, codigo, fecha, operacion: {...}}`: copia la planificación en una operación nueva. |
-| `/planificaciones/fechas` | G U | `LABFEP` | PUT: cambia una fecha planificada (`?delegacion=&codigo=&fecha=`): `{completada: T|F}` y, desde Veolab 3, `anular` (motivo), recolector del día, `observaciones`, `orden` y `fecha_real`. GET (Veolab 3): fechas de todas las planificaciones entre `desde` y `hasta` (máximo 92 días), por recolector, estado, recogida o `plazo` (`dia`, `mes`: plazo mensual sin día, `mensual`); con el plazo de la 3.1, cada fecha trae `plazo` (D o M) y `dia_fijado`. |
+| `/planificaciones/fechas` | G U | `LABFEP` | PUT: cambia una fecha planificada (`?delegacion=&codigo=&fecha=`): `{completada: T|F}` y, desde Veolab 3, `anular` (motivo), recolector del día, `observaciones`, `orden` y `fecha_real`. GET (Veolab 3): fechas de todas las planificaciones entre `desde` y `hasta` (máximo 92 días), por recolector, estado, recogida o `plazo` (`dia`, `mes`: plazo mensual sin día, `mensual`); con el plazo de la 3.1, cada fecha trae `plazo` (D o M) y `dia_fijado`, y las de plazo mensual sin día fijado entran si su mes toca el periodo (como el escritorio: se pueden hacer cualquier día del mes; `plazo=dia` las deja fuera). |
 | `/recogidas` | G P U D | `LABRCG` | Recogidas (desde Veolab 3): salidas a un cliente con sus muestras (fechas de planificación y operaciones no programadas), estado y totales. |
 | `/recogidas/muestras` | P D | `LABRCG` | Añade o quita muestras de una recogida: `{fechas: [...], operaciones: [...]}`. Sin muestras, la recogida se elimina. |
-| `/recogidas/ruta` | G | `LABRCG` | Ruta del día de un recolector: sus recogidas en orden y las fechas sueltas asignadas. |
+| `/recogidas/ruta` | G | `LABRCG` | Ruta del día de un recolector: sus recogidas en orden y las fechas sueltas asignadas (solo las que tienen día: las de plazo mensual sin día fijado no salen). |
 | `/recogidas/orden` | U | `LABRCG` | Orden de las recogidas en la ruta: `{recogidas: [{delegacion, serie, codigo}, ...]}`. |
 | `/etiquetas` | G | `LABETI` | Etiquetas genéricas preimpresas (desde Veolab 3); acciones `/etiquetas/emitir` (P), `/etiquetas/estado` (G), `/etiquetas/ligar` y `/etiquetas/anular` (U). |
 | `/cartas-control` | G P U D | `LABCDC` | Cartas de control de calidad (módulo CDC): técnicas, resultados, límites e incidencias. |
@@ -927,7 +931,7 @@ Agenda de los usuarios, festivos, notificaciones, mensajería y avisos emergente
 | `/periodicidad/fechas` | P | `—` | Vista previa de las fechas que genera una periodicidad, sin grabar. Cuerpo `{inicio, repeticion, delegacion, horizonte}`. |
 | `/festivos` | G P U D | `AGEFES` | Calendario de festivos (para las fechas laborables). |
 | `/notificaciones` | G D | `ACCNOT` | Notificaciones de los usuarios: lectura y borrado. |
-| `/mensajes` | G P | `MENMEN` | Mensajes entre usuarios (módulo MEN desde Veolab 3, COM antes); con Veolab 3, conversación de los usuarios cliente con el laboratorio y fecha de lectura. |
+| `/mensajes` | G P | `MENMEN` | Mensajes entre usuarios (módulo MEN desde Veolab 3, COM antes); con Veolab 3, conversación de los usuarios cliente con el laboratorio y fecha de lectura. Con referencias (Veolab 3.1), la respuesta del laboratorio a un cliente hereda la del último mensaje del cliente si lo referido aún existe. |
 | `/mensajes/conversacion` | G | `MENMEN` | Conversación entre dos usuarios, en orden. `?usuario_*&con_*[&desde=]`. |
 | `/mensajes/leidos` | P | `MENMEN` | Marca como leídos los mensajes de un usuario. Cuerpo `{usuario_*[, con_*]}`. |
 | `/avisos` | G D | `ACCAVI` | Avisos emergentes pendientes de un usuario. |
@@ -1101,6 +1105,16 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 ## Historial de versiones
 
 ### 2.1.0 — octubre de 2026
+- Revisión previa a Veolab 3.1 (20-dic): la caché de estructura (`VeolabEsquema`) lleva en la clave
+  la versión de la base (`PARCVBD`), así que convertir una base o restaurar una copia anterior se
+  nota en el acto. Firma dibujada de una recogida: con imagen nueva, `RCGTFIR` pasa a ser la hora de
+  grabarla si no viene `firmada`, y la auditoría anota `LABRFI` como la ficha (antes `LABRCGFIRMA`).
+  `POST /mensajes`: la respuesta del laboratorio a un cliente hereda la referencia del último
+  mensaje del cliente (como `Mensajeria.frm`). `/recogidas/ruta` ya no da como sueltas del día 1 las
+  fechas de plazo mensual sin día fijado, y `GET /planificaciones/fechas` incluye esas fechas si su
+  mes toca el periodo (`PLN_SQLEntreFechas`). `plazo` en `/planificaciones` sin `PLOCPLZ` responde
+  `422` en vez de descartarse. Toma en campo de la web: cloro libre, pH y conductividad sin fila de
+  configuración cuentan como «Se toma en campo», como en «Campos».
 - Contadores (`VeolabCodes`): cuando falta la fila del contador en `ACCCLT` y la tabla ya tiene
   registros para esa delegación y serie, el primer código es el siguiente al mayor grabado (con
   múltiplo, el primero del bloque siguiente), no 1, igual que el escritorio desde la 3.0.3. Si el

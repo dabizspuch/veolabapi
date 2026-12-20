@@ -8,6 +8,7 @@ use App\Support\VeolabCodes;
 use App\Support\VeolabLicense;
 use App\Support\VeolabMessages;
 use App\Support\VeolabVersion;
+use App\Support\VeolabWebMensajes;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -30,6 +31,9 @@ use Illuminate\Support\Facades\Validator;
  *    código del contador de la delegación del remitente, fecha del servidor y
  *    aviso M al destinatario; sin destino (remitente cliente), aviso a los
  *    empleados que atienden a clientes. Veolab no los audita ni los borra.
+ *    En bases con referencias (MENMEN.OPE2*, SOL2*, FAC2*; Veolab 3.1) la
+ *    respuesta del laboratorio a un cliente hereda la del último mensaje del
+ *    cliente, si lo referido aún existe (como Mensajeria.frm).
  *  - GET /mensajes/conversacion?usuario_*[&con_*][&desde=fecha]: los mensajes
  *    entre los dos usuarios en orden de envío; si 'usuario' es un cliente, toda
  *    su conversación con el laboratorio (sin 'con').
@@ -160,6 +164,7 @@ class MensajeController extends BaseController
     protected function updateAdditionalData(array $data, array $keys): array
     {
         if ($data['destino_codigo'] !== '') {
+            $this->inheritReference($data, $keys);
             VeolabMessages::notice($data['destino_delegacion'], $data['destino_codigo'], $data['fecha'],
                 (string) $keys['delegacion'], (int) $keys['codigo']);
 
@@ -169,6 +174,47 @@ class MensajeController extends BaseController
         VeolabMessages::notifyCustomerDesk($data['origen_delegacion'], $data['fecha'], (string) $keys['delegacion'], (int) $keys['codigo']);
 
         return $data;
+    }
+
+    /**
+     * Como la Mensajería de Veolab 3.1: la respuesta del laboratorio a un usuario cliente hereda la
+     * referencia (operación, solicitud o factura: MENMEN.OPE2*, SOL2* o FAC2*) del último mensaje
+     * que escribió el cliente, si la tiene y lo referido aún existe. Sin esas columnas, nada.
+     */
+    private function inheritReference(array $data, array $keys): void
+    {
+        if (! VeolabWebMensajes::conReferencias()) {
+            return;
+        }
+        $origin = $this->user($data['origen_delegacion'], $data['origen_codigo']);
+        $target = $this->user($data['destino_delegacion'], $data['destino_codigo']);
+        if (! $this->isCustomer($target) || $this->isCustomer($origin)) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $last = $db->table('MENMEN as M')
+            ->leftJoin('LABOPE as OPE', fn ($j) => $j->on('OPE.DEL3COD', '=', 'M.OPE2DEL')->on('OPE.OPE1SER', '=', 'M.OPE2SER')->on('OPE.OPE1COD', '=', 'M.OPE2COD'))
+            ->leftJoin('LABSOL as SOL', fn ($j) => $j->on('SOL.DEL3COD', '=', 'M.SOL2DEL')->on('SOL.SOL1SER', '=', 'M.SOL2SER')->on('SOL.SOL1COD', '=', 'M.SOL2COD'))
+            ->leftJoin('FACFAC as FAC', fn ($j) => $j->on('FAC.DEL3COD', '=', 'M.FAC2DEL')->on('FAC.FAC1SER', '=', 'M.FAC2SER')->on('FAC.FAC1COD', '=', 'M.FAC2COD'))
+            ->where('M.USO2DEL', (string) $target->DEL3COD)->where('M.USO2COD', (string) $target->USU1COD)
+            ->orderByDesc('M.MENTENV')->orderByDesc('M.MEN1COD')
+            ->first(['M.OPE2DEL', 'M.OPE2SER', 'M.OPE2COD', 'M.SOL2DEL', 'M.SOL2SER', 'M.SOL2COD', 'M.FAC2DEL', 'M.FAC2SER', 'M.FAC2COD',
+                'OPE.OPE1COD as EXIOPE', 'SOL.SOL1COD as EXISOL', 'FAC.FAC1COD as EXIFAC']);
+        if ($last === null) {
+            return;
+        }
+        // La primera referencia que tenga (como COM_ReferenciaMensaje), solo si existe
+        foreach (['OPE' => 'EXIOPE', 'SOL' => 'EXISOL', 'FAC' => 'EXIFAC'] as $prefix => $exists) {
+            if ($last->{$prefix.'2COD'} === null) {
+                continue;
+            }
+            if ($last->{$exists} !== null) {
+                $db->table('MENMEN')->where('DEL3COD', (string) $keys['delegacion'])->where('MEN1COD', (int) $keys['codigo'])
+                    ->update([$prefix.'2DEL' => $last->{$prefix.'2DEL'}, $prefix.'2SER' => $last->{$prefix.'2SER'}, $prefix.'2COD' => $last->{$prefix.'2COD'}]);
+            }
+
+            return;
+        }
     }
 
     /** Mensajeria.Enviar no audita. */

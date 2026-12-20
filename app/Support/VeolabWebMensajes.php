@@ -61,7 +61,8 @@ class VeolabWebMensajes
         ];
     }
 
-    private static function conReferencias(): bool
+    /** ¿Lleva MENMEN las referencias a operación, solicitud y factura (Veolab 3.1)? */
+    public static function conReferencias(): bool
     {
         return VeolabEsquema::tieneColumna('MENMEN', 'OPE2COD') && VeolabEsquema::tieneColumna('MENMEN', 'SOL2COD')
             && VeolabEsquema::tieneColumna('MENMEN', 'FAC2COD');

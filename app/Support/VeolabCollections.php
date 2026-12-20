@@ -249,8 +249,12 @@ class VeolabCollections
             ->where('DEL3COD', $del)->where('RCG3SER', $ser)->where('RCG3COD', $cod)->exists();
     }
 
-    /** Guarda (o, con null, borra) la firma del cliente: un PNG. */
-    public static function setSignature(string $del, string $ser, int $cod, ?string $png, ?string $actor = null): void
+    /**
+     * Guarda (o, con null, borra) la firma del cliente: un PNG. Con firma, la hora de la firma
+     * (RCGTFIR, si la base la tiene) pasa a ser ahora, salvo $conservarHora (quien llama ya ha
+     * grabado la hora que trae la petición, p. ej. el campo `firmada` de la web); sin firma, se vacía.
+     */
+    public static function setSignature(string $del, string $ser, int $cod, ?string $png, ?string $actor = null, bool $conservarHora = false): void
     {
         if (! self::signatureAvailable()) {
             throw new BusinessRuleException('La base de datos no guarda la firma como imagen (hace falta Veolab 3.1)');
@@ -260,19 +264,22 @@ class VeolabCollections
         }
         self::require($del, $ser, $cod);
         $db = DB::connection('dynamic');
-        $db->transaction(function () use ($db, $del, $ser, $cod, $png) {
+        $db->transaction(function () use ($db, $del, $ser, $cod, $png, $conservarHora) {
             $db->table(self::SIGNATURE_TABLE)->where('DEL3COD', $del)->where('RCG3SER', $ser)->where('RCG3COD', $cod)->delete();
             foreach ($png === null ? [] : str_split($png, self::SIGNATURE_CHUNK) as $n => $trozo) {
                 $db->table(self::SIGNATURE_TABLE)->insert(['DEL3COD' => $del, 'RCG3SER' => $ser, 'RCG3COD' => $cod,
                     'RFI1COD' => $n + 1, 'RFINTAM' => strlen($trozo), 'RFILIMA' => $trozo]);
             }
-            // Sin firma dibujada no queda hora de firma (como FichaRecogida al quitarla)
-            if ($png === null && VeolabEsquema::tieneColumna('LABRCG', 'RCGTFIR')) {
-                $db->table('LABRCG')->where('DEL3COD', $del)->where('RCG1SER', $ser)->where('RCG1COD', $cod)->update(['RCGTFIR' => null]);
+            // Sin firma dibujada no queda hora de firma (como FichaRecogida al quitarla); con firma
+            // nueva, la hora es la de ahora si no viene otra
+            if (($png === null || ! $conservarHora) && VeolabEsquema::tieneColumna('LABRCG', 'RCGTFIR')) {
+                $db->table('LABRCG')->where('DEL3COD', $del)->where('RCG1SER', $ser)->where('RCG1COD', $cod)
+                    ->update(['RCGTFIR' => $png === null ? null : now()->format('Y-m-d H:i:s')]);
             }
         });
         $row = VeolabCodes::format('LABRCG', (string) $cod, $del, $ser);
-        VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION_CAMPO, 'LABRCG', $row, 'LABRCGFIRMA',
+        // Mismo campo que anota FichaRecogida al cambiar la firma dibujada (rótulo CAM_LABRFI)
+        VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION_CAMPO, 'LABRCG', $row, 'LABRFI',
             $png === null ? '' : 'Imagen', '');
     }
 
