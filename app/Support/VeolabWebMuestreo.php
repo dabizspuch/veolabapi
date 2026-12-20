@@ -1910,10 +1910,7 @@ class VeolabWebMuestreo
         if ($ctx['empleado'] === null) {
             return null;
         }
-        $lista = DB::connection('dynamic')->table('GRHCLI')->where('EMP3DEL', $ctx['empleado'][0])->where('EMP3COD', $ctx['empleado'][1])
-            ->get(['CLI3DEL', 'CLI3COD'])->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
-
-        return $lista === [] ? null : $lista;
+        return VeolabWebInformes::asociadosDeEmpleado($ctx['empleado'][0], $ctx['empleado'][1]);
     }
 
     private static function clientePermitido(array $ctx, array $cliente): bool

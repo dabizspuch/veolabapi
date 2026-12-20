@@ -612,6 +612,37 @@ class WebInformesTest extends TestCase
         $this->web()->getJson('/api/web/informes/operaciones/'.VeolabWebInformes::id(['', 'A', 1]))->assertNotFound();
     }
 
+    public function test_quien_sustituye_a_un_ausente_ve_tambien_sus_clientes_mientras_dura_la_ausencia(): void
+    {
+        $db = DB::connection('dynamic');
+        Schema::connection('dynamic')->create('GRHAUS', function (Blueprint $t) {
+            $t->string('EMP3DEL', 10);
+            $t->integer('EMP3COD');
+            $t->integer('AUS1COD');
+            $t->dateTime('AUSDINI')->nullable();
+            $t->dateTime('AUSDFIN')->nullable();
+            $t->string('EMP2DEL', 10)->nullable();
+            $t->integer('EMP2COD')->nullable();
+        });
+        $db->table('ACCUSU')->where('USU1COD', 'tecnico1')->update(['EMP2DEL' => '', 'EMP2COD' => 7]);
+        // El técnico (7) lleva Bodegas Sur; el ausente (9), Aguas del Norte
+        $db->table('GRHCLI')->insert([
+            ['EMP3DEL' => '', 'EMP3COD' => 7, 'CLI3DEL' => '', 'CLI3COD' => 'C00002'],
+            ['EMP3DEL' => '', 'EMP3COD' => 9, 'CLI3DEL' => '', 'CLI3COD' => 'C00001'],
+        ]);
+        $db->table('GRHAUS')->insert(['EMP3DEL' => '', 'EMP3COD' => 9, 'AUS1COD' => 1, 'AUSDINI' => now()->subDays(2)->startOfDay(),
+            'AUSDFIN' => now()->startOfDay(), 'EMP2DEL' => '', 'EMP2COD' => 7]);
+        $this->web()->postJson('/api/web/logout')->assertNoContent();
+        $this->web()->postJson('/api/web/login', ['email' => 'tecnico@ejemplo.com', 'password' => 'clave-correcta-1'])->assertOk();
+
+        // Hoy es el último día de la ausencia: ve también los del ausente
+        $this->assertSame(['A-5', 'A-2', 'A-1'], array_column($this->informes()->json('data'), 'codigo'));
+
+        // Terminada ayer: solo los suyos
+        $db->table('GRHAUS')->update(['AUSDFIN' => now()->subDay()->startOfDay()]);
+        $this->assertSame(['A-5'], array_column($this->informes()->json('data'), 'codigo'));
+    }
+
     public function test_solo_sirve_como_pdf_del_informe_un_documento_pdf(): void
     {
         $id = VeolabWebInformes::id(['', '', 11]);

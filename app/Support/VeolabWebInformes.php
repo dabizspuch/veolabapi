@@ -5,6 +5,7 @@ namespace App\Support;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -196,11 +197,45 @@ class VeolabWebInformes
         if ((int) ($usuario->EMP2COD ?? 0) <= 0) {
             return null;
         }
-        $lista = DB::connection('dynamic')->table('GRHCLI')->where('EMP3DEL', (string) $usuario->EMP2DEL)
-            ->where('EMP3COD', (int) $usuario->EMP2COD)->get(['CLI3DEL', 'CLI3COD'])
-            ->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
 
-        return $lista === [] ? null : $lista;
+        return self::asociadosDeEmpleado((string) $usuario->EMP2DEL, (int) $usuario->EMP2COD);
+    }
+
+    /**
+     * Clientes asociados a un empleado (GRHCLI), como SES_colClientesAsociados de Sesiones.bas: los
+     * suyos y, si tiene alguno, también los de los empleados ausentes hoy a los que sustituye
+     * (GRHAUS.EMP2*, SES_AnadirClientesDeAusentes). Null si no tiene ninguno: ve todos.
+     */
+    public static function asociadosDeEmpleado(string $delegacion, int $codigo): ?array
+    {
+        $db = DB::connection('dynamic');
+        $lista = $db->table('GRHCLI')->where('EMP3DEL', $delegacion)->where('EMP3COD', $codigo)
+            ->get(['CLI3DEL', 'CLI3COD'])->map(fn ($c) => [(string) $c->CLI3DEL, (string) $c->CLI3COD])->all();
+        if ($lista === []) {
+            return null;
+        }
+
+        try {
+            // Ausencias vigentes hoy: empezadas (o sin inicio) y sin terminar (o sin fin)
+            $hoy = now()->toDateString();
+            $deAusentes = $db->table('GRHAUS')
+                ->join('GRHCLI', fn ($j) => $j->on('GRHCLI.EMP3DEL', '=', 'GRHAUS.EMP3DEL')->on('GRHCLI.EMP3COD', '=', 'GRHAUS.EMP3COD'))
+                ->where('GRHAUS.EMP2DEL', $delegacion)->where('GRHAUS.EMP2COD', $codigo)
+                ->where(fn ($q) => $q->whereNull('GRHAUS.AUSDINI')->orWhereDate('GRHAUS.AUSDINI', '<=', $hoy))
+                ->where(fn ($q) => $q->whereNull('GRHAUS.AUSDFIN')->orWhereDate('GRHAUS.AUSDFIN', '>=', $hoy))
+                ->get(['GRHCLI.CLI3DEL', 'GRHCLI.CLI3COD']);
+        } catch (QueryException) {
+            // Base anterior a la 3.1, sin el sustituto en las ausencias: solo sus propios clientes
+            return $lista;
+        }
+        foreach ($deAusentes as $c) {
+            $cliente = [(string) $c->CLI3DEL, (string) $c->CLI3COD];
+            if (! in_array($cliente, $lista, true)) {
+                $lista[] = $cliente;
+            }
+        }
+
+        return $lista;
     }
 
     /** El cliente y sus subclientes (los que lo tienen como cliente principal), el suyo primero. */
