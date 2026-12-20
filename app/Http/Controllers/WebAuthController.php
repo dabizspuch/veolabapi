@@ -31,6 +31,15 @@ class WebAuthController extends Controller
     /** Hash bcrypt de una cadena aleatoria desechada: solo para gastar el mismo tiempo. */
     private const HASH_RELLENO = '$2y$12$SA8wmKeUbK0Cl.n8MdS5SegOvnOS9MdkklboeNnX5yLMGYGdLOjwq';
 
+    /**
+     * Clave de sesión con el momento hasta el que, por haber entrado con un enlace, se puede
+     * poner otra contraseña sin indicar la actual (quien la ha olvidado entra así).
+     */
+    private const ENLACE_HASTA = 'web_enlace_hasta';
+
+    /** Minutos que, tras entrar con un enlace, se puede cambiar la contraseña sin la actual */
+    private const ENLACE_MINUTOS_CONTRASENA = 60;
+
     public function login(Request $request)
     {
         if ($error = $this->sinSesion($request)) {
@@ -58,7 +67,7 @@ class WebAuthController extends Controller
             return response()->json(['message' => self::CREDENCIALES], 401);
         }
 
-        return $this->abrirSesion($request, $cuenta, $request->boolean('remember'), self::CREDENCIALES);
+        return $this->abrirSesion($request, $cuenta, $request->boolean('remember'), self::CREDENCIALES, false);
     }
 
     public function logout(Request $request)
@@ -75,7 +84,7 @@ class WebAuthController extends Controller
 
     public function me(Request $request)
     {
-        return response()->json(VeolabWebUser::datos($request->attributes->get('web_cuenta'), $request->attributes->get('web_usuario')));
+        return response()->json($this->datos($request, $request->attributes->get('web_cuenta'), $request->attributes->get('web_usuario')));
     }
 
     /**
@@ -140,26 +149,28 @@ class WebAuthController extends Controller
             return response()->json(['message' => 'El enlace no es válido o ha caducado'], 401);
         }
 
-        return $this->abrirSesion($request, $enlace->usuario, $enlace->recordar, 'El enlace no es válido o ha caducado');
+        return $this->abrirSesion($request, $enlace->usuario, $enlace->recordar, 'El enlace no es válido o ha caducado', true);
     }
 
     /**
      * PUT /web/contrasena: fija o cambia la contraseña de la web. Si la cuenta
-     * ya tiene una, hay que indicar la actual (al entrar con un enlace por
-     * primera vez todavía no hay ninguna).
+     * ya tiene una, hay que indicar la actual, salvo en la primera hora tras
+     * entrar con un enlace (quien la ha olvidado entra así y pone otra; al
+     * entrar con un enlace por primera vez todavía no hay ninguna).
      */
     public function contrasena(Request $request)
     {
         /** @var WebUsuario $cuenta */
         $cuenta = $request->attributes->get('web_cuenta');
+        $pideActual = $cuenta->password !== null && ! self::entroConEnlace($request);
         $validator = Validator::make($request->all(), [
-            'actual' => $cuenta->password === null ? 'nullable|string' : 'required|string',
+            'actual' => $pideActual ? 'required|string' : 'nullable|string',
             'nueva'  => ['required', 'string', 'max:255', Password::min(10)->letters()->numbers()],
         ]);
         if ($validator->fails()) {
             return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
         }
-        if ($cuenta->password !== null && ! Hash::check((string) $request->input('actual'), $cuenta->password)) {
+        if ($pideActual && ! Hash::check((string) $request->input('actual'), $cuenta->password)) {
             return response()->json(['message' => 'Datos no válidos', 'errors' => ['actual' => ['La contraseña actual no es correcta']]], 422);
         }
 
@@ -169,6 +180,8 @@ class WebAuthController extends Controller
         $cuenta->save();
         // Y los enlaces de acceso pendientes: quien pidió uno antes del cambio ya no entra con él
         WebEnlace::anularPendientes($cuenta);
+        // El enlace sirve para un solo cambio: el siguiente ya pide la contraseña nueva
+        $request->session()->forget(self::ENLACE_HASTA);
         $request->session()->regenerate();
         // Las demás sesiones abiertas de la cuenta se cierran en su siguiente petición (WebSesion)
         WebSesion::guardarHuella($request, $cuenta);
@@ -196,10 +209,29 @@ class WebAuthController extends Controller
             'condiciones_ip'        => $request->ip(),
         ])->save();
 
-        return response()->json(VeolabWebUser::datos($cuenta, $request->attributes->get('web_usuario')));
+        return response()->json($this->datos($request, $cuenta, $request->attributes->get('web_usuario')));
     }
 
-    private function abrirSesion(Request $request, WebUsuario $cuenta, bool $recordar, string $mensaje)
+    /**
+     * Datos del usuario para la web, con `contrasena_sin_actual`: si puede poner otra contraseña
+     * sin indicar la actual (sin contraseña todavía, o recién entrado con un enlace).
+     */
+    private function datos(Request $request, WebUsuario $cuenta, object $usuario): array
+    {
+        return VeolabWebUser::datos($cuenta, $usuario) + [
+            'contrasena_sin_actual' => $cuenta->password === null || self::entroConEnlace($request),
+        ];
+    }
+
+    /** ¿Se abrió esta sesión con un enlace hace menos de una hora? */
+    private static function entroConEnlace(Request $request): bool
+    {
+        $hasta = $request->hasSession() ? $request->session()->get(self::ENLACE_HASTA) : null;
+
+        return is_int($hasta) && $hasta > now()->getTimestamp();
+    }
+
+    private function abrirSesion(Request $request, WebUsuario $cuenta, bool $recordar, string $mensaje, bool $porEnlace)
     {
         try {
             $usuario = VeolabWebUser::comprobar($cuenta);
@@ -225,12 +257,17 @@ class WebAuthController extends Controller
 
         Auth::guard('web_usuario')->login($cuenta, $recordar);
         $request->session()->regenerate();
+        if ($porEnlace) {
+            $request->session()->put(self::ENLACE_HASTA, now()->getTimestamp() + self::ENLACE_MINUTOS_CONTRASENA * 60);
+        } else {
+            $request->session()->forget(self::ENLACE_HASTA);
+        }
         WebSesion::guardarHuella($request, $cuenta);
         WebSesion::guardarConexion($request, $cuenta, $conexion);
         VeolabWebRegistro::abrir($request, $cuenta, $usuario, $conexion);
         $cuenta->forceFill(['ultimo_acceso' => now()])->save();
 
-        return response()->json(VeolabWebUser::datos($cuenta, $usuario));
+        return response()->json($this->datos($request, $cuenta, $usuario));
     }
 
     /**

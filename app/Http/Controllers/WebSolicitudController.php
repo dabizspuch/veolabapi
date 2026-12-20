@@ -23,7 +23,7 @@ class WebSolicitudController extends Controller
     {
         $ctx = $this->contexto($request);
         $filtros = $request->validate([
-            'grupo'   => 'nullable|in:en_curso,terminadas,cerradas',
+            'grupo'   => 'nullable|in:todas,en_curso,terminadas,cerradas',
             'q'       => 'nullable|string|max:100',
             'cliente' => 'nullable|string|max:300',
             'desde'   => 'nullable|date_format:Y-m-d',

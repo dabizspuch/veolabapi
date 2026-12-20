@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\VeolabDocuments;
+use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebFacturas;
 use App\Support\VeolabWebPresupuestos;
 use App\Support\VeolabWebRegistro;
@@ -35,6 +36,7 @@ class WebFacturaController extends Controller
         $usuario = $request->attributes->get('web_usuario');
         $ficha = VeolabWebFacturas::ficha($this->contexto($request), $id, VeolabWebPresupuestos::contexto($usuario));
         abort_if($ficha === null, 404, 'Factura no encontrada');
+        VeolabWebAvisos::documentoLeido($request->attributes->get('web_cuenta'), 'factura', $id);
         VeolabWebRegistro::lectura($request, 'FACFAC', $ficha['codigo']);
 
         return response()->json($ficha);

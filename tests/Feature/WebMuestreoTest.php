@@ -64,7 +64,7 @@ class WebMuestreoTest extends TestCase
             'LABOYS' => ['s' => ['OPE3DEL', 'OPE3SER', 'SER3DEL', 'SER3COD'], 'i' => ['OPE3COD', 'OYSNPOS']],
             'LABSER' => ['s' => ['DEL3COD', 'SER1COD', 'SERCNOM'], 'i' => []],
             'LABPUM' => ['s' => ['DEL3COD', 'CLI3COD', 'PUMCDES', 'PUMCUBI', 'PUMCLAT', 'PUMCLON', 'PUMBBAJ', 'PUMBCAT'], 'i' => ['PUM1COD']],
-            'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1'], 'i' => []],
+            'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1', 'CLICTEL', 'CLICMOV', 'CLICPEC'], 'i' => []],
             'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBBAJ'], 'i' => ['EMP1COD']],
             'GRHCLI' => ['s' => ['EMP3DEL', 'CLI3DEL', 'CLI3COD'], 'i' => ['EMP3COD']],
             'LABMOT' => ['s' => ['DEL3COD', 'MOTCVAL'], 'i' => ['MOT1COD']],
@@ -100,8 +100,10 @@ class WebMuestreoTest extends TestCase
             ['DEL3COD' => '', 'EMP1COD' => 8, 'EMPCNOM' => 'Luis', 'EMPBBAJ' => 'F'],
         ]);
         $db->table('SINCLI')->insert([
-            ['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte', 'CLICDI1' => 'Rúa Nova 1', 'CLICPO1' => 'Lugo', 'CLICPR1' => 'Lugo'],
-            ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur', 'CLICDI1' => null, 'CLICPO1' => null, 'CLICPR1' => null],
+            ['DEL3COD' => '', 'CLI1COD' => 'C00001', 'CLICNOM' => 'Aguas del Norte', 'CLICDI1' => 'Rúa Nova 1', 'CLICPO1' => 'Lugo', 'CLICPR1' => 'Lugo',
+                'CLICTEL' => '982 000 000', 'CLICMOV' => null, 'CLICPEC' => 'Ana'],
+            ['DEL3COD' => '', 'CLI1COD' => 'C00002', 'CLICNOM' => 'Bodegas Sur', 'CLICDI1' => null, 'CLICPO1' => null, 'CLICPR1' => null,
+                'CLICTEL' => null, 'CLICMOV' => null, 'CLICPEC' => null],
         ]);
         $db->table('LABPUM')->insert(['DEL3COD' => '', 'CLI3COD' => 'C00001', 'PUM1COD' => 1, 'PUMCDES' => 'Depósito',
             'PUMCLAT' => '43,0100', 'PUMCLON' => '-7.5560', 'PUMBBAJ' => 'F']);
@@ -477,7 +479,7 @@ class WebMuestreoTest extends TestCase
         $fila = DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 20)->first();
         $this->assertSame('N', $fila->FEPCEST);
         $this->assertSame('Cerrado', $fila->FEPCMOT);
-        $this->assertSame('Nadie', $fila->FEPCOBS);
+        $this->assertSame('No tomada: Nadie', $fila->FEPCOBS);
         $this->assertNotNull($fila->FEPTREA);
         $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)
             ->assertJsonPath('muestras.0.estado', 'no_tomada')->assertJsonPath('muestras.0.motivo', 'Cerrado')
@@ -487,6 +489,53 @@ class WebMuestreoTest extends TestCase
 
         $this->web()->deleteJson("/api/web/muestreo/muestras/{$muestra}/no-tomada")->assertNoContent();
         $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->assertJsonPath('muestras.0.estado', 'pendiente');
+        // Deshacer quita lo que añadió el técnico
+        $this->assertNull(DB::connection('dynamic')->table('LABFEP')->where('PLO3COD', 20)->value('FEPCOBS'));
+    }
+
+    public function test_no_se_pudo_tomar_conserva_las_observaciones_del_laboratorio(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $db = DB::connection('dynamic');
+        $db->table('LABFEP')->where('PLO3COD', 20)->update(['FEPCOBS' => 'Llamar antes']);
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        // Las indicaciones del laboratorio se ven mientras la muestra está por tomar
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)
+            ->assertJsonPath('muestras.0.observaciones', 'Llamar antes')->json('muestras.0.id');
+
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado', 'observaciones' => 'Nadie'])
+            ->assertNoContent();
+        $this->assertSame('Llamar antes · No tomada: Nadie', $db->table('LABFEP')->where('PLO3COD', 20)->value('FEPCOBS'));
+
+        $this->web()->deleteJson("/api/web/muestreo/muestras/{$muestra}/no-tomada")->assertNoContent();
+        $this->assertSame('Llamar antes', $db->table('LABFEP')->where('PLO3COD', 20)->value('FEPCOBS'));
+
+        // Sin observaciones del técnico, las del laboratorio no se tocan
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/no-tomada", ['motivo' => 'Cerrado'])->assertNoContent();
+        $this->assertSame('Llamar antes', $db->table('LABFEP')->where('PLO3COD', 20)->value('FEPCOBS'));
+        $this->web()->deleteJson("/api/web/muestreo/muestras/{$muestra}/no-tomada")->assertNoContent();
+        $this->assertSame('Llamar antes', $db->table('LABFEP')->where('PLO3COD', 20)->value('FEPCOBS'));
+    }
+
+    public function test_observaciones_largas_se_recortan(): void
+    {
+        $obs = fn (string $previas, string $suyas) => \App\Support\VeolabWebMuestreo::obsConNoTomada($previas, $suyas);
+        // Cabe todo lo del laboratorio: se recorta lo del técnico
+        $previas = str_repeat('a', 150);
+        $this->assertSame(255, mb_strlen($obs($previas, str_repeat('b', 200))));
+        $this->assertSame($previas, \App\Support\VeolabWebMuestreo::obsSinNoTomada($obs($previas, str_repeat('b', 200))));
+        // Sin sitio ni para lo del técnico, se recorta lo anterior
+        $this->assertStringEndsWith(' · No tomada: Nadie', $obs(str_repeat('a', 250), 'Nadie'));
+        $this->assertLessThanOrEqual(255, mb_strlen($obs(str_repeat('a', 250), 'Nadie')));
+    }
+
+    public function test_la_visita_trae_el_contacto_y_la_hora(): void
+    {
+        $this->entrarTecnico()->assertOk();
+        $ruta = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->assertOk();
+        $ruta->assertJsonPath('visitas.0.cliente.telefono', '982 000 000')->assertJsonPath('visitas.0.cliente.contacto', 'Ana')
+            ->assertJsonPath('visitas.0.hora', '08:00')
+            ->assertJsonPath('visitas.1.cliente.telefono', null)->assertJsonPath('visitas.1.hora', '12:30');
     }
 
     public function test_sin_escritura_no_marca_ni_toma(): void

@@ -40,7 +40,7 @@ class WebAvisosMail extends Mailable
                 'total'    => count($this->lista),
                 // Texto plano: los valores van tal cual, sin escapar como HTML
                 'informes' => array_map(fn ($i) => [
-                    'linea' => implode(' · ', array_filter(['Informe '.$i['informe'], 'Análisis '.$i['analisis'], $i['descripcion']])),
+                    'linea' => implode(' · ', array_filter(['Informe '.$i['informe'], 'Muestra '.$i['analisis'], $i['descripcion']])),
                     'url'   => $i['url'],
                 ], array_slice($this->lista, 0, VeolabWebAvisos::EN_CORREO)),
                 'resto'    => max(0, count($this->lista) - VeolabWebAvisos::EN_CORREO),

@@ -242,11 +242,16 @@ class VeolabWebResultados
                 DB::raw('MAX(SEC.SECCDES) as seccion'), DB::raw('MIN(OPE.OPETREP) as antigua')]);
         $pendientes = $porParametro(self::pendientes($base()))
             ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => ['n' => (int) $p->n, 'antigua' => self::fecha($p->antigua)]]);
+        // De lo pendiente, cuánto es de muestras urgentes (OPEBURG)
+        $urgentes = self::pendientes($base())->where('OPE.OPEBURG', 'T')->groupBy('RES.TEC3DEL', 'RES.TEC3COD')->limit(1000)
+            ->get(['RES.TEC3DEL', 'RES.TEC3COD', DB::raw('COUNT(*) as n')])
+            ->mapWithKeys(fn ($p) => [self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]) => (int) $p->n]);
         $parametros = $porParametro($base())
             ->map(fn ($p) => ['id' => $id = self::id([(string) $p->TEC3DEL, (string) $p->TEC3COD]),
                 'nombre' => trim((string) $p->nombre) ?: (string) $p->TEC3COD, 'pendientes' => $pendientes[$id]['n'] ?? 0,
                 // Recepción de la muestra pendiente que más lleva esperando (null sin pendientes)
                 'antigua' => $pendientes[$id]['antigua'] ?? null,
+                'urgentes' => $urgentes[$id] ?? 0,
                 'unidad' => trim((string) $p->unidad) ?: null, 'seccion' => trim((string) $p->seccion) ?: null,
                 'icono' => $p->icono === null ? null : (int) $p->icono, 'acreditado' => $p->acreditado !== null && $p->acreditado !== ''])
             ->sortBy(fn ($p) => mb_strtolower($p['nombre']))->values()->all();
@@ -269,6 +274,8 @@ class VeolabWebResultados
             'escribe' => $ctx['escribe'],
             'alcance' => $ctx['alcance'],
             'pendientes' => self::pendientes($base())->count(),
+            // De ellos, los de muestras urgentes
+            'urgentes' => self::pendientes($base())->where('OPE.OPEBURG', 'T')->count(),
             // Intervalo de estados de operación del perfil (ACCPER.PERNESD/PERNESH); null sin límite
             'estados' => $limitados ? ['desde' => max(0, $ctx['estado_desde']),
                 'hasta' => $ctx['estado_hasta'] > 0 ? $ctx['estado_hasta'] : 7] : null,
@@ -300,8 +307,8 @@ class VeolabWebResultados
      * GET /api/web/resultados/hoja: las filas de un parámetro o de un lote de muestras (ids), con
      * los filtros de sección, recepción y estados (estos dos, sin lote: las muestras elegidas salen
      * en cualquier estado); solo las técnicas por introducir salvo «todas» (también las completas).
-     * Por tandas de POR_TANDA, de la recepción más antigua a la más reciente: «desde» es
-     * la posición de la siguiente. Del lote se devuelve también cada muestra, aunque no tenga filas.
+     * Por tandas de POR_TANDA, de la recepción más antigua a la más reciente (las urgentes
+     * primero) o, con lote, en el orden en que se eligieron: «desde» es la posición de la siguiente. Del lote se devuelve también cada muestra, aunque no tenga filas.
      * Null si algún id no es válido.
      */
     public static function hoja(array $ctx, array $filtros): ?array
@@ -349,6 +356,19 @@ class VeolabWebResultados
         }
 
         $desde = max(0, (int) ($filtros['desde'] ?? 0));
+        if ($lote !== []) {
+            // El lote, en el orden en que se eligieron sus muestras (la gradilla que se va leyendo)
+            $casos = [];
+            $valores = [];
+            foreach ($lote as $n => $op) {
+                $casos[] = "WHEN RES.OPE3DEL = ? AND RES.OPE3SER = ? AND RES.OPE3COD = ? THEN {$n}";
+                array_push($valores, $op[0], $op[1], $op[2]);
+            }
+            $q->orderByRaw('CASE '.implode(' ', $casos).' ELSE '.count($lote).' END', $valores);
+        } else {
+            // Sin lote, las urgentes primero (el filtro «Urgentes» de Resultados de Veolab)
+            $q->orderByRaw("CASE WHEN OPE.OPEBURG = 'T' THEN 0 ELSE 1 END");
+        }
         $tecnicas = $q->orderBy('OPE.OPETREP')->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD')
             ->orderBy('RES.RESNORD')
             ->offset($desde)->limit(self::POR_TANDA + 1)
@@ -428,8 +448,12 @@ class VeolabWebResultados
             return null;
         }
         $desde = max(0, (int) ($f['desde'] ?? 0));
-        $grupos = $q->groupBy('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD')
-            ->orderBy(DB::raw('MIN(OPE.OPETREP)'), $todas ? 'desc' : 'asc')
+        $q->groupBy('OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD');
+        if (! $todas) {
+            // Las urgentes primero, como en la hoja
+            $q->orderByRaw("MAX(CASE WHEN OPE.OPEBURG = 'T' THEN 1 ELSE 0 END) DESC");
+        }
+        $grupos = $q->orderBy(DB::raw('MIN(OPE.OPETREP)'), $todas ? 'desc' : 'asc')
             ->orderBy('OPE.DEL3COD')->orderBy('OPE.OPE1SER')->orderBy('OPE.OPE1COD', $todas ? 'desc' : 'asc')
             ->offset($desde)->limit(self::POR_TANDA + 1)
             ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', DB::raw('COUNT(*) as n')]);
@@ -458,7 +482,7 @@ class VeolabWebResultados
         }
         $filas = self::visibles($ctx)->where(fn ($w) => self::whereOperaciones($w, $ops, 'RES'))->distinct()
             ->get(['OPE.DEL3COD', 'OPE.OPE1SER', 'OPE.OPE1COD', 'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPETREP',
-                'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.OPENEST'])
+                'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.OPENEST', 'OPE.OPEBURG'])
             ->keyBy(fn ($o) => self::clave([(string) $o->DEL3COD, (string) $o->OPE1SER, (int) $o->OPE1COD]));
         $clientes = self::nombres('SINCLI', 'CLI1COD', 'CLICNOM', $filas->map(fn ($o) => [(string) $o->CLI2DEL, (string) $o->CLI2COD])->values()->all());
         $out = [];
@@ -477,6 +501,7 @@ class VeolabWebResultados
                 'inicio' => self::fecha($o->OPEDINI),
                 'fin' => self::fecha($o->OPEDFIN),
                 'estado' => (int) $o->OPENEST,
+                'urgente' => (string) ($o->OPEBURG ?? '') === 'T',
             ];
         }
 
@@ -670,7 +695,7 @@ class VeolabWebResultados
     public static function guardar(array $ctx, array $operaciones): array
     {
         if (! $ctx['escribe']) {
-            throw new BusinessRuleException('Tu perfil solo puede consultar los resultados');
+            throw new BusinessRuleException('Tu usuario solo puede consultar los resultados');
         }
         $out = [];
         foreach ($operaciones as $entrada) {
@@ -687,7 +712,7 @@ class VeolabWebResultados
         $op = self::claveOperacion($id);
         $resultado = ['id' => $id, 'guardada' => false, 'error' => null, 'conflictos' => [], 'avisos' => [], 'filas' => [], 'muestra' => null];
         if ($op === null) {
-            return ['error' => 'Operación no encontrada'] + $resultado;
+            return ['error' => 'Muestra no encontrada'] + $resultado;
         }
 
         // Solo técnicas que el usuario ve
@@ -696,7 +721,7 @@ class VeolabWebResultados
             ->get(['RES.TEC3DEL', 'RES.TEC3COD'])
             ->mapWithKeys(fn ($t) => [VeolabResults::key((string) $t->TEC3DEL, (string) $t->TEC3COD) => true])->all();
         if ($visibles === []) {
-            return ['error' => 'Operación no encontrada'] + $resultado;
+            return ['error' => 'Muestra no encontrada'] + $resultado;
         }
 
         $lineas = [];
@@ -704,7 +729,7 @@ class VeolabWebResultados
         foreach ($entrada['tecnicas'] ?? [] as $t) {
             $tec = self::decodificar((string) ($t['tecnica'] ?? ''));
             if (! is_array($tec) || count($tec) !== 2 || ! isset($visibles[VeolabResults::key((string) $tec[0], (string) $tec[1])])) {
-                return ['error' => 'Hay un parámetro que no está en la operación o que no puedes ver'] + $resultado;
+                return ['error' => 'Hay un parámetro que no está en la muestra o que no puedes ver'] + $resultado;
             }
             $linea = ['tecnica_delegacion' => (string) $tec[0], 'tecnica_codigo' => (string) $tec[1],
                 'valores' => array_map(fn ($v) => $v === null ? '' : (string) $v, (array) ($t['valores'] ?? []))];
@@ -752,7 +777,7 @@ class VeolabWebResultados
             return ['error' => implode(' ', array_merge(...array_values($e->errors())))] + $resultado;
         }
         if ($datos === null) {
-            return ['error' => 'Operación no encontrada'] + $resultado;
+            return ['error' => 'Muestra no encontrada'] + $resultado;
         }
 
         return [
@@ -906,7 +931,9 @@ class VeolabWebResultados
 
     private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
         'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES', 'SEC.SECNICO', 'RES.RESDACR',
-        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.DIC2DEL', 'OPE.DIC2COD'];
+        'RES.RESCNOR', 'RES.RESNORD', 'RES.RESNTIE', 'SEC.SECNORD',
+        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.DIC2DEL', 'OPE.DIC2COD',
+        'OPE.OPEBURG'];
 
     /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
     private static function filasDe(array $ctx, array $op, array $visibles, ?array $rejilla): array
@@ -960,6 +987,8 @@ class VeolabWebResultados
             array_filter($tecnicas, fn ($t) => (int) $t->DIC2COD > 0)));
         $bloqueos = self::bloqueos($ctx, $ops);
         $bloqueosParametro = self::bloqueosParametro($ctx, $tecnicas);
+        $equipos = self::equipos($ops);
+        $festivos = null;
 
         $out = [];
         foreach ($tecnicas as $t) {
@@ -971,6 +1000,10 @@ class VeolabWebResultados
             $analista = [(string) ($campo('EMP2DEL') ?? ''), (int) ($campo('EMP2COD') ?? 0)];
             $bloqueo = self::ajena($ctx, $op) ? 'delegacion' : ($bloqueos[self::clave($op)] ?? null);
             $bloqueoParametro = $bloqueosParametro[self::clave([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD])] ?? null;
+            $inicio = self::fecha($campo('RESTINI'));
+            if ($inicio !== null) {
+                $festivos ??= self::festivos($ctx);
+            }
 
             $out[] = [
                 'id' => self::id([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD]),
@@ -986,6 +1019,8 @@ class VeolabWebResultados
                     'inicio' => self::fecha($t->OPEDINI),
                     'fin' => self::fecha($t->OPEDFIN),
                     'dictamen' => self::dictamen((string) $t->DIC2DEL, (int) $t->DIC2COD, $dictamenes),
+                    // Urgente (OPEBURG): el filtro «Urgentes» de Resultados de Veolab
+                    'urgente' => (string) ($t->OPEBURG ?? '') === 'T',
                 ],
                 'parametro' => [
                     'id' => self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD]),
@@ -993,10 +1028,20 @@ class VeolabWebResultados
                     'unidad' => self::texto($t->RESCUNI),
                 ],
                 'seccion' => self::texto($t->SECCDES),
+                // Posición de la sección (SECNORD) y del parámetro en la muestra (RESNORD): el orden de Veolab
+                'seccion_orden' => $t->SECNORD === null ? null : (int) $t->SECNORD,
+                'orden' => (int) ($t->RESNORD ?? 0),
+                // La normativa del parámetro (RESCNOR, la columna «Normativa» de FichaResultados): el texto
+                // para personas; los límites que marcan salen del intervalo, no de aquí
+                'normativa' => self::texto($t->RESCNOR),
+                // Días laborables de retraso sobre el tiempo de la técnica (columna «Desvío»)
+                'desvio' => self::desvio($inicio, self::fecha($campo('RESTFIN')), (int) ($t->RESNTIE ?? 0), $festivos ?? []),
+                // Equipos registrados como usos en el parámetro (columna «Equipos»; solo se ven)
+                'equipos' => $equipos[self::clave([$op[0], $op[1], $op[2], (string) $t->TEC3DEL, (string) $t->TEC3COD])] ?? [],
                 // La bola de la sección en Veolab (SECNICO) y la medalla si el resultado está acreditado
                 'seccion_icono' => $t->SECNICO === null ? null : (int) $t->SECNICO,
                 'acreditado' => $t->RESDACR !== null && $t->RESDACR !== '',
-                'inicio' => self::fecha($campo('RESTINI')),
+                'inicio' => $inicio,
                 'fin' => self::fecha($campo('RESTFIN')),
                 'analista' => $analista[1] > 0 ? ($empleados[self::clave($analista)] ?? null) : null,
                 'analista_id' => $analista[1] > 0 ? self::id($analista) : null,
@@ -1127,6 +1172,78 @@ class VeolabWebResultados
         return $out;
     }
 
+    /**
+     * Equipos usados en cada técnica de unas operaciones (LeerEquiposResultados de FichaResultados):
+     * usos de inventario (ALMMOV tipo U) de productos que son equipos (PRDBEQU), por descripción y
+     * serie, con su texto (ALM_TextoEquipo: sin la serie oculta). clave operación y técnica => textos.
+     */
+    private static function equipos(array $ops): array
+    {
+        if ($ops === [] || ! VeolabEsquema::tieneTabla('ALMMOV') || ! VeolabEsquema::tieneTabla('ALMPRD')) {
+            return [];
+        }
+        $out = [];
+        DB::connection('dynamic')->table('ALMMOV')
+            ->join('ALMPRD', fn ($j) => $j->on('ALMPRD.DEL3COD', '=', 'ALMMOV.PRD2DEL')->on('ALMPRD.PRD1COD', '=', 'ALMMOV.PRD2COD'))
+            ->where('ALMMOV.MOVCTIP', VeolabStock::MOV_USO)->where('ALMPRD.PRDBEQU', 'T')
+            ->where(function ($w) use ($ops) {
+                foreach ($ops as [$del, $ser, $cod]) {
+                    $w->orWhere(fn ($o) => $o->where('ALMMOV.OPE2DEL', $del)->where('ALMMOV.OPE2SER', $ser)->where('ALMMOV.OPE2COD', $cod));
+                }
+            })
+            ->orderBy('ALMMOV.TEC2DEL')->orderBy('ALMMOV.TEC2COD')->orderBy('ALMPRD.PRDCDES')->orderBy('ALMMOV.SEL2COD')
+            ->get(['ALMMOV.OPE2DEL', 'ALMMOV.OPE2SER', 'ALMMOV.OPE2COD', 'ALMMOV.TEC2DEL', 'ALMMOV.TEC2COD', 'ALMMOV.SEL2COD', 'ALMPRD.PRDCDES'])
+            ->each(function ($u) use (&$out) {
+                $serie = (string) $u->SEL2COD;
+                $texto = trim((string) $u->PRDCDES).($serie !== '' && $serie !== VeolabStock::SERIE_UNICA ? " ({$serie})" : '');
+                $clave = self::clave([(string) $u->OPE2DEL, (string) $u->OPE2SER, (int) $u->OPE2COD, (string) $u->TEC2DEL, (string) $u->TEC2COD]);
+                if (! in_array($texto, $out[$clave] ?? [], true)) {
+                    $out[$clave][] = $texto;
+                }
+            });
+
+        return $out;
+    }
+
+    /**
+     * Festivos de la delegación del usuario (AGEFES), como AGE_ConstruirListaFestivos: solo con el
+     * módulo de agenda. Fechas aaaa-mm-dd => true.
+     */
+    private static function festivos(array $ctx): array
+    {
+        $db = DB::connection('dynamic');
+        if (! VeolabEsquema::tieneTabla('AGEFES') || ! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'AGE')) {
+            return [];
+        }
+
+        return $db->table('AGEFES')->where('DEL3COD', $ctx['delegacion'])->pluck('FESTFEC')
+            ->mapWithKeys(fn ($f) => [substr((string) $f, 0, 10) => true])->all();
+    }
+
+    /**
+     * Desvío del parámetro (LAB_CalcularDesvio): días laborables (sin sábados, domingos ni
+     * festivos) del inicio al fin, o a hoy sin fin, menos el tiempo de la técnica (RESNTIE). Solo
+     * si es positivo; null sin inicio o sin retraso.
+     */
+    public static function desvio(?string $inicio, ?string $fin, int $tiempo, array $festivos): ?int
+    {
+        if ($inicio === null) {
+            return null;
+        }
+        $dia = new \DateTimeImmutable(substr($inicio, 0, 10));
+        $hasta = new \DateTimeImmutable($fin !== null ? substr($fin, 0, 10) : date('Y-m-d'));
+        $laborables = 0;
+        // Como AGE_DiferenciaDiasLaborables: de un día al otro, sin contar el último
+        for ($n = 0; $dia < $hasta && $n < 3660; $n++, $dia = $dia->modify('+1 day')) {
+            if ((int) $dia->format('N') < 6 && ! isset($festivos[$dia->format('Y-m-d')])) {
+                $laborables++;
+            }
+        }
+        $desvio = $laborables - $tiempo;
+
+        return $desvio > 0 ? $desvio : null;
+    }
+
     /** El dictamen de una operación {id, nombre}, o null sin él. */
     private static function dictamen(string $del, int $cod, ?array $nombres = null): ?array
     {
@@ -1147,9 +1264,9 @@ class VeolabWebResultados
     private static function textoBloqueo(string $bloqueo): string
     {
         return match ($bloqueo) {
-            'validado' => 'La operación está en un informe validado y sus resultados no pueden modificarse',
-            'delegacion' => 'La operación no es de tu delegación: sus resultados solo se pueden consultar',
-            default => 'La operación está en un informe firmado y sus resultados no pueden modificarse',
+            'validado' => 'La muestra está en un informe validado y sus resultados no pueden modificarse',
+            'delegacion' => 'La muestra no es de tu delegación: sus resultados solo se pueden consultar',
+            default => 'La muestra está en un informe firmado y sus resultados no pueden modificarse',
         };
     }
 

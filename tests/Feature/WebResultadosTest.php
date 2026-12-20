@@ -48,15 +48,15 @@ class WebResultadosTest extends TestCase
     private function crearTablas(): void
     {
         $tablas = [
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD', 'DIC2DEL'], 'i' => ['OPE1COD', 'OPENEST', 'DIC2COD'],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD', 'DIC2DEL', 'OPEBURG'], 'i' => ['OPE1COD', 'OPENEST', 'DIC2COD'],
                 'd' => ['OPETREP', 'OPEDINI', 'OPEDFIN']],
             'LABDIC' => ['s' => ['DEL3COD', 'DICCDES', 'DICBBAJ'], 'i' => ['DIC1COD']],
-            'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL'],
-                'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],
+            'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL', 'RESCNOR'],
+                'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD', 'RESNTIE'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],
             'LABCOR' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'CORCVAL', 'CORCTIT', 'CORCTI2', 'CORCTI3', 'CORBACT', 'CORBEDI', 'CORBRES', 'MAR2DEL'],
                 'i' => ['OPE3COD', 'COR1COD', 'MAR2COD']],
             'LABCOT' => ['s' => ['TEC3DEL', 'TEC3COD', 'COTCTIP', 'COTCSEL', 'COTCPRE', 'COTCFOM'], 'i' => ['COT1COD']],
-            'LABSEC' => ['s' => ['DEL3COD', 'SECCDES', 'DEP2DEL'], 'i' => ['SEC1COD', 'DEP2COD', 'SECNICO']],
+            'LABSEC' => ['s' => ['DEL3COD', 'SECCDES', 'DEP2DEL'], 'i' => ['SEC1COD', 'DEP2COD', 'SECNICO', 'SECNORD']],
             'LABMAR' => ['s' => ['DEL3COD', 'MARCDES', 'MARCESF', 'MARCSUS', 'MARBBAJ'], 'i' => ['MAR1COD', 'MARNCOF', 'MARNCOB']],
             'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM'], 'i' => []],
             'GRHEMP' => ['s' => ['DEL3COD', 'EMPCNOM', 'EMPBANA', 'EMPBBAJ'], 'i' => ['EMP1COD']],
@@ -243,10 +243,10 @@ class WebResultadosTest extends TestCase
             array_map(fn ($m) => [$m['id'], $m['pendientes'], $m['estado']], $todas));
         $this->assertSame(['2026-12-15T10:00:00', null], [$todas[2]['inicio'], $todas[2]['fin']]);
 
-        // Un lote: lo pendiente de sus muestras, de la recepción más antigua a la más reciente
+        // Un lote: lo pendiente de sus muestras, en el orden en que se eligieron (la gradilla leída)
         $lote = $this->idOperacion(2).','.$this->idOperacion(1);
         $hoja = $this->web()->getJson('/api/web/resultados/hoja?lote='.$lote)->assertOk()->json();
-        $this->assertSame([['Muestra 1', 'pH'], ['Muestra 2', 'pH'], ['Muestra 2', 'Olor']],
+        $this->assertSame([['Muestra 2', 'pH'], ['Muestra 2', 'Olor'], ['Muestra 1', 'pH']],
             array_map(fn ($f) => [$f['operacion']['descripcion'], $f['parametro']['nombre']], $hoja['filas']));
         $this->assertSame([false, null, ['Muestra 2', 'Muestra 1']], [$hoja['hay_mas'], $hoja['siguiente'], array_column($hoja['lote'], 'descripcion')]);
         // Con los ya hechos, también el Hierro de la 1
@@ -360,10 +360,10 @@ class WebResultadosTest extends TestCase
         $this->assertSame(['Muestra 2', 'Muestra 2'],
             array_column(array_column($this->web()->getJson('/api/web/resultados/hoja')->json('filas'), 'operacion'), 'descripcion'));
         $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->assertOk()->assertJsonCount(0, 'filas');
-        $guardar(1)->assertOk()->assertJsonPath('operaciones.0.error', 'Operación no encontrada');
+        $guardar(1)->assertOk()->assertJsonPath('operaciones.0.error', 'Muestra no encontrada');
         $this->web()->postJson('/api/web/resultados/calcular', ['operaciones' => [[
             'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => ['A' => '7,2']]],
-        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'Operación no encontrada');
+        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'Muestra no encontrada');
         $this->assertSame([], $motor->peticiones);
         $guardar(2)->assertOk()->assertJsonPath('operaciones.0.guardada', true);
 
@@ -388,9 +388,9 @@ class WebResultadosTest extends TestCase
 
         // Con acceso a todas: cualquier firma aplicada bloquea
         $this->entrarTecnico()->assertOk();
-        $this->assertSame([false, 'La operación está en un informe firmado y sus resultados no pueden modificarse'],
+        $this->assertSame([false, 'La muestra está en un informe firmado y sus resultados no pueden modificarse'],
             [$hoja()[0]['editable'], $hoja()[0]['bloqueo']]);
-        $guardar()->assertOk()->assertJsonPath('operaciones.0.error', 'La operación está en un informe firmado y sus resultados no pueden modificarse');
+        $guardar()->assertOk()->assertJsonPath('operaciones.0.error', 'La muestra está en un informe firmado y sus resultados no pueden modificarse');
         $this->assertSame([], $motor->peticiones);
 
         // Por departamento (Microbiología, el 4): la firma de otro departamento no bloquea, y el motor lo sabe
@@ -484,7 +484,7 @@ class WebResultadosTest extends TestCase
         // Un parámetro que no es de la operación no llega al motor
         $this->web()->postJson('/api/web/resultados/calcular', ['operaciones' => [[
             'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('OL'), 'valores' => ['A' => 'Normal']]],
-        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'Hay un parámetro que no está en la operación o que no puedes ver');
+        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'Hay un parámetro que no está en la muestra o que no puedes ver');
         $this->assertCount(1, $motor->peticiones);
     }
 
@@ -531,8 +531,8 @@ class WebResultadosTest extends TestCase
         $db->table('LABINF')->insert(['DEL3COD' => '', 'INF1SER' => '', 'INF1COD' => 1, 'INFCVAL' => 'V', 'INFBSUS' => 'F']);
         $db->table('LABIYO')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 1, 'INF3DEL' => '', 'INF3SER' => '', 'INF3COD' => 1, 'IYOBHIS' => 'F']);
         $fila = $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->json('filas.0');
-        $this->assertSame([false, 'La operación está en un informe validado y sus resultados no pueden modificarse'], [$fila['editable'], $fila['bloqueo']]);
-        $guardar(1)->assertOk()->assertJsonPath('operaciones.0.error', 'La operación está en un informe validado y sus resultados no pueden modificarse');
+        $this->assertSame([false, 'La muestra está en un informe validado y sus resultados no pueden modificarse'], [$fila['editable'], $fila['bloqueo']]);
+        $guardar(1)->assertOk()->assertJsonPath('operaciones.0.error', 'La muestra está en un informe validado y sus resultados no pueden modificarse');
         $this->assertCount(2, $motor->peticiones);
     }
 
@@ -675,6 +675,69 @@ class WebResultadosTest extends TestCase
         $this->assertCount(2, $motor->peticiones);
     }
 
+    public function test_normativa_orden_urgentes_desvio_y_equipos(): void
+    {
+        $db = DB::connection('dynamic');
+        $db->table('LABRES')->where('OPE3COD', 1)->where('TEC3COD', 'PH')->update(['RESCNOR' => '6,5 - 9,5', 'RESNTIE' => 2,
+            'RESTINI' => '2026-12-14 09:00:00', 'RESTFIN' => '2026-12-21 10:00:00']);
+        $db->table('LABSEC')->where('SEC1COD', 2)->update(['SECNORD' => 1]);
+        $db->table('LABSEC')->where('SEC1COD', 1)->update(['SECNORD' => 2]);
+        $db->table('LABOPE')->where('OPE1COD', 2)->update(['OPEBURG' => 'T', 'OPETREP' => '2026-12-16 09:00:00']);
+        Schema::connection('dynamic')->create('ALMMOV', function (Blueprint $t) {
+            foreach (['OPE2DEL', 'OPE2SER', 'TEC2DEL', 'TEC2COD', 'PRD2DEL', 'PRD2COD', 'SEL2COD', 'MOVCTIP'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('OPE2COD')->nullable();
+        });
+        Schema::connection('dynamic')->create('ALMPRD', function (Blueprint $t) {
+            foreach (['DEL3COD', 'PRD1COD', 'PRDCDES', 'PRDBEQU'] as $c) {
+                $t->string($c)->nullable();
+            }
+        });
+        $db->table('ALMPRD')->insert([['DEL3COD' => '', 'PRD1COD' => 'PH1', 'PRDCDES' => 'pH-metro', 'PRDBEQU' => 'T'],
+            ['DEL3COD' => '', 'PRD1COD' => 'TAMP', 'PRDCDES' => 'Tampón', 'PRDBEQU' => 'F']]);
+        $uso = fn (string $prd, string $serie, string $tipo = 'U') => ['OPE2DEL' => '', 'OPE2SER' => '', 'OPE2COD' => 1, 'TEC2DEL' => '', 'TEC2COD' => 'PH',
+            'PRD2DEL' => '', 'PRD2COD' => $prd, 'SEL2COD' => $serie, 'MOVCTIP' => $tipo];
+        $db->table('ALMMOV')->insert([$uso('PH1', 'S-7'), $uso('TAMP', 'L1'), $uso('PH1', 'S-8', 'C')]);
+        $this->entrarTecnico()->assertOk();
+
+        // Sin lote, las urgentes primero; con sus urgentes en la lista de trabajo
+        $filas = $this->web()->getJson('/api/web/resultados/hoja?parametro='.$this->idTecnica('PH'))->assertOk()->json('filas');
+        $this->assertSame([['Muestra 2', true], ['Muestra 1', false]],
+            array_map(fn ($f) => [$f['operacion']['descripcion'], $f['operacion']['urgente']], $filas));
+        $filtros = $this->web()->getJson('/api/web/resultados/filtros')->json();
+        $this->assertSame([2, ['Hierro' => 0, 'Olor' => 1, 'pH' => 1]], [$filtros['urgentes'], array_column($filtros['parametros'], 'urgentes', 'nombre')]);
+        $this->assertSame([[$this->idOperacion(2), true], [$this->idOperacion(1), false]],
+            array_map(fn ($m) => [$m['id'], $m['urgente']], $this->web()->getJson('/api/web/resultados/muestras')->json('muestras')));
+
+        // Normativa, orden, desvío (5 días laborables del lunes 14 al lunes 21, menos 2 de la técnica) y equipos usados
+        $ph = $filas[1];
+        $this->assertSame(['6,5 - 9,5', 1, 2, 3, ['pH-metro (S-7)']],
+            [$ph['normativa'], $ph['orden'], $ph['seccion_orden'], $ph['desvio'], $ph['equipos']]);
+        $this->assertSame([null, null, []], [$filas[0]['normativa'], $filas[0]['desvio'], $filas[0]['equipos']]);
+    }
+
+    public function test_desvio_en_dias_laborables(): void
+    {
+        $desvio = fn (?string $ini, ?string $fin, int $tiempo, array $festivos = []) => \App\Support\VeolabWebResultados::desvio($ini, $fin, $tiempo, $festivos);
+        // Del viernes 18 al lunes 21: un día laborable (el fin de semana no cuenta)
+        $this->assertNull($desvio('2026-12-18T09:00:00', '2026-12-21T09:00:00', 1));
+        $this->assertSame(1, $desvio('2026-12-18T09:00:00', '2026-12-21T09:00:00', 0));
+        // Con un festivo en medio, uno menos
+        $this->assertSame(3, $desvio('2026-12-14T09:00:00', '2026-12-21T09:00:00', 1, ['2026-12-16' => true]));
+        $this->assertNull($desvio(null, null, 0));
+    }
+
+    public function test_numeros_como_los_acepta_la_ficha_de_resultados(): void
+    {
+        config(['veolab.decimal_separator' => ',']);
+        $casos = ['7,2' => '7,2', '7.2' => '7,2', ',5' => '0,5', '-.5' => '-0,5', '5,' => '5', ' 12 ' => '12', '1E+05' => '1E+05',
+            '1,5e-3' => '1,5E-3', '2E5' => '2E5', 'abc' => null, ',' => null, '' => null, '1.000,5' => null, '<5' => null, 'E5' => null];
+        foreach ($casos as $texto => $esperado) {
+            $this->assertSame($esperado, VeolabResults::numberText((string) $texto), "«{$texto}»");
+        }
+    }
+
     public function test_historial_de_una_fila_con_acc_aud(): void
     {
         $db = DB::connection('dynamic');
@@ -715,10 +778,10 @@ class WebResultadosTest extends TestCase
 
         // Ve las comunes, pero como en FichaResultados solo puede cambiar las de su delegación
         $fila = $this->web()->getJson('/api/web/resultados/hoja?operacion='.$this->idOperacion(1))->assertOk()->json('filas.0');
-        $this->assertSame([false, 'La operación no es de tu delegación: sus resultados solo se pueden consultar'], [$fila['editable'], $fila['bloqueo']]);
+        $this->assertSame([false, 'La muestra no es de tu delegación: sus resultados solo se pueden consultar'], [$fila['editable'], $fila['bloqueo']]);
         $this->web()->postJson('/api/web/resultados/guardar', ['operaciones' => [[
             'id' => $this->idOperacion(1), 'tecnicas' => [['tecnica' => $this->idTecnica('PH'), 'valores' => ['A' => '7,2']]],
-        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'La operación no es de tu delegación: sus resultados solo se pueden consultar');
+        ]]])->assertOk()->assertJsonPath('operaciones.0.error', 'La muestra no es de tu delegación: sus resultados solo se pueden consultar');
         $this->assertSame([], $motor->peticiones);
     }
 }

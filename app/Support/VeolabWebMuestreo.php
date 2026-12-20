@@ -483,7 +483,7 @@ class VeolabWebMuestreo
             }
         }
         if (! $fechas && ! $tomas) {
-            throw new BusinessRuleException('Las muestras de esta visita ya tienen operación: organízalas en Veolab', 'muestras_con_operacion');
+            throw new BusinessRuleException('Las muestras de esta visita ya están registradas en el laboratorio y no se pueden mover desde aquí', 'muestras_con_operacion');
         }
         $clave = VeolabCollections::create([
             'delegacion' => $fechas ? $fechas[0][0] : $tomas[0][0], 'serie' => '', 'fecha' => $dia,
@@ -650,6 +650,8 @@ class VeolabWebMuestreo
     /**
      * «No se pudo tomar»: la fecha de planificación queda no realizada con su motivo (y, si las hay,
      * las observaciones del técnico) y la hora del intento. Solo muestras previstas sin operación.
+     * Las observaciones del técnico van detrás de las que ya tenía la fecha (las del laboratorio),
+     * tras NO_TOMADA_OBS, para que «Deshacer» pueda quitarlas sin tocar lo anterior.
      */
     public static function noTomada(array $ctx, string $id, string $motivo, ?string $observaciones, ?string $cuando = null): bool
     {
@@ -663,22 +665,64 @@ class VeolabWebMuestreo
             VeolabPlanningDates::annul((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD, $motivo, $cuando, $ctx['actor']);
             if ($observaciones !== null && trim($observaciones) !== '') {
                 VeolabPlanningDates::updateDetails((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD,
-                    ['observaciones' => mb_substr(trim($observaciones), 0, 255)], $ctx['actor']);
+                    ['observaciones' => self::obsConNoTomada((string) ($fecha->FEPCOBS ?? ''), $observaciones)], $ctx['actor']);
             }
         });
 
         return true;
     }
 
-    /** Deshace «No se pudo tomar»: la muestra vuelve a estar pendiente. */
+    /** Marca de las observaciones que añade «No se pudo tomar» detrás de las de la fecha */
+    private const NO_TOMADA_OBS = 'No tomada: ';
+
+    /** Las observaciones de la fecha con las del técnico detrás («<previas> · No tomada: <texto>»), en 255 caracteres. */
+    public static function obsConNoTomada(string $previas, string $observaciones): string
+    {
+        $previas = trim($previas);
+        $nuevas = self::NO_TOMADA_OBS.trim($observaciones);
+        if ($previas === '') {
+            return mb_substr($nuevas, 0, 255);
+        }
+        // Sin sitio, se recorta lo del técnico; solo si no caben ni 40 caracteres suyos, lo anterior
+        $minimo = min(mb_strlen($nuevas), mb_strlen(self::NO_TOMADA_OBS) + 40);
+        if (mb_strlen($previas) + 3 + $minimo > 255) {
+            $previas = rtrim(mb_substr($previas, 0, 255 - 3 - $minimo - 1)).'…';
+        }
+
+        return mb_substr($previas.' · '.$nuevas, 0, 255);
+    }
+
+    /** Las observaciones de la fecha sin lo que añadió «No se pudo tomar» (null si no queda nada). */
+    public static function obsSinNoTomada(?string $obs): ?string
+    {
+        $obs = trim((string) $obs);
+        if (str_starts_with($obs, self::NO_TOMADA_OBS)) {
+            return null;
+        }
+        $marca = mb_strrpos($obs, ' · '.self::NO_TOMADA_OBS);
+        if ($marca !== false) {
+            $obs = trim(mb_substr($obs, 0, $marca));
+        }
+
+        return $obs === '' ? null : $obs;
+    }
+
+    /** Deshace «No se pudo tomar»: la muestra vuelve a estar pendiente, con las observaciones que tenía. */
     public static function deshacerNoTomada(array $ctx, string $id): bool
     {
         $fecha = self::fechaDeMuestra($ctx, $id, true);
         if ($fecha === null) {
             return false;
         }
-        DB::connection('dynamic')->transaction(fn () => VeolabPlanningDates::markGenerated((string) $fecha->PLO3DEL,
-            (int) $fecha->PLO3COD, (int) $fecha->FEP1COD, false, $ctx['actor']));
+        DB::connection('dynamic')->transaction(function () use ($ctx, $fecha) {
+            VeolabPlanningDates::markGenerated((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD, false, $ctx['actor']);
+            $previas = trim((string) ($fecha->FEPCOBS ?? ''));
+            $sin = self::obsSinNoTomada($previas);
+            if ($previas !== '' && $sin !== $previas) {
+                VeolabPlanningDates::updateDetails((string) $fecha->PLO3DEL, (int) $fecha->PLO3COD, (int) $fecha->FEP1COD,
+                    ['observaciones' => $sin], $ctx['actor']);
+            }
+        });
 
         return true;
     }
@@ -871,6 +915,8 @@ class VeolabWebMuestreo
             'corregible' => $corregible,
             'valores' => $corregible ? (object) $valores : (object) [],
             'medidas' => $corregible ? self::medidasParaCorregir($op) : [],
+            // Sus servicios, para pedir también los campos ligados a ellos que aún están vacíos
+            'claves_servicios' => $corregible ? array_map(fn ($s) => self::id($s), self::tecnicasOperacion($op)[1]) : [],
         ] + self::datosDeLaToma($op, VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM'));
     }
 
@@ -1564,7 +1610,8 @@ class VeolabWebMuestreo
         $autodefinibles = [];
         foreach ((array) ($datos['campos'] ?? []) as $id => $valor) {
             if (! isset($validos[$id]) || is_array($valor)) {
-                throw new BusinessRuleException("El campo '{$id}' no se puede rellenar en la toma");
+                // Lo normal: el laboratorio ha cambiado los datos que se piden en la toma después de hacerla
+                throw new BusinessRuleException('La toma lleva un dato que el laboratorio ya no pide en campo. Revísala y vuelve a guardarla.');
             }
             $valor = $valor === null ? '' : trim((string) $valor);
             if (str_starts_with($id, 'F:')) {
@@ -2002,6 +2049,8 @@ class VeolabWebMuestreo
             'firmada' => self::fecha($r->RCGTFIR ?? null),
             'observaciones' => trim((string) ($r->RCGCOBS ?? '')) ?: null,
             'resumen' => self::resumen($muestras),
+            // La primera hora prevista de sus muestras, para la ruta
+            'hora' => self::horaPrevista($muestras),
             'posicion' => self::posicion($muestras),
         ] + ($conMuestras ? [
             'muestras' => $muestras,
@@ -2130,6 +2179,7 @@ class VeolabWebMuestreo
                 'orden' => null,
                 'llegada' => null, 'salida' => null, 'firma' => null, 'observaciones' => null,
                 'resumen' => self::resumen($muestras),
+                'hora' => self::horaPrevista($muestras),
                 'posicion' => self::posicion($muestras),
             ] + ($conMuestras ? ['muestras' => $muestras] : []);
         }
@@ -2379,8 +2429,10 @@ class VeolabWebMuestreo
         static $cache = [];
         $k = DB::connection('dynamic')->getDatabaseName()."\x1B".$del."\x1B".$cod;
         if (! isset($cache[$k])) {
+            // Y el teléfono y la persona de contacto, para avisar o preguntar desde la visita
+            $contacto = array_values(array_filter(['CLICTEL', 'CLICMOV', 'CLICPEC'], fn ($col) => VeolabEsquema::tieneColumna('SINCLI', $col)));
             $c = $cod === '' ? null : DB::connection('dynamic')->table('SINCLI')->where('DEL3COD', $del)->where('CLI1COD', $cod)
-                ->first(['CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1']);
+                ->first(array_merge(['CLICNOM', 'CLICDI1', 'CLICPO1', 'CLICPR1'], $contacto));
             $cache[$k] = [
                 'id'         => self::id([$del, $cod]),
                 'delegacion' => $del,
@@ -2389,6 +2441,9 @@ class VeolabWebMuestreo
                 // Dirección, población y provincia (si no es la población), para llegar
                 'direccion' => $c ? (implode(', ', array_unique(array_filter(array_map(fn ($v) => trim((string) $v),
                     [$c->CLICDI1, $c->CLICPO1, $c->CLICPR1])))) ?: null) : null,
+                'telefono' => $c ? (trim((string) ($c->CLICTEL ?? '')) ?: null) : null,
+                'movil' => $c ? (trim((string) ($c->CLICMOV ?? '')) ?: null) : null,
+                'contacto' => $c ? (trim((string) ($c->CLICPEC ?? '')) ?: null) : null,
             ];
         }
 
@@ -2410,6 +2465,14 @@ class VeolabWebMuestreo
         }
 
         return null;
+    }
+
+    /** La primera hora prevista («09:30») de las muestras de una visita, o null si ninguna la tiene. */
+    private static function horaPrevista(array $muestras): ?string
+    {
+        $horas = array_filter(array_map(fn ($m) => $m['hora'] ?? null, $muestras));
+
+        return $horas ? min($horas) : null;
     }
 
     private static function resumen(array $muestras): array

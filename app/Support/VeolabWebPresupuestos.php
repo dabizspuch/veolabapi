@@ -142,6 +142,27 @@ class VeolabWebPresupuestos
         $q->where('PRE.PRECEST', 'E')->whereNotNull('PRE.PREDVEN')->where('PRE.PREDVEN', '<', self::hoy());
     }
 
+    /**
+     * Presupuestos por responder enviados en los últimos días, para los avisos (VeolabWebAvisos):
+     * los más recientes primero. La fecha es la de entrega (PREDENT) o, sin ella, la del presupuesto.
+     */
+    public static function paraAvisar(array $ctx, int $dias): array
+    {
+        $desde = now('Europe/Madrid')->subDays($dias)->format('Y-m-d').' 00:00:00';
+
+        return self::presupuestos($ctx)->where('PRE.PRECEST', 'E')
+            ->where(fn ($w) => $w->whereNull('PRE.PREDVEN')->orWhere('PRE.PREDVEN', '>=', self::hoy()))
+            ->where(fn ($w) => $w->where('PRE.PREDENT', '>=', $desde)
+                ->orWhere(fn ($v) => $v->whereNull('PRE.PREDENT')->where('PRE.PREDFEC', '>=', $desde)))
+            ->orderByDesc('PRE.PREDFEC')->limit(50)->get(['PRE.DEL3COD', 'PRE.PRE1SER', 'PRE.PRE1COD', 'PRE.PRECDES', 'PRE.PREDFEC', 'PRE.PREDENT'])
+            ->map(fn ($p) => [
+                'presupuesto' => VeolabWebInformes::id(self::clave($p)),
+                'codigo'      => self::codigo(self::clave($p)),
+                'descripcion' => trim((string) ($p->PRECDES ?? '')) ?: null,
+                'fecha'       => substr((string) ($p->PREDENT ?? $p->PREDFEC), 0, 19),
+            ])->all();
+    }
+
     /** Página del listado. Filtros: grupo (por_responder, aceptados, cerrados) y q. */
     public static function listado(array $ctx, array $filtros, int $pagina): array
     {

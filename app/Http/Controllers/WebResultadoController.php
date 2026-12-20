@@ -90,7 +90,7 @@ class WebResultadoController extends Controller
     {
         $datos = $request->validate(['codigo' => 'required|string|max:300']);
         $hallada = VeolabWebResultados::lectura($this->contexto($request), $datos['codigo']);
-        abort_if($hallada === null, 404, 'Operación no encontrada');
+        abort_if($hallada === null, 404, 'Muestra no encontrada');
 
         return response()->json($hallada);
     }

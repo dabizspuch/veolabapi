@@ -229,22 +229,29 @@ class VeolabWebUser
     {
         $fila = self::filaDelegacion($delegacion);
         $dato = fn (string $columna) => trim((string) ($fila[$columna] ?? ''));
-        $direccion = implode(', ', array_filter([
-            $dato('DELCDIR'),
-            trim($dato('DELCCOP').' '.$dato('DELCPOB')),
-            $dato('DELCPRO'),
-        ]));
 
         return [
             'nombre'         => self::nombreLaboratorio($fila),
             'nif'            => $dato('DELCNIF'),
-            'direccion'      => $direccion,
+            'direccion'      => self::direccionDelegacion($fila),
             'email'          => $dato('DELCEMA'),
             'telefono'       => $dato('DELCTEL'),
             'privacidad_url' => str_starts_with(strtolower($dato('DELCPRI')), 'https://')
                 ? $dato('DELCPRI')
                 : User::whereKey($cuenta->laboratorio_id)->value('web_privacidad_url'),
         ];
+    }
+
+    /** Dirección postal de una fila de ACCDEL en una línea: calle, código postal y población, provincia. */
+    public static function direccionDelegacion(array $fila): string
+    {
+        $dato = fn (string $columna) => trim((string) ($fila[$columna] ?? ''));
+
+        return implode(', ', array_filter([
+            $dato('DELCDIR'),
+            trim($dato('DELCCOP').' '.$dato('DELCPOB')),
+            $dato('DELCPRO'),
+        ]));
     }
 
     /**

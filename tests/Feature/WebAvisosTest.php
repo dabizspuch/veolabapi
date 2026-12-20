@@ -6,6 +6,7 @@ use App\Mail\WebAvisosMail;
 use App\Models\WebAviso;
 use App\Models\WebPush;
 use App\Models\WebUsuario;
+use App\Support\VeolabLicense;
 use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebInformes;
 use Illuminate\Database\Schema\Blueprint;
@@ -94,7 +95,7 @@ class WebAvisosTest extends TestCase
             $texto = $m->render();
 
             return $m->hasTo('cliente@ejemplo.com') && count($m->lista) === 1
-                && str_contains($texto, 'Informe 13 · Análisis A-2 · Agua de red 2')
+                && str_contains($texto, 'Informe 13 · Muestra A-2 · Agua de red 2')
                 && str_contains($texto, $m->lista[0]['url']) && str_starts_with($m->lista[0]['url'], 'https://veolab.es/informes/')
                 && ! str_contains($texto, '7,4');   // nunca resultados
         });
@@ -174,7 +175,7 @@ class WebAvisosTest extends TestCase
             'leido' => false], array_intersect_key($campana['data'][0], array_flip(['tipo', 'analisis', 'descripcion', 'aviso', 'leido'])));
         $this->assertSame('recibida', $campana['data'][1]['tipo']);
         // Push sin el texto de la marca; por email no (ya lo envía Veolab si se configura)
-        $this->assertSame([['titulo' => 'Resultados con avisos', 'texto' => 'Análisis A-1 · Agua de red 1',
+        $this->assertSame([['titulo' => 'Resultados con avisos', 'texto' => 'Muestra A-1 · Agua de red 1',
             'ruta' => '/informes/'.$campana['data'][0]['operacion'], 'etiqueta' => 'veolab-informes']], array_column($this->push, 1));
         Mail::assertNothingSent();
 
@@ -277,6 +278,76 @@ class WebAvisosTest extends TestCase
         DB::connection('dynamic')->table('ACCPAR')->update(['PARTPRU' => 'basura']);
         $this->artisan('veolab:web-avisos')->assertSuccessful();
         $this->assertSame('2026-12-16 10:00', $this->cliente()->avisos_iniciados->setTimezone('Europe/Madrid')->format('Y-m-d H:i'));
+    }
+
+    public function test_avisa_de_los_presupuestos_por_responder_y_de_las_facturas_nuevas(): void
+    {
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('ACCPER', fn (Blueprint $t) => $t->string('PERBPRE')->nullable());
+        $esquema->create('FACPRE', function (Blueprint $t) {
+            foreach (['DEL3COD', 'PRE1SER', 'PRECEST', 'PREBARC', 'PRECDES', 'CLI2DEL', 'CLI2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('PRE1COD')->nullable();
+            foreach (['PREDFEC', 'PREDVEN', 'PREDENT'] as $c) {
+                $t->dateTime($c)->nullable();
+            }
+        });
+        $esquema->create('FACFAC', function (Blueprint $t) {
+            foreach (['DEL3COD', 'FAC1SER', 'FACCCON', 'FACBBOR', 'CLI2DEL', 'CLI2COD'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('FAC1COD')->nullable();
+            $t->dateTime('FACDFAC')->nullable();
+        });
+        $db = DB::connection('dynamic');
+        VeolabLicense::fijar($db->getDatabaseName(), VeolabLicense::EMPRESARIAL, 5);
+        $db->table('ACCMOD')->insert([['MOD1COD' => 'FAC', 'MODBACT' => 'T'], ['MOD1COD' => 'VEN', 'MODBACT' => 'T']]);
+        $db->table('ACCPYF')->insert([
+            ['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'FAC_FAC', 'PYFNACC' => 3],
+            ['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'VEN_PRE', 'PYFNACC' => 3],
+        ]);
+        $presupuesto = fn (int $cod, string $estado, string $entrega, array $mas = []) => $mas + [
+            'DEL3COD' => '', 'PRE1SER' => '', 'PRE1COD' => $cod, 'PRECEST' => $estado, 'PREBARC' => 'F', 'PRECDES' => "Presupuesto {$cod}",
+            'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'PREDFEC' => $entrega, 'PREDENT' => $entrega, 'PREDVEN' => '2026-12-31 00:00:00',
+        ];
+        $factura = fn (int $cod, string $fecha, array $mas = []) => $mas + [
+            'DEL3COD' => '', 'FAC1SER' => 'F', 'FAC1COD' => $cod, 'FACCCON' => "Factura {$cod}", 'FACBBOR' => 'F',
+            'CLI2DEL' => '', 'CLI2COD' => 'C00001', 'FACDFAC' => $fecha,
+        ];
+        // De antes de la foto: quedan en silencio
+        $db->table('FACPRE')->insert($presupuesto(1, 'E', '2026-11-10 00:00:00'));
+        $db->table('FACFAC')->insert($factura(1, '2026-11-10 00:00:00'));
+
+        try {
+            $this->suscribir()->assertNoContent();
+            $this->artisan('veolab:web-avisos')->assertSuccessful();
+            $this->assertSame(0, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+
+            // Uno por responder, otro ya aceptado, un borrador y otra de otro cliente: avisan el primero y la factura suya
+            $this->travelTo(new \DateTimeImmutable('2026-11-21 12:00:00', new \DateTimeZone('Europe/Madrid')));
+            $db->table('FACPRE')->insert([$presupuesto(2, 'E', '2026-11-21 00:00:00'), $presupuesto(3, 'A', '2026-11-21 00:00:00')]);
+            $db->table('FACFAC')->insert([$factura(2, '2026-11-21 00:00:00'), $factura(3, '2026-11-21 00:00:00', ['FACBBOR' => 'T']),
+                $factura(4, '2026-11-21 00:00:00', ['CLI2COD' => 'C00002'])]);
+            $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 2');
+            $campana = $this->web()->getJson('/api/web/avisos')->assertOk()->json();
+            $this->assertSame(2, $campana['pendientes']);
+            $nuevos = collect($campana['data'])->where('leido', false)->keyBy('tipo');
+            $this->assertSame('Presupuesto 2', $nuevos['presupuesto']['descripcion']);
+            $this->assertSame('Factura 2', $nuevos['factura']['descripcion']);
+            Mail::assertNothingSent();
+            $this->assertCount(1, $this->push);
+            $this->assertSame('2 avisos nuevos', $this->push[0][1]['titulo']);
+
+            // Abrir la ficha deja leído su aviso (aquí, la del presupuesto: la ficha completa no se prueba)
+            VeolabWebAvisos::documentoLeido($this->cliente(), 'presupuesto', $nuevos['presupuesto']['presupuesto']);
+            $this->assertSame(1, $this->web()->getJson('/api/web/avisos')->json('pendientes'));
+
+            // La siguiente ronda no repite nada
+            $this->artisan('veolab:web-avisos')->expectsOutputToContain('Avisos nuevos: 0');
+        } finally {
+            VeolabLicense::fijar(null);
+        }
     }
 
     public function test_los_usuarios_internos_no_tienen_avisos(): void

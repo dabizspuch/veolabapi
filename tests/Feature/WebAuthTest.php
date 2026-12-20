@@ -124,6 +124,7 @@ class WebAuthTest extends TestCase
             'tipo'        => 'cliente',
             'permisos'    => ['LAB_INF' => 'L', 'LAB_SOL' => 'E'],
             'tiene_contrasena' => true,
+            'contrasena_sin_actual' => false,
             'avisos'      => ['email' => 'inmediato', 'email_laboratorio' => true, 'push' => null],
             'inicio'      => null,
             'condiciones' => ['version' => '1.0', 'aceptadas' => true],
@@ -284,6 +285,35 @@ class WebAuthTest extends TestCase
 
         $this->web()->postJson('/api/web/logout');
         $this->entrar('otra-clave-2027')->assertOk();
+    }
+
+    public function test_quien_olvida_la_contrasena_entra_con_un_enlace_y_pone_otra_sin_la_actual(): void
+    {
+        // Con contraseña: entrar con ella no permite cambiarla sin la actual
+        $this->entrar()->assertOk()->assertJsonPath('contrasena_sin_actual', false);
+        $this->web()->putJson('/api/web/contrasena', ['nueva' => 'nueva-clave-2026'])->assertStatus(422);
+        $this->web()->postJson('/api/web/logout');
+
+        // Con un enlace, sí, una vez
+        $token = WebEnlace::crear(WebUsuario::where('email', 'cliente@ejemplo.com')->first(), false, 15);
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $token])->assertOk()->assertJsonPath('contrasena_sin_actual', true);
+        $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('contrasena_sin_actual', true);
+        $this->web()->putJson('/api/web/contrasena', ['nueva' => 'nueva-clave-2026'])->assertNoContent();
+        $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('contrasena_sin_actual', false);
+        $this->web()->putJson('/api/web/contrasena', ['nueva' => 'otra-clave-2027'])->assertStatus(422);
+
+        $this->web()->postJson('/api/web/logout');
+        $this->entrar('nueva-clave-2026')->assertOk();
+    }
+
+    public function test_el_cambio_sin_la_actual_caduca_una_hora_despues_de_entrar_con_el_enlace(): void
+    {
+        $token = WebEnlace::crear(WebUsuario::where('email', 'cliente@ejemplo.com')->first(), false, 15);
+        $this->web()->postJson('/api/web/enlace/verificar', ['token' => $token])->assertOk();
+
+        $this->travel(61)->minutes();
+        $this->web()->getJson('/api/web/me')->assertOk()->assertJsonPath('contrasena_sin_actual', false);
+        $this->web()->putJson('/api/web/contrasena', ['nueva' => 'nueva-clave-2026'])->assertStatus(422);
     }
 
     public function test_cambiar_la_contrasena_en_otro_dispositivo_cierra_esta_sesion(): void

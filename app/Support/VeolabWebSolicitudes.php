@@ -191,7 +191,7 @@ class VeolabWebSolicitudes
             .self::estadoPresupuesto()." IN ('R', 'C'))";
     }
 
-    /** Página del listado. Filtros: grupo (en_curso, terminadas, cerradas), q, cliente, desde, hasta. */
+    /** Página del listado. Filtros: grupo (todas, en_curso, terminadas, cerradas), q, cliente, desde, hasta. */
     public static function listado(array $ctx, array $filtros, int $pagina): array
     {
         $q = self::solicitudes($ctx);
@@ -500,6 +500,8 @@ class VeolabWebSolicitudes
                 ? VeolabWebPresupuestos::enlace($presupuestos, [(string) ($s->PRE2DEL ?? ''), (string) ($s->PRE2SER ?? ''), (int) $s->PRE2COD])
                 : null,
             'toma_prevista' => self::tomaPrevista($s),
+            // A dónde llevar o enviar las muestras: la delegación de la solicitud (ACCDEL)
+            'laboratorio'   => self::datosLaboratorio((string) $s->DEL3COD),
             // Quién la canceló: el propio cliente (alguno de sus usuarios web) o el laboratorio
             'cancelada_por' => ($s->SOLCEST ?? '') === 'C' ? (self::esDelCliente($s) ? 'cliente' : 'laboratorio') : null,
             'punto'         => $s->PUM2COD !== null ? self::idPunto((string) $s->CLI2DEL, (string) $s->CLI2COD, (int) $s->PUM2COD) : null,
@@ -522,6 +524,18 @@ class VeolabWebSolicitudes
                 'cancelar' => $editable,
                 'repetir'  => (bool) $ctx['escritura'],
             ],
+        ];
+    }
+
+    /** Nombre, dirección y teléfono de la delegación de la solicitud, para llevarle o enviarle las muestras. */
+    private static function datosLaboratorio(string $delegacion): array
+    {
+        $fila = VeolabWebUser::filaDelegacion($delegacion);
+
+        return [
+            'nombre'    => VeolabWebUser::nombreLaboratorio($fila),
+            'direccion' => VeolabWebUser::direccionDelegacion($fila),
+            'telefono'  => trim((string) ($fila['DELCTEL'] ?? '')),
         ];
     }
 
@@ -1318,12 +1332,12 @@ class VeolabWebSolicitudes
         foreach ($lineasPedidas as $i => $linea) {
             $clave = VeolabWebInformes::claveDe((string) $linea['servicio'], 2);
             if ($clave === null) {
-                throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no es válido', 'servicioNoValido', ['linea' => $i + 1]);
+                throw new BusinessRuleException('El análisis de la línea '.($i + 1).' no es válido', 'servicioNoValido', ['linea' => $i + 1]);
             }
             $claves[$i] = [(string) $clave[0], (string) $clave[1]];
         }
         if (count(array_unique(array_map(fn ($c) => implode("\x1B", $c), $claves))) !== count($claves)) {
-            throw new BusinessRuleException('Hay servicios repetidos', 'serviciosRepetidos');
+            throw new BusinessRuleException('Hay análisis repetidos', 'serviciosRepetidos');
         }
 
         $catalogo = [];
@@ -1339,7 +1353,7 @@ class VeolabWebSolicitudes
         $tomaLaboratorio = false;
         $total = 0.0;
         foreach ($lineasPedidas as $i => $linea) {
-            $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El servicio de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
+            $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El análisis de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
             [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
             $cantidad = (int) $linea['cantidad'];
             $lineas[] = ['servicio' => $s, 'cantidad' => $cantidad, 'precio' => (float) $precio, 'descuento' => (string) $descuento];

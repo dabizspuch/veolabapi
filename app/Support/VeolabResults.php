@@ -998,18 +998,24 @@ class VeolabResults
 
     /**
      * Número (JSON, o texto con coma o punto decimal) como texto con el
-     * separador del laboratorio. Null si no es un número.
+     * separador del laboratorio. Null si no es un número. Como el IsNumeric
+     * de la ficha de resultados, también «,5» (queda «0,5»), «5,» (queda «5»)
+     * y la notación científica de microbiología («1E+05», «1,5e-3»: queda
+     * con «E» y el exponente como se escribió), sin separador de miles.
      */
     public static function numberText($value): ?string
     {
         if (is_int($value) || is_float($value)) {
             return self::vbString((float) $value);
         }
-        if (! is_string($value) || ! preg_match('/^\s*([+-]?)(\d+)(?:[.,](\d+))?\s*$/', $value, $m)) {
+        if (! is_string($value) || ! preg_match('/^\s*([+-]?)(\d*)(?:[.,](\d*))?(?:[eE]([+-]?\d{1,3}))?\s*$/', $value, $m)
+            || ($m[2] === '' && ($m[3] ?? '') === '')) {
             return null;
         }
+        $decimales = $m[3] ?? '';
 
-        return $m[1].$m[2].(isset($m[3]) ? self::decimalSeparator().$m[3] : '');
+        return $m[1].($m[2] === '' ? '0' : $m[2]).($decimales !== '' ? self::decimalSeparator().$decimales : '')
+            .(isset($m[4]) && $m[4] !== '' ? 'E'.$m[4] : '');
     }
 
     /** Letra de columna (1 = A, 27 = AA). */

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebPresupuestos;
 use App\Support\VeolabWebRegistro;
 use App\Support\VeolabWebSolicitudes;
@@ -36,6 +37,7 @@ class WebPresupuestoController extends Controller
         $usuario = $request->attributes->get('web_usuario');
         $ficha = VeolabWebPresupuestos::ficha($this->contexto($request), $id, VeolabWebSolicitudes::contexto($usuario));
         abort_if($ficha === null, 404, 'Presupuesto no encontrado');
+        VeolabWebAvisos::documentoLeido($request->attributes->get('web_cuenta'), 'presupuesto', $id);
         VeolabWebRegistro::lectura($request, 'FACPRE', $ficha['codigo']);
 
         return response()->json($ficha);

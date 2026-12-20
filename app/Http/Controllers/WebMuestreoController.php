@@ -330,7 +330,7 @@ class WebMuestreoController extends Controller
         } catch (BusinessRuleException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
-        abort_if($codigo === null, 404, 'Muestra no encontrada o ya tomada');
+        abort_if($codigo === null, 404, 'La muestra ya no está por tomar: puede que ya se haya tomado, que se haya anulado o que ahora sea de otro muestreador');
 
         return response()->json(['operacion' => $codigo, 'avisos' => VeolabWebMuestreo::avisos()]);
     }
@@ -368,7 +368,7 @@ class WebMuestreoController extends Controller
         } catch (BusinessRuleException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
-        abort_unless($hecho, 404, 'Muestra no encontrada o ya tomada');
+        abort_unless($hecho, 404, 'La muestra ya no está por tomar: puede que ya se haya tomado, que se haya anulado o que ahora sea de otro muestreador');
 
         return response()->noContent();
     }

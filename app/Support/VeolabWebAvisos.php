@@ -20,7 +20,8 @@ use Minishlink\WebPush\WebPush as ClientePush;
  * notificación push en los dispositivos que la hayan activado. También las notificaciones a
  * clientes que crea Veolab (muestra recibida y valores marcados, ver
  * VeolabWebInformes::notificacionesCliente), en la campana y por push; por email ya las manda
- * Veolab si el laboratorio lo tiene configurado así.
+ * Veolab si el laboratorio lo tiene configurado así. Y los presupuestos por responder y las
+ * facturas nuevas, en la campana y por push (nunca por email, como las decisiones sobre solicitudes).
  *
  * La tarea programada (veolab:web-avisos, cada 15 minutos) busca los informes «nuevos» de cada
  * cuenta de cliente (los mismos que marca la web: visibles, sin abrir, de los últimos 60 días) y
@@ -79,6 +80,16 @@ class VeolabWebAvisos
         $ctxMensajes = $usuario ? VeolabWebMensajes::contexto($usuario) : null;
         if ($ctxMensajes !== null) {
             $nuevos += self::revisarMensajes($cuenta, $ctxMensajes, $foto, $ahora);
+        }
+        $ctxPresupuestos = $usuario ? VeolabWebPresupuestos::contexto($usuario) : null;
+        if ($ctxPresupuestos !== null) {
+            $nuevos += self::revisarDocumentos($cuenta, 'presupuesto',
+                VeolabWebPresupuestos::paraAvisar($ctxPresupuestos, self::DIAS_CAMPANA), $foto, $ahora);
+        }
+        $ctxFacturas = $usuario ? VeolabWebFacturas::contexto($usuario) : null;
+        if ($ctxFacturas !== null) {
+            $nuevos += self::revisarDocumentos($cuenta, 'factura', VeolabWebFacturas::paraAvisar($ctxFacturas, self::DIAS_CAMPANA),
+                $foto, $ahora);
         }
 
         $existentes = $avisables === [] ? collect() : $cuenta->avisos()->where('tipo', 'informe')
@@ -204,6 +215,12 @@ class VeolabWebAvisos
     {
         $cuenta->avisos()->whereIn('tipo', VeolabWebInformes::NOTIFICACIONES_CLIENTE)
             ->where('operacion', $operacion)->whereNull('leido')->update(['leido' => now()]);
+    }
+
+    /** Al abrir la ficha de un presupuesto o una factura, su aviso queda leído para quien la abre. */
+    public static function documentoLeido(WebUsuario $cuenta, string $tipo, string $id): void
+    {
+        $cuenta->avisos()->where('tipo', $tipo)->where('clave', $id)->whereNull('leido')->update(['leido' => now()]);
     }
 
     /** Al abrir la ficha de una solicitud, su aviso de decisión queda leído para quien la abre. */
@@ -401,6 +418,45 @@ class VeolabWebAvisos
         return $nuevos;
     }
 
+    /**
+     * Presupuestos por responder o facturas nuevas (VeolabWebPresupuestos/VeolabWebFacturas::paraAvisar):
+     * un aviso por documento, en la campana y por push, nunca por email. Lo de antes de la foto se
+     * guarda en silencio. Al abrir su ficha queda leído.
+     */
+    private static function revisarDocumentos(WebUsuario $cuenta, string $tipo, array $lista, ?string $foto, Carbon $ahora): int
+    {
+        if ($lista === []) {
+            return 0;
+        }
+        $existentes = $cuenta->avisos()->where('tipo', $tipo)->whereIn('clave', array_column($lista, $tipo))
+            ->pluck('clave')->flip();
+        $nuevos = 0;
+        $filas = [];
+        foreach ($lista as $d) {
+            if (isset($existentes[$d[$tipo]])) {
+                continue;
+            }
+            $silencioso = $foto === null || substr($d['fecha'], 0, 10) < $foto;
+            $nuevos += $silencioso ? 0 : 1;
+            $filas[] = [
+                'web_usuario_id' => $cuenta->id,
+                'tipo'           => $tipo,
+                'clave'          => $d[$tipo],
+                'operacion'      => null,
+                'datos'          => json_encode(array_intersect_key($d, array_flip([$tipo, 'codigo', 'descripcion']))),
+                'leido'          => $silencioso ? $ahora : null,
+                'email_enviado'  => $ahora,
+                'push_enviado'   => $silencioso ? $ahora : null,
+                'created_at'     => $silencioso
+                    ? Carbon::parse($d['fecha'], 'Europe/Madrid')->setTimezone(config('app.timezone')) : $ahora,
+                'updated_at'     => $ahora,
+            ];
+        }
+        WebAviso::insertOrIgnore($filas);
+
+        return $nuevos;
+    }
+
     private static function pendientes(WebUsuario $cuenta, string $columna): Collection
     {
         return $cuenta->avisos()->whereNull($columna)->whereNull('leido')
@@ -430,8 +486,8 @@ class VeolabWebAvisos
             $a = $avisos->first();
             $d = $a->datos ?? [];
             [$titulo, $codigo] = match ($a->tipo) {
-                'recibida'  => ['Muestra recibida en el laboratorio', 'Análisis '.($d['analisis'] ?? '')],
-                'marcas'    => ['Resultados con avisos', 'Análisis '.($d['analisis'] ?? '')],
+                'recibida'  => ['Muestra recibida en el laboratorio', 'Muestra '.($d['analisis'] ?? '')],
+                'marcas'    => ['Resultados con avisos', 'Muestra '.($d['analisis'] ?? '')],
                 'solicitud' => [match ($d['estado'] ?? '') {
                     'R'     => 'Solicitud rechazada',
                     'C'     => 'Solicitud cancelada',
@@ -440,6 +496,8 @@ class VeolabWebAvisos
                 // Nunca el texto del mensaje: solo quién escribe y sobre qué
                 'mensaje'   => ['Mensaje nuevo del laboratorio', implode(' · ', array_filter([$d['autor'] ?? null,
                     self::textoReferencia($d['referencia'] ?? null)]))],
+                'presupuesto' => ['Presupuesto nuevo por responder', 'Presupuesto '.($d['codigo'] ?? '')],
+                'factura'   => ['Factura nueva', 'Factura '.($d['codigo'] ?? '')],
                 default     => ['Nuevo informe disponible', 'Informe '.($d['codigo'] ?? '')],
             };
 
@@ -449,11 +507,15 @@ class VeolabWebAvisos
                 'ruta'     => match ($a->tipo) {
                     'solicitud' => '/solicitudes/'.($d['solicitud'] ?? ''),
                     'mensaje'   => '/mensajes',
+                    'presupuesto' => '/presupuestos/'.($d['presupuesto'] ?? ''),
+                    'factura'   => '/facturas/'.($d['factura'] ?? ''),
                     default     => '/informes/'.$a->operacion,
                 },
                 'etiqueta' => match ($a->tipo) {
                     'solicitud' => 'veolab-solicitudes',
                     'mensaje'   => 'veolab-mensajes',
+                    'presupuesto' => 'veolab-presupuestos',
+                    'factura'   => 'veolab-facturas',
                     default     => 'veolab-informes',
                 },
             ];
@@ -471,23 +533,35 @@ class VeolabWebAvisos
             $analisis = $avisos->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->unique()->values();
             $solicitudes = $avisos->where('tipo', 'solicitud')->map(fn ($a) => $a->datos['codigo'] ?? '')->filter()->values();
             $mensajes = $avisos->where('tipo', 'mensaje')->count();
+            $codigos = fn (string $tipo, string $nombre) => ($lista = $avisos->where('tipo', $tipo)
+                ->map(fn ($a) => $a->datos['codigo'] ?? '')->filter()->values())->isEmpty()
+                ? null : $nombre.' '.$lista->take(3)->join(', ').($lista->count() > 3 ? '…' : '');
             $texto = array_filter([
-                $analisis->isNotEmpty() ? 'Análisis '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : '') : null,
+                $analisis->isNotEmpty() ? 'Muestra '.$analisis->take(3)->join(', ').($analisis->count() > 3 ? '…' : '') : null,
                 $solicitudes->isNotEmpty() ? 'Solicitud '.$solicitudes->take(3)->join(', ').($solicitudes->count() > 3 ? '…' : '') : null,
+                $codigos('presupuesto', 'Presupuesto'),
+                $codigos('factura', 'Factura'),
                 $mensajes > 0 ? ($mensajes === 1 ? '1 mensaje' : "{$mensajes} mensajes") : null,
             ]);
+            // Lleva a lo que haya: análisis, solicitudes, presupuestos, facturas o mensajes
+            $primero = $avisos->first(fn ($a) => $a->tipo !== 'informe' && $a->operacion === null);
 
             return [
                 'titulo'   => $avisos->count().' avisos nuevos',
                 'texto'    => implode(' · ', $texto),
-                'ruta'     => $analisis->isEmpty() ? '/solicitudes' : '/informes',
+                'ruta'     => $analisis->isNotEmpty() ? '/informes' : match ($primero?->tipo) {
+                    'presupuesto' => '/presupuestos',
+                    'factura'     => '/facturas',
+                    'mensaje'     => '/mensajes',
+                    default       => '/solicitudes',
+                },
                 'etiqueta' => 'veolab-informes',
             ];
         }
 
         return [
             'titulo'   => $avisos->count().' informes nuevos',
-            'texto'    => 'Análisis '.$avisos->take(3)->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->join(', ')
+            'texto'    => 'Muestra '.$avisos->take(3)->map(fn ($a) => $a->datos['analisis'] ?? '')->filter()->join(', ')
                 .($avisos->count() > 3 ? '…' : ''),
             'ruta'     => '/informes?nuevos=1',
             'etiqueta' => 'veolab-informes',
@@ -523,7 +597,7 @@ class VeolabWebAvisos
         return $enviadas;
     }
 
-    /** «Análisis 2026/1234» para la referencia de un mensaje ({tipo, codigo}), o null. */
+    /** «Muestra 2026/1234» para la referencia de un mensaje ({tipo, codigo}), o null. */
     private static function textoReferencia(?array $referencia): ?string
     {
         if ($referencia === null) {
@@ -531,7 +605,7 @@ class VeolabWebAvisos
         }
 
         return match ($referencia['tipo'] ?? '') {
-            'informe'   => 'Análisis ',
+            'informe'   => 'Muestra ',
             'solicitud' => 'Solicitud ',
             'factura'   => 'Factura ',
             default     => '',

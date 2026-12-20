@@ -110,6 +110,25 @@ class VeolabWebFacturas
         return $q;
     }
 
+    /**
+     * Facturas emitidas en los últimos días, para los avisos (VeolabWebAvisos): las más recientes
+     * primero, con su fecha de factura (sin hora).
+     */
+    public static function paraAvisar(array $ctx, int $dias): array
+    {
+        $desde = now('Europe/Madrid')->subDays($dias)->format('Y-m-d').' 00:00:00';
+
+        return self::facturas($ctx)->where('FAC.FACDFAC', '>=', $desde)
+            ->orderByDesc('FAC.FACDFAC')->orderByDesc('FAC.FAC1COD')->limit(50)
+            ->get(['FAC.DEL3COD', 'FAC.FAC1SER', 'FAC.FAC1COD', 'FAC.FACCCON', 'FAC.FACDFAC'])
+            ->map(fn ($f) => [
+                'factura'     => VeolabWebInformes::id(self::clave($f)),
+                'codigo'      => self::codigo(self::clave($f)),
+                'descripcion' => trim((string) ($f->FACCCON ?? '')) ?: null,
+                'fecha'       => substr((string) $f->FACDFAC, 0, 19),
+            ])->all();
+    }
+
     /** Hoy en España, a las 00:00 (FACDPRV se guarda sin hora). */
     private static function hoy(): string
     {

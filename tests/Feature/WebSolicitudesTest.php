@@ -85,6 +85,7 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['1'], $grupo('en_curso'));
         $this->assertSame(['2'], $grupo('terminadas'));
         $this->assertSame(['3'], $grupo('cerradas'));
+        $this->assertEqualsCanonicalizing(['1', '2', '3'], $grupo('todas'));
         $this->assertSame(['1'], array_column($this->web()->getJson('/api/web/solicitudes?q=REF')->json('data'), 'codigo'));
     }
 
@@ -134,6 +135,8 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame('Pozo 1', $f->json('muestras_detalle.0.punto_nombre'));
         $this->assertSame('Pozo', $f->json('muestras_detalle.0.campos.'.$this->id(['', 2])));
         $this->assertStringNotContainsString('Nota del laboratorio', $f->getContent());
+        // A dónde llevar las muestras: la delegación de la solicitud (aquí sin dirección)
+        $this->assertSame(['nombre', 'direccion', 'telefono'], array_keys($f->json('laboratorio')));
 
         $aceptada = $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 2]))->assertOk();
         $this->assertSame(['id' => $this->id(['', 'A', 7]), 'codigo' => 'A-7', 'estado' => 6, 'anulada' => false],
