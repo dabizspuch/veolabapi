@@ -251,6 +251,11 @@ class VeolabResults
                     continue;
                 }
             }
+            // Sin ningún intervalo ni lista («<0.10», «0,00» en la técnica): no
+            // se aplica, como en Veolab 3.1.1 (antes, error de sintaxis y no evaluable).
+            if (strpbrk($interval, '([{') === false) {
+                continue;
+            }
 
             $limit = '';
             $notEvaluable = false;
