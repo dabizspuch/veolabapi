@@ -78,6 +78,7 @@ class OperacionController extends BaseController
 
     /** Campos fijos de la pestaña Recolección añadidos en Veolab 3. */
     protected array $since = [
+        'entorno_igeo'          => '3.2',
         'fecha_elaboracion'     => VeolabVersion::V3,
         'fecha_caducidad'       => VeolabVersion::V3,
         'cloro_libre'           => VeolabVersion::V3,
@@ -186,6 +187,7 @@ class OperacionController extends BaseController
         'precios_modificados'            => 'OPEBMOP',
         'estado_igeo'                    => 'OPECIGE',
         'identificador_igeo'             => 'OPECIDG',
+        'entorno_igeo'                   => 'OPECIGO',
         'error_mapeo_igeo'               => 'OPEBMAP',
         'cantidad'                       => 'OPECCAN',
         'unidad'                         => 'OPECUNI',

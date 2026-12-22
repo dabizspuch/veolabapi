@@ -30,6 +30,7 @@ class ConfiguracionGeneralController extends BaseController
         'seleccion_moderna_listados' => VeolabVersion::V3,
         'horas_con_segundos'         => VeolabVersion::V3,
         'informes_error_automaticos' => VeolabVersion::V3,
+        'igeo_entorno'               => '3.2',
     ];
 
     private const LICENSES = [
@@ -104,6 +105,7 @@ class ConfiguracionGeneralController extends BaseController
         'igeo_serie'                 => 'PARCIGS',
         'igeo_delegacion'            => 'PARCIGD',
         'igeo_segundos'              => 'PARNSEC',
+        'igeo_entorno'               => 'PARCIGE',
         'delegacion_central'         => 'PARCCDC',
         // Veolab 3: interruptor general del email (ConfigurarEmail), listas y rejillas, informes de error (ConfigurarAuditoria)
         'email_activo'               => 'PARBEMA',

@@ -388,7 +388,7 @@ class InformeController extends BaseController
 
         if ($sent === null && $operations && VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'IGE')) {
             VeolabReports::whereOperations($db->table('LABOPE'), $operations)
-                ->whereIn('OPECIGE', ['E', 'I'])->update(['OPECIGE' => 'R']);
+                ->whereIn('OPECIGE', ['E', 'I', 'X'])->update(['OPECIGE' => 'R']);
         }
     }
 

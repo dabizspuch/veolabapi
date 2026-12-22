@@ -1105,6 +1105,9 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 ## Historial de versiones
 
 ### 2.1.0 — octubre de 2026
+- Veolab 3.2 (22-dic): `entorno_igeo` en `/operaciones` (`OPECIGO`: P producción, T pruebas) e `igeo_entorno`
+  en `/configuracion/general` (`PARCIGE`, entorno activo). Una nueva exportación de un informe rechazado por iGEO
+  (`OPECIGE = X`) vuelve a dejarlo pendiente de enviar.
 - Revisión previa a Veolab 3.1 (20-dic): la caché de estructura (`VeolabEsquema`) lleva en la clave
   la versión de la base (`PARCVBD`), así que convertir una base o restaurar una copia anterior se
   nota en el acto. Firma dibujada de una recogida: con imagen nueva, `RCGTFIR` pasa a ser la hora de
