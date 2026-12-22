@@ -47,7 +47,11 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
     Route::get('/servicios', [TiendaController::class, 'servicios']);
     Route::get('/logo', [TiendaController::class, 'logo']);
     Route::post('/pedidos', [TiendaController::class, 'pedido'])->middleware('throttle:tienda-pedido');
+    Route::match(['get', 'post'], '/pagos/{token}', [TiendaController::class, 'pago']);
+    Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-pedido');
 });
+// Aviso de Redsys: llega de sus servidores (todos los laboratorios desde las mismas direcciones)
+Route::post('tienda/{tienda}/redsys', [TiendaController::class, 'redsys'])->middleware('throttle:600,1');
 
 Route::prefix('web')->group(function () {
     Route::post('/login', [WebAuthController::class, 'login'])->middleware('throttle:web-login');

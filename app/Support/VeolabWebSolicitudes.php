@@ -613,7 +613,7 @@ class VeolabWebSolicitudes
         $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
 
         // Categorías: las matrices de los servicios, con cuántos hay en cada una (sin matriz, al final)
-        $porMatriz = self::consultaServicios($delegacion, $cliente)
+        $porMatriz = self::consultaServicios($delegacion, $cliente, self::conVariantes($ctx))
             ->selectRaw('MAT2DEL, MAT2COD, COUNT(*) AS TOTAL')->groupBy('MAT2DEL', 'MAT2COD')->get();
         $nombres = DB::connection('dynamic')->table('LABMAT')->where(function ($w) use ($porMatriz) {
             foreach ($porMatriz as $m) {
@@ -685,7 +685,11 @@ class VeolabWebSolicitudes
             return null;
         }
         $delegacion = $ctx['delegacion'];
-        $q = self::consultaServicios($delegacion, $cliente);
+        // Tienda: los análisis de un mismo grupo salen en una sola ficha, con sus opciones. Por ids
+        // (las líneas del carrito) va cada uno por separado
+        $tienda = (bool) ($ctx['tienda'] ?? false);
+        $agrupar = self::conVariantes($ctx) && ! isset($filtros['ids']);
+        $q = self::consultaServicios($delegacion, $cliente, $agrupar);
 
         if (isset($filtros['ids'])) {
             $claves = array_values(array_filter(array_map(
@@ -729,12 +733,16 @@ class VeolabWebSolicitudes
         if (! isset($filtros['ids'])) {
             $q->offset(($pagina - 1) * self::SERVICIOS_POR_PAGINA)->limit(self::SERVICIOS_POR_PAGINA);
         }
-        $filas = $q->get(self::COLUMNAS_SERVICIO)->all();
+        $filas = $q->get(self::columnasServicio())->all();
         $campos = self::campos($delegacion, $idioma);
         $precios = $ctx['precios'] ? self::contextoPrecios($cliente) : null;
+        $data = array_map(fn ($s) => self::servicioParaWeb($s, $campos, $precios), $filas);
+        if ($tienda && $precios) {
+            $data = self::conOpcionesYBonos($data, $filas, $delegacion, $cliente, $campos, $precios, $agrupar);
+        }
 
         return [
-            'data' => array_map(fn ($s) => self::servicioParaWeb($s, $campos, $precios), $filas),
+            'data' => $data,
             'meta' => ['pagina' => $pagina, 'hay_mas' => $pagina * self::SERVICIOS_POR_PAGINA < $total, 'total' => $total],
         ];
     }
@@ -783,7 +791,7 @@ class VeolabWebSolicitudes
             foreach ($claves as [$del, $cod]) {
                 $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
             }
-        })->get(self::COLUMNAS_SERVICIO)->keyBy(fn ($s) => $s->DEL3COD."\x1B".$s->SER1COD);
+        })->get(self::columnasServicio())->keyBy(fn ($s) => $s->DEL3COD."\x1B".$s->SER1COD);
 
         $resultado = [];
         foreach ($orden as $clave) {
@@ -851,19 +859,144 @@ class VeolabWebSolicitudes
 
     private const COLUMNAS_SERVICIO = ['DEL3COD', 'SER1COD', 'SERCNOM', 'SERCNOI', 'SERCDEW', 'SERBTOM', 'MAT2DEL', 'MAT2COD'];
 
-    /** Servicios del catálogo para el cliente (ServiciosSel con booSoloVisiblesCliente). */
-    private static function consultaServicios(string $delegacion, array $cliente): Builder
+    /** Columnas del servicio, con la opción (SERCOPT) si la base la tiene. */
+    private static function columnasServicio(): array
     {
-        $q = DB::connection('dynamic')->table('LABSER')
-            ->where(fn ($w) => $w->whereNull('SERBBAJ')->orWhere('SERBBAJ', '<>', 'T'))
-            ->where('SERBWEB', 'T')
-            ->where(fn ($w) => $w->whereNull('CLI2COD')->orWhere('CLI2COD', '')
-                ->orWhere(fn ($o) => $o->where('CLI2DEL', $cliente[0])->where('CLI2COD', $cliente[1])));
-        if ($delegacion !== '') {
-            $q->whereIn('DEL3COD', ['', $delegacion]);
+        return VeolabEsquema::tieneColumna('LABSER', 'SERCOPT') ? [...self::COLUMNAS_SERVICIO, 'SERCOPT'] : self::COLUMNAS_SERVICIO;
+    }
+
+    /** ¿Agrupa el catálogo las variantes? Solo la tienda, y si la base tiene la opción (SERCOPT). */
+    private static function conVariantes(array $ctx): bool
+    {
+        return ($ctx['tienda'] ?? false) && VeolabEsquema::tieneColumna('LABSER', 'SERCOPT');
+    }
+
+    /**
+     * Grupo de variantes de un servicio: su nombre para el cliente (SERCNOI), si además tiene
+     * opción (SERCOPT). Los que comparten ese nombre son la misma ficha con distintas opciones.
+     */
+    private static function grupoVariantes(object $s): string
+    {
+        return trim((string) ($s->SERCOPT ?? '')) === '' ? '' : trim((string) ($s->SERCNOI ?? ''));
+    }
+
+    /**
+     * Servicios del catálogo para el cliente (ServiciosSel con booSoloVisiblesCliente). Con
+     * $agrupar, de cada grupo de variantes (grupoVariantes) solo el primero por código: su ficha.
+     */
+    private static function consultaServicios(string $delegacion, array $cliente, bool $agrupar = false): Builder
+    {
+        $q = DB::connection('dynamic')->table('LABSER');
+        self::filtroCatalogo($q, $delegacion, $cliente, 'LABSER');
+        if ($agrupar) {
+            $q->where(fn ($w) => $w->whereNull('LABSER.SERCOPT')->orWhere('LABSER.SERCOPT', '')
+                ->orWhereNull('LABSER.SERCNOI')->orWhere('LABSER.SERCNOI', '')
+                ->orWhereNotExists(function ($e) use ($delegacion, $cliente) {
+                    $e->selectRaw('1')->from('LABSER as G')
+                        ->whereColumn('G.DEL3COD', 'LABSER.DEL3COD')->whereColumn('G.SERCNOI', 'LABSER.SERCNOI')
+                        ->where('G.SERCOPT', '<>', '')->whereColumn('G.SER1COD', '<', 'LABSER.SER1COD');
+                    self::filtroCatalogo($e, $delegacion, $cliente, 'G');
+                }));
         }
 
         return $q;
+    }
+
+    /** Condiciones para que un servicio esté en el catálogo del cliente; $t: tabla o alias. */
+    private static function filtroCatalogo(Builder $q, string $delegacion, array $cliente, string $t): void
+    {
+        $q->where(fn ($w) => $w->whereNull("{$t}.SERBBAJ")->orWhere("{$t}.SERBBAJ", '<>', 'T'))
+            ->where("{$t}.SERBWEB", 'T')
+            ->where(fn ($w) => $w->whereNull("{$t}.CLI2COD")->orWhere("{$t}.CLI2COD", '')
+                ->orWhere(fn ($o) => $o->where("{$t}.CLI2DEL", $cliente[0])->where("{$t}.CLI2COD", $cliente[1])));
+        if ($delegacion !== '') {
+            $q->whereIn("{$t}.DEL3COD", ['', $delegacion]);
+        }
+    }
+
+    /**
+     * Tienda: añade a cada análisis sus bonos y, a la ficha de un grupo, sus opciones (los análisis
+     * del grupo, del más barato al más caro) con su nombre común. Cada opción es un análisis
+     * entero: se pide por su id.
+     */
+    private static function conOpcionesYBonos(array $data, array $filas, string $delegacion, array $cliente, array $campos,
+        object $precios, bool $agrupar): array
+    {
+        $grupo = fn (object $s) => self::grupoVariantes($s);
+        $miembros = [];
+        $grupos = array_values(array_unique(array_filter(array_map($grupo, $filas))));
+        if ($agrupar && $grupos !== []) {
+            foreach (self::consultaServicios($delegacion, $cliente)->whereIn('SERCNOI', $grupos)->where('SERCOPT', '<>', '')
+                ->get(self::columnasServicio()) as $s) {
+                $miembros[$s->DEL3COD."\x1B".$grupo($s)][] = $s;
+            }
+        }
+        $todos = $filas;
+        foreach ($miembros as $lista) {
+            array_push($todos, ...$lista);
+        }
+        $bonos = self::formatosBono(array_map(fn ($s) => [(string) $s->DEL3COD, (string) $s->SER1COD], $todos));
+        $conBonos = function (array $servicio, object $s) use ($bonos): array {
+            $servicio['opcion'] = trim((string) ($s->SERCOPT ?? ''));
+            $servicio['bonos'] = array_map(fn ($b) => $b + ['importe' => self::importeBono($servicio['precio'], $servicio['descuento'], $b)],
+                $bonos[$s->DEL3COD."\x1B".$s->SER1COD] ?? []);
+
+            return $servicio;
+        };
+
+        foreach ($data as $i => $servicio) {
+            $s = $filas[$i];
+            $servicio = $conBonos($servicio, $s);
+            $lista = $miembros[$s->DEL3COD."\x1B".$grupo($s)] ?? [];
+            if (count($lista) > 1) {
+                $opciones = array_map(fn ($m) => $conBonos(self::servicioParaWeb($m, $campos, $precios), $m), $lista);
+                usort($opciones, fn ($a, $b) => [self::totalLinea($a['precio'], $a['descuento'], 1), $a['codigo']]
+                    <=> [self::totalLinea($b['precio'], $b['descuento'], 1), $b['codigo']]);
+                // La ficha es la de su primera opción, con el título del grupo
+                $servicio = ['grupo' => $grupo($s), 'opciones' => $opciones] + $opciones[0];
+            }
+            $data[$i] = $servicio;
+        }
+
+        return $data;
+    }
+
+    /**
+     * Formatos de bono de los servicios (LABSYB): cuántas muestras y con qué descuento, de menor a
+     * mayor. Vacío si la base no tiene bonos. @return array<string, list<array{cantidad: int, descuento: string}>>
+     */
+    private static function formatosBono(array $claves): array
+    {
+        if ($claves === [] || ! VeolabEsquema::tieneTabla('LABSYB') || ! VeolabEsquema::tieneTabla('LABBON')) {
+            return [];
+        }
+        $formatos = [];
+        $filas = DB::connection('dynamic')->table('LABSYB')->where(function ($w) use ($claves) {
+            foreach ($claves as [$del, $cod]) {
+                $w->orWhere(fn ($o) => $o->where('SER3DEL', $del)->where('SER3COD', $cod));
+            }
+        })->where('SYB1CAN', '>', 1)->orderBy('SYB1CAN')->get(['SER3DEL', 'SER3COD', 'SYB1CAN', 'SYBCDTO']);
+        foreach ($filas as $f) {
+            $formatos[$f->SER3DEL."\x1B".$f->SER3COD][] = ['cantidad' => (int) $f->SYB1CAN, 'descuento' => trim((string) ($f->SYBCDTO ?? ''))];
+        }
+
+        return $formatos;
+    }
+
+    /** Lo que cuesta un bono: sus muestras al precio del análisis (con su descuento) menos el descuento del bono. */
+    public static function importeBono(float $precio, string $descuento, array $bono): float
+    {
+        return max(0.0, self::totalLinea(self::totalLinea($precio, $descuento, $bono['cantidad']), $bono['descuento'], 1));
+    }
+
+    /** Meses que dura un bono desde que se compra (LABCON.CONNBCA); 0: no caduca. */
+    public static function mesesBono(): int
+    {
+        if (! VeolabEsquema::tieneColumna('LABCON', 'CONNBCA')) {
+            return 0;
+        }
+
+        return max(0, (int) DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->value('CONNBCA'));
     }
 
     /** Los servicios $solo del catálogo del cliente (los que no estén en él, fuera). */
@@ -877,13 +1010,19 @@ class VeolabWebSolicitudes
             foreach ($solo as [$del, $cod]) {
                 $w->orWhere(fn ($o) => $o->where('DEL3COD', $del)->where('SER1COD', $cod));
             }
-        })->get(self::COLUMNAS_SERVICIO)->all();
+        })->get(self::columnasServicio())->all();
     }
 
-    /** Nombre para el cliente (SERCNOI) o, si no lo tiene, el interno. */
+    /**
+     * Nombre para el cliente (SERCNOI) o, si no lo tiene, el interno. Una variante lleva además su
+     * opción («Sexado de aves – Exprés»): si no, las de un mismo nombre no se distinguirían.
+     */
     private static function nombreServicio(object $s): string
     {
-        return trim((string) ($s->SERCNOI ?? '')) ?: (string) $s->SERCNOM;
+        $nombre = trim((string) ($s->SERCNOI ?? '')) ?: (string) $s->SERCNOM;
+        $opcion = trim((string) ($s->SERCOPT ?? ''));
+
+        return $opcion === '' ? $nombre : $nombre.' – '.$opcion;
     }
 
     /** Contexto de precios del cliente (VeolabOperationServices::servicePrice). */
@@ -1184,6 +1323,20 @@ class VeolabWebSolicitudes
                 'precio'   => $l['precio'],
                 'importe'  => self::totalLinea($l['precio'], $l['descuento'], $l['cantidad']),
             ], $preparado['lineas']);
+            foreach ($preparado['bonos'] as $b) {
+                $nombre = self::nombreServicio($b['servicio']);
+                $lineas[] = [
+                    'servicio' => VeolabWebInformes::id([(string) $b['servicio']->DEL3COD, (string) $b['servicio']->SER1COD]),
+                    'nombre'   => $nombre,
+                    'cantidad' => $b['cantidad'],
+                    'precio'   => $b['importe'],
+                    'importe'  => round($b['importe'] * $b['cantidad'], 2),
+                    'bono'     => $b['muestras'],
+                ];
+                // El escritorio aún no enseña los bonos de la solicitud: que el laboratorio los vea en la nota
+                $nota = trim($nota.' Incluye '.$b['cantidad'].' bono'.($b['cantidad'] > 1 ? 's' : '').' de '.$b['muestras']
+                    .' muestras de «'.$nombre.'» ('.number_format($b['importe'], 2, ',', '.').' cada uno).');
+            }
 
             $db->table('LABSOL')->insert(self::columnasCabecera($datos, $preparado) + [
                 'DEL3COD' => $delegacion,
@@ -1203,10 +1356,69 @@ class VeolabWebSolicitudes
             ]);
             $clave = [$delegacion, $serie, $codigo];
             self::guardarDetalle($clave, $preparado);
+            self::guardarBonos($delegacion, $pedido, $cliente, $tarifa, $preparado['bonos']);
             self::notificarNueva($clave, $cliente, (string) ($datos['descripcion'] ?? ''), ['', '']);
 
             return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas];
         });
+    }
+
+    /**
+     * Un pedido de la tienda se ha cobrado (VeolabTiendaPago): la solicitud queda pagada, con la
+     * nota para el laboratorio, y sus bonos, pagados y con la caducidad contando desde ahora.
+     */
+    public static function marcarPagada(array $clave, string $pedido, string $nota): void
+    {
+        $db = DB::connection('dynamic');
+        $db->transaction(function () use ($db, $clave, $pedido, $nota) {
+            $donde = fn () => $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
+            $actual = trim((string) ($donde()->lockForUpdate()->value('SOLCNOI') ?? ''));
+            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)]);
+            if (VeolabEsquema::tieneTabla('LABBON')) {
+                $meses = self::mesesBono();
+                $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update([
+                    'BONBPAG' => 'T',
+                    'BONDCAD' => $meses > 0 ? now()->addMonthsNoOverflow($meses)->format('Y-m-d') : null,
+                ]);
+            }
+        });
+    }
+
+    /**
+     * Bonos comprados en un pedido de la tienda (LABBON): uno por unidad, del cliente y de su
+     * análisis, sin pagar ni consumir, con la caducidad del laboratorio (mesesBono).
+     */
+    private static function guardarBonos(string $delegacion, string $pedido, array $cliente, ?object $tarifa, array $bonos): void
+    {
+        if ($bonos === []) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $meses = self::mesesBono();
+        $codigo = (int) $db->table('LABBON')->where('DEL3COD', $delegacion)->lockForUpdate()->max('BON1COD');
+        foreach ($bonos as $b) {
+            for ($n = 0; $n < $b['cantidad']; $n++) {
+                $db->table('LABBON')->insert([
+                    'DEL3COD' => $delegacion,
+                    'BON1COD' => ++$codigo,
+                    'BONTFEC' => now()->format('Y-m-d H:i:s'),
+                    'BONCORI' => 'T',
+                    'BONCPED' => mb_substr($pedido, 0, 50),
+                    'BONNCAN' => $b['muestras'],
+                    'BONNCON' => 0,
+                    'BONNIMP' => $b['importe'],
+                    'BONBPAG' => 'F',
+                    'BONDCAD' => $meses > 0 ? now()->addMonthsNoOverflow($meses)->format('Y-m-d') : null,
+                    'BONCEST' => 'A',
+                    'CLI2DEL' => $cliente[0],
+                    'CLI2COD' => $cliente[1],
+                    'SER2DEL' => (string) $b['servicio']->DEL3COD,
+                    'SER2COD' => (string) $b['servicio']->SER1COD,
+                    'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
+                    'TAR2COD' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (int) $tarifa->TAR2COD : null,
+                ]);
+            }
+        }
     }
 
     /** Sustituye los datos de una solicitud pendiente y sin operaciones. */
@@ -1336,7 +1548,9 @@ class VeolabWebSolicitudes
             }
             $claves[$i] = [(string) $clave[0], (string) $clave[1]];
         }
-        if (count(array_unique(array_map(fn ($c) => implode("\x1B", $c), $claves))) !== count($claves)) {
+        // Tienda: el mismo análisis puede ir suelto y en bonos de distinto tamaño
+        $bonoDe = fn (int $i) => $muestrasDespues ? (int) ($lineasPedidas[$i]['bono'] ?? 0) : 0;
+        if (count(array_unique(array_map(fn ($c, $i) => implode("\x1B", [...$c, $bonoDe($i)]), $claves, array_keys($claves)))) !== count($claves)) {
             throw new BusinessRuleException('Hay análisis repetidos', 'serviciosRepetidos');
         }
 
@@ -1350,12 +1564,24 @@ class VeolabWebSolicitudes
         $punto = fn ($id, ?int $muestra) => self::punto($id, $cliente, $puntos, $muestra);
 
         $lineas = [];
+        $bonos = [];
+        $formatos = array_filter(array_map($bonoDe, array_keys($claves))) === [] ? [] : self::formatosBono($claves);
         $tomaLaboratorio = false;
         $total = 0.0;
         foreach ($lineasPedidas as $i => $linea) {
             $s = $catalogo[implode("\x1B", $claves[$i])] ?? throw new BusinessRuleException('El análisis de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
             [$precio, $descuento] = VeolabOperationServices::servicePrice((string) $s->DEL3COD, (string) $s->SER1COD, $precios);
             $cantidad = (int) $linea['cantidad'];
+            if ($bonoDe($i) > 0) {
+                // Un bono no trae muestras ahora: se compra y se gasta después
+                $formato = collect($formatos[implode("\x1B", $claves[$i])] ?? [])->firstWhere('cantidad', $bonoDe($i))
+                    ?? throw new BusinessRuleException('El bono de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
+                $importe = self::importeBono((float) $precio, (string) $descuento, $formato);
+                $bonos[] = ['servicio' => $s, 'muestras' => $formato['cantidad'], 'cantidad' => $cantidad, 'importe' => $importe];
+                $total += $importe * $cantidad;
+
+                continue;
+            }
             $lineas[] = ['servicio' => $s, 'cantidad' => $cantidad, 'precio' => (float) $precio, 'descuento' => (string) $descuento];
             $total += self::totalLinea((float) $precio, (string) $descuento, $cantidad);
             $tomaLaboratorio = $tomaLaboratorio || ($s->SERBTOM ?? '') === 'F';
@@ -1418,6 +1644,7 @@ class VeolabWebSolicitudes
 
         return [
             'lineas'   => $lineas,
+            'bonos'    => $bonos,
             'muestras' => $muestras,
             'punto'    => $punto($datos['punto'] ?? null, null),
             'importe'  => round($total, 2),

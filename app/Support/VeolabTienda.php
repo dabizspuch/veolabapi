@@ -113,6 +113,8 @@ class VeolabTienda
             'usuario'    => ['', ''],
             'escritura'  => true,
             'precios'    => true,
+            // Catálogo de tienda: variantes agrupadas en una ficha y bonos
+            'tienda'     => true,
         ];
     }
 
@@ -138,7 +140,8 @@ class VeolabTienda
 
     /**
      * Crea el pedido. $datos ya validados por el controlador: comprador {nombre, email, telefono,
-     * nif, empresa, direccion, codigo_postal, poblacion, provincia}, lineas [{servicio, cantidad}],
+     * nif, empresa, direccion, codigo_postal, poblacion, provincia}, lineas [{servicio, cantidad, bono?}] (bono: muestras del
+     * bono que se compra de ese análisis; sin él, muestras sueltas),
      * envio (E: lo envía, R: recogida, L: la toma el laboratorio), fecha_recogida, franja, observaciones.
      */
     public static function pedido(User $laboratorio, array $datos, int $idioma): array

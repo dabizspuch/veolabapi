@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Support\ServerError;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabTienda;
+use App\Support\VeolabTiendaPago;
 use App\Support\VeolabWebSolicitudes;
 use App\Support\VeolabWebUser;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -31,6 +32,10 @@ class TiendaController extends Controller
             'laboratorio' => VeolabTienda::datos($laboratorio),
             'total'       => $catalogo['total'],
             'matrices'    => $catalogo['matrices'],
+            // Meses que dura un bono desde la compra (0: no caduca)
+            'bonos_meses' => VeolabWebSolicitudes::mesesBono(),
+            // Formas de pago: con tarjeta, si el laboratorio tiene su TPV virtual configurado
+            'pago'        => ['tarjeta' => VeolabTiendaPago::activo($laboratorio)],
         ]);
     }
 
@@ -52,7 +57,9 @@ class TiendaController extends Controller
             (int) ($datos['pagina'] ?? 1), VeolabLanguage::fromRequest($request));
         abort_if($pagina === null, 404, 'La tienda no está disponible');
         // La tienda no pide los datos de las muestras al comprar: se anuncian después
-        $pagina['data'] = array_map(fn ($s) => array_diff_key($s, ['campos' => true, 'codigo' => true]), $pagina['data']);
+        $limpio = fn (array $s) => array_diff_key($s, ['campos' => true, 'codigo' => true]);
+        $pagina['data'] = array_map(fn ($s) => isset($s['opciones'])
+            ? ['opciones' => array_map($limpio, $s['opciones'])] + $limpio($s) : $limpio($s), $pagina['data']);
 
         return response()->json($pagina);
     }
@@ -98,19 +105,30 @@ class TiendaController extends Controller
             'lineas'                   => 'required|array|min:1|max:'.VeolabTienda::MAXIMO_LINEAS,
             'lineas.*.servicio'        => 'required|string|max:300',
             'lineas.*.cantidad'        => 'required|integer|min:1|max:'.VeolabTienda::MAXIMO_CANTIDAD,
+            // Con bono: se compran `cantidad` bonos de ese análisis, de `bono` muestras cada uno
+            'lineas.*.bono'            => 'nullable|integer|min:2|max:100000',
             'envio'                    => 'required|in:E,R,L',
             'fecha_recogida'           => 'nullable|required_if:envio,R,L|date_format:Y-m-d|after_or_equal:today',
             'franja'                   => 'nullable|string|max:255',
             'observaciones'            => 'nullable|string|max:2000',
+            // T: con tarjeta ahora (si el laboratorio la admite); si no, se lo indica el laboratorio
+            'pago'                     => 'nullable|in:T,B',
         ]);
 
         $clave = 'tienda.pedido.'.$laboratorio->id.'.'.$datos['uuid'];
         try {
             $pedido = Cache::lock($clave.'.bloqueo', 30)->block(10, function () use ($clave, $laboratorio, $datos, $request) {
-                return Cache::get($clave) ?? tap(
-                    VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request)),
-                    fn ($nuevo) => Cache::put($clave, $nuevo, now()->addDay())
-                );
+                $guardado = Cache::get($clave);
+                if ($guardado) {
+                    return $guardado;
+                }
+                $nuevo = VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request));
+                if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)) {
+                    $nuevo['pago'] = VeolabTiendaPago::iniciar($laboratorio, $nuevo);
+                }
+                Cache::put($clave, $nuevo, now()->addDay());
+
+                return $nuevo;
             });
         } catch (BusinessRuleException $e) {
             return response()->json($e->cuerpo(), 422);
@@ -120,6 +138,48 @@ class TiendaController extends Controller
 
         // El comprador no necesita el id interno de la solicitud
         return response()->json(array_diff_key($pedido, ['id' => true]), 201);
+    }
+
+    /**
+     * GET o POST /api/tienda/{tienda}/pagos/{token}: cómo va el pago de un pedido (estado P, C o
+     * D). Con POST, la tienda entrega lo que Redsys puso en la dirección de vuelta, por si su
+     * aviso aún no ha llegado.
+     */
+    public function pago(Request $request, string $tienda, string $token)
+    {
+        $laboratorio = $this->abrir($tienda);
+        $vuelta = $request->validate([
+            'Ds_MerchantParameters' => 'nullable|string|max:8000',
+            'Ds_Signature'          => 'nullable|string|max:200',
+        ]);
+        if ($request->isMethod('post') && ($vuelta['Ds_MerchantParameters'] ?? '') !== '' && ($vuelta['Ds_Signature'] ?? '') !== '') {
+            VeolabTiendaPago::confirmar($laboratorio, $vuelta['Ds_MerchantParameters'], $vuelta['Ds_Signature']);
+        }
+        $estado = VeolabTiendaPago::estado($laboratorio, $token);
+        abort_if($estado === null, 404, 'No existe ese pago');
+
+        return response()->json($estado);
+    }
+
+    /** POST /api/tienda/{tienda}/pagos/{token}/reintento: otro intento de pago de ese pedido. */
+    public function reintento(string $tienda, string $token)
+    {
+        $laboratorio = $this->abrir($tienda);
+        abort_unless(VeolabTiendaPago::activo($laboratorio), 404, 'La tienda no admite el pago con tarjeta');
+        $pago = VeolabTiendaPago::reintentar($laboratorio, $token);
+        abort_if($pago === null, 404, 'No existe ese pago o el pedido ya está pagado');
+
+        return response()->json($pago, 201);
+    }
+
+    /** POST /api/tienda/{tienda}/redsys: aviso de Redsys con el resultado de un pago (firmado). */
+    public function redsys(Request $request, string $tienda)
+    {
+        $laboratorio = $this->abrir($tienda);
+        $reconocido = VeolabTiendaPago::confirmar($laboratorio, (string) $request->input('Ds_MerchantParameters', ''),
+            (string) $request->input('Ds_Signature', ''));
+
+        return response($reconocido ? 'OK' : 'KO', $reconocido ? 200 : 400)->header('Content-Type', 'text/plain');
     }
 
     /** El laboratorio de la tienda, con su BD conectada; 404 si la tienda no está disponible. */

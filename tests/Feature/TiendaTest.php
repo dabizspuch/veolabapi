@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\Redsys;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -200,6 +201,207 @@ class TiendaTest extends TestCase
             ['uuid' => '88888888-2222-4333-8444-555555555555', 'lineas' => [['servicio' => $this->id(['', 'S3']), 'cantidad' => 1]]]))
             ->assertUnprocessable();
         $this->assertSame(0, DB::connection('dynamic')->table('SINCLI')->where('CLICEMA', 'nuevo@ejemplo.com')->count());
+    }
+
+    /** Variantes (S7 y S8, con el mismo nombre para el cliente y cada una su opción), bonos de S8 (10 con un 10 %, 50 con un 20 %) y caducidad a 24 meses. */
+    private function crearVariantesYBonos(): void
+    {
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('LABSER', function (Blueprint $t) {
+            $t->string('SERCOPT')->nullable();
+        });
+        $esquema->table('LABCON', fn (Blueprint $t) => $t->integer('CONNBCA')->nullable());
+        $esquema->create('LABSYB', function (Blueprint $t) {
+            $t->string('SER3DEL')->nullable();
+            $t->string('SER3COD')->nullable();
+            $t->integer('SYB1CAN');
+            $t->string('SYBCDTO')->nullable();
+        });
+        $esquema->create('LABBON', function (Blueprint $t) {
+            foreach (['DEL3COD', 'BONCORI', 'BONCPED', 'BONBPAG', 'BONCEST', 'BONCOBS', 'CLI2DEL', 'CLI2COD', 'SER2DEL', 'SER2COD', 'TAR2DEL'] as $c) {
+                $t->string($c)->nullable();
+            }
+            foreach (['BON1COD', 'TAR2COD'] as $c) {
+                $t->integer($c)->nullable();
+            }
+            foreach (['BONNCAN', 'BONNCON', 'BONNIMP'] as $c) {
+                $t->decimal($c, 18, 5)->nullable();
+            }
+            $t->dateTime('BONTFEC')->nullable();
+            $t->dateTime('BONDCAD')->nullable();
+        });
+        \App\Support\VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $db->table('LABCON')->update(['CONNBCA' => 24]);
+        $servicio = fn (string $cod, string $nombre, string $opcion, float $precio) => [
+            'DEL3COD' => '', 'SER1COD' => $cod, 'SERCNOM' => $nombre, 'SERBWEB' => 'T', 'SERBBAJ' => 'F', 'SERNPRE' => $precio,
+            'MAT2DEL' => '', 'MAT2COD' => 'AG', 'SERCNOI' => 'Sexado de aves', 'SERCOPT' => $opcion,
+        ];
+        // El primero por código es el caro: la ficha es la de la opción más barata
+        $db->table('LABSER')->insert([$servicio('S7', 'Sexado exprés', 'Exprés', 12), $servicio('S8', 'Sexado estándar', 'Estándar', 8)]);
+        $db->table('LABSYB')->insert([
+            ['SER3DEL' => '', 'SER3COD' => 'S8', 'SYB1CAN' => 50, 'SYBCDTO' => '20%'],
+            ['SER3DEL' => '', 'SER3COD' => 'S8', 'SYB1CAN' => 10, 'SYBCDTO' => '10%'],
+        ]);
+    }
+
+    public function test_las_variantes_salen_en_una_ficha_con_sus_opciones_y_bonos(): void
+    {
+        $this->crearVariantesYBonos();
+        $this->getJson('/api/tienda/pruebas')->assertOk()->assertJsonPath('total', 3)->assertJsonPath('bonos_meses', 24);
+
+        $servicios = $this->getJson('/api/tienda/pruebas/servicios')->assertOk()->assertJsonPath('meta.total', 3)->json('data');
+        $this->assertCount(3, $servicios);
+        $ficha = collect($servicios)->firstWhere('grupo', 'Sexado de aves');
+        $this->assertSame($this->id(['', 'S8']), $ficha['id']);
+        $this->assertSame(['Estándar', 'Exprés'], array_column($ficha['opciones'], 'opcion'));
+        $this->assertSame([8, 12], array_map('intval', array_column($ficha['opciones'], 'precio')));
+        $this->assertArrayNotHasKey('codigo', $ficha['opciones'][0]);
+        // Bonos de la estándar, de menor a mayor: 10 × 8 − 10 % y 50 × 8 − 20 %
+        $this->assertSame([[10, '10%', 72], [50, '20%', 320]],
+            array_map(fn ($b) => [$b['cantidad'], $b['descuento'], (int) $b['importe']], $ficha['opciones'][0]['bonos']));
+        $this->assertSame([], $ficha['opciones'][1]['bonos']);
+        // Un análisis sin grupo sigue igual, sin opciones
+        $this->assertArrayNotHasKey('opciones', collect($servicios)->firstWhere('nombre', 'Legionella'));
+
+        // Por ids (el carrito), cada variante por separado y con su nombre
+        $sueltos = $this->getJson('/api/tienda/pruebas/servicios?ids='.$this->id(['', 'S7']).','.$this->id(['', 'S8']))->assertOk()->json('data');
+        $this->assertEqualsCanonicalizing(['Sexado de aves – Exprés', 'Sexado de aves – Estándar'], array_column($sueltos, 'nombre'));
+        // Al buscar, también una sola ficha
+        $this->getJson('/api/tienda/pruebas/servicios?q=aves')->assertOk()->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_comprar_un_bono_lo_crea_sin_pagar_y_con_su_caducidad(): void
+    {
+        $this->crearVariantesYBonos();
+        $s8 = $this->id(['', 'S8']);
+        $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['lineas' => [
+            ['servicio' => $s8, 'cantidad' => 2, 'bono' => 10],
+            ['servicio' => $s8, 'cantidad' => 3],
+        ]]))->assertCreated();
+        // Dos bonos de 72 y tres muestras sueltas de 8
+        $respuesta->assertJsonPath('importe', 168);
+        $this->assertSame([[3, null], [2, 10]], array_map(fn ($l) => [$l['cantidad'], $l['bono'] ?? null], $respuesta->json('lineas')));
+
+        $s = $this->ultimaSolicitud();
+        $this->assertSame(168, (int) $s->SOLNIMP);
+        $this->assertStringContainsString('2 bonos de 10 muestras de «Sexado de aves – Estándar»', $s->SOLCNOI);
+        // Solo las sueltas son líneas de la solicitud
+        $this->assertSame(1, DB::connection('dynamic')->table('LABLSO')->where('SOL3SER', $s->SOL1SER)->where('SOL3COD', $s->SOL1COD)->count());
+        $bonos = DB::connection('dynamic')->table('LABBON')->orderBy('BON1COD')->get();
+        $this->assertCount(2, $bonos);
+        $this->assertSame([1, 2], $bonos->pluck('BON1COD')->map(fn ($c) => (int) $c)->all());
+        $b = $bonos[0];
+        $this->assertSame(['T', 'F', 'A', 'S8', $s->CLI2COD, $s->SOLCPED], [$b->BONCORI, $b->BONBPAG, $b->BONCEST, $b->SER2COD, $b->CLI2COD, $b->BONCPED]);
+        $this->assertSame([10, 0, 72], [(int) $b->BONNCAN, (int) $b->BONNCON, (int) $b->BONNIMP]);
+        $this->assertSame(now()->addMonthsNoOverflow(24)->format('Y-m-d'), substr((string) $b->BONDCAD, 0, 10));
+
+        // Un tamaño de bono que el análisis no tiene no se vende
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => '22222222-2222-4333-8444-555555555555',
+            'lineas' => [['servicio' => $s8, 'cantidad' => 1, 'bono' => 25]]]))
+            ->assertUnprocessable()->assertJsonPath('codigo', 'servicioNoDisponible');
+        $this->assertSame(2, DB::connection('dynamic')->table('LABBON')->count());
+    }
+
+    /** Clave de firma del comercio de pruebas público de Redsys. */
+    private const CLAVE_REDSYS = 'sq7HjrUOBfKmC576ILgskD5srU870gJ7';
+
+    private function conTarjeta(): void
+    {
+        $this->laboratorio->forceFill(['tienda_redsys_comercio' => '999008881', 'tienda_redsys_terminal' => '1',
+            'tienda_redsys_clave' => self::CLAVE_REDSYS, 'tienda_redsys_real' => false])->save();
+    }
+
+    /** Lo que Redsys enviaría del pago $orden: parámetros y firma (en base64 de URL). */
+    private function avisoRedsys(string $orden, string $importe, string $respuesta, string $clave = self::CLAVE_REDSYS): array
+    {
+        $parametros = base64_encode(json_encode(['Ds_Order' => $orden, 'Ds_Amount' => $importe, 'Ds_Response' => $respuesta,
+            'Ds_AuthorisationCode' => '123456', 'Ds_MerchantCode' => '999008881', 'Ds_Date' => '22%2F12%2F2026']));
+
+        return ['Ds_SignatureVersion' => 'HMAC_SHA256_V1', 'Ds_MerchantParameters' => $parametros,
+            'Ds_Signature' => strtr(Redsys::firmar($clave, $orden, $parametros), '+/', '-_')];
+    }
+
+    public function test_sin_tpv_configurado_no_hay_pago_con_tarjeta(): void
+    {
+        $this->getJson('/api/tienda/pruebas')->assertOk()->assertJsonPath('pago.tarjeta', false);
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated()->assertJsonMissingPath('pago');
+    }
+
+    public function test_el_pedido_con_tarjeta_va_a_redsys_y_su_aviso_firmado_lo_deja_pagado(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conTarjeta();
+        $this->getJson('/api/tienda/pruebas')->assertOk()->assertJsonPath('pago.tarjeta', true);
+
+        $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated();
+        $respuesta->assertJsonPath('pago.redsys.url', Redsys::URL_PRUEBAS)->assertJsonPath('pago.redsys.campos.Ds_SignatureVersion', 'HMAC_SHA256_V1');
+        $token = $respuesta->json('pago.token');
+        $campos = $respuesta->json('pago.redsys.campos');
+        $enviado = json_decode(base64_decode($campos['Ds_MerchantParameters']), true);
+        // 3 × 100 €, en céntimos; vuelve a la tienda y avisa a la API
+        $this->assertSame(['30000', '999008881', '978', '0', '1'], [$enviado['DS_MERCHANT_AMOUNT'], $enviado['DS_MERCHANT_MERCHANTCODE'],
+            $enviado['DS_MERCHANT_CURRENCY'], $enviado['DS_MERCHANT_TRANSACTIONTYPE'], $enviado['DS_MERCHANT_TERMINAL']]);
+        $orden = $enviado['DS_MERCHANT_ORDER'];
+        $this->assertMatchesRegularExpression('/^\d{7}[A-Z0-9]{5}$/', $orden);
+        $this->assertStringEndsWith('/tienda/pruebas/pago/'.$token, $enviado['DS_MERCHANT_URLOK']);
+        $this->assertStringEndsWith('/api/tienda/pruebas/redsys', $enviado['DS_MERCHANT_MERCHANTURL']);
+        $this->assertSame(Redsys::firmar(self::CLAVE_REDSYS, $orden, $campos['Ds_MerchantParameters']), $campos['Ds_Signature']);
+        // El mismo pedido reenviado: el mismo pago, no otro
+        $this->assertSame($token, $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->json('pago.token'));
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertOk()->assertJsonPath('estado', 'P')->assertJsonPath('importe', 300);
+
+        // Nada cuenta sin la firma del comercio, ni con otro importe
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000', base64_encode(str_repeat('x', 24))))->assertStatus(400);
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '100', '0000'))->assertStatus(400);
+        $this->assertSame('F', $this->ultimaSolicitud()->SOLBPAG);
+
+        // Denegado por el banco: se puede volver a intentar, con otro número de operación
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0190'))->assertOk();
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'D');
+        $otro = $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertCreated();
+        $orden2 = json_decode(base64_decode($otro->json('redsys.campos.Ds_MerchantParameters')), true)['DS_MERCHANT_ORDER'];
+        $this->assertNotSame($orden, $orden2);
+
+        // Autorizado (lo entrega la tienda al volver el comprador, y luego llega también el aviso)
+        $aviso = $this->avisoRedsys($orden2, '30000', '0000');
+        $this->postJson('/api/tienda/pruebas/pagos/'.$otro->json('token'), $aviso)->assertOk()->assertJsonPath('estado', 'C');
+        $this->post('/api/tienda/pruebas/redsys', $aviso)->assertOk();
+        $s = $this->ultimaSolicitud();
+        $this->assertSame('T', $s->SOLBPAG);
+        $this->assertSame(1, substr_count($s->SOLCNOI, 'Pagado con tarjeta'));
+        $this->assertStringContainsString('autorización 123456', $s->SOLCNOI);
+        // El primer intento también ve el pedido pagado, y ya no se puede pagar otra vez
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'C');
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertNotFound();
+        $this->getJson('/api/tienda/pruebas/pagos/no-existe')->assertNotFound();
+    }
+
+    public function test_al_cobrar_los_bonos_quedan_pagados(): void
+    {
+        $this->crearVariantesYBonos();
+        $this->conTarjeta();
+        $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T',
+            'lineas' => [['servicio' => $this->id(['', 'S8']), 'cantidad' => 1, 'bono' => 10]]]))->assertCreated();
+        $orden = json_decode(base64_decode($respuesta->json('pago.redsys.campos.Ds_MerchantParameters')), true)['DS_MERCHANT_ORDER'];
+        $this->assertSame('F', DB::connection('dynamic')->table('LABBON')->value('BONBPAG'));
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '7200', '0000'))->assertOk();
+        $this->assertSame('T', DB::connection('dynamic')->table('LABBON')->value('BONBPAG'));
+    }
+
+    public function test_la_orden_configura_el_pago_con_tarjeta_y_guarda_la_clave_cifrada(): void
+    {
+        $this->artisan('veolab:web-tienda-pago', ['bd' => 'pruebas', '--comercio' => '999008881', '--clave' => 'corta'])->assertFailed();
+        $this->artisan('veolab:web-tienda-pago', ['bd' => 'pruebas', '--comercio' => '999008881', '--clave' => self::CLAVE_REDSYS])->assertSuccessful();
+        $this->laboratorio->refresh();
+        $this->assertSame(['999008881', '1', false, self::CLAVE_REDSYS], [$this->laboratorio->tienda_redsys_comercio,
+            $this->laboratorio->tienda_redsys_terminal, $this->laboratorio->tienda_redsys_real, $this->laboratorio->tienda_redsys_clave]);
+        $this->assertNotSame(self::CLAVE_REDSYS, DB::table('users')->where('id', $this->laboratorio->id)->value('tienda_redsys_clave'));
+        // Pasar al entorno real conserva lo demás; y se puede quitar
+        $this->artisan('veolab:web-tienda-pago', ['bd' => 'pruebas', '--real' => true])->assertSuccessful();
+        $this->assertTrue($this->laboratorio->refresh()->tienda_redsys_real);
+        $this->artisan('veolab:web-tienda-pago', ['bd' => 'pruebas', '--quitar' => true])->assertSuccessful();
+        $this->getJson('/api/tienda/pruebas')->assertJsonPath('pago.tarjeta', false);
     }
 
     public function test_los_pedidos_tienen_un_limite_por_ip(): void

@@ -4,6 +4,7 @@ use App\Models\User;
 use App\Models\WebAviso;
 use App\Models\WebEnlace;
 use App\Models\WebUsuario;
+use App\Support\Redsys;
 use App\Support\VeolabLicense;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
@@ -170,6 +171,46 @@ Artisan::command('veolab:web-tienda {bd : Nombre de la BD del laboratorio} {iden
         $this->warn('Aviso: el laboratorio no tiene Veolab Web contratado; la tienda no se verá hasta que lo tenga');
     }
 })->purpose('Activa la tienda online de Veolab Web de un laboratorio, o la desactiva');
+
+Artisan::command('veolab:web-tienda-pago {bd : Nombre de la BD del laboratorio} {--comercio= : Código de comercio (FUC) que da el banco} {--terminal= : Número de terminal (por defecto, 1)} {--clave= : Clave de firma SHA-256 del comercio; sin indicar, se pregunta sin mostrarla} {--real : Entorno real (cobra de verdad)} {--pruebas : Entorno de pruebas de Redsys} {--quitar : Quita el pago con tarjeta}', function (string $bd) {
+    $laboratorio = User::where('name', $bd)->first();
+    if (! $laboratorio) {
+        $this->error("No existe el laboratorio {$bd}");
+
+        return 1;
+    }
+    if ($this->option('quitar')) {
+        $laboratorio->forceFill(['tienda_redsys_comercio' => null, 'tienda_redsys_terminal' => null, 'tienda_redsys_clave' => null, 'tienda_redsys_real' => false])->save();
+        $this->info("La tienda de {$bd} ya no cobra con tarjeta");
+
+        return 0;
+    }
+    $comercio = trim((string) ($this->option('comercio') ?? $laboratorio->tienda_redsys_comercio));
+    $terminal = trim((string) ($this->option('terminal') ?? $laboratorio->tienda_redsys_terminal)) ?: '1';
+    if (! preg_match('/^\d{1,15}$/', $comercio) || ! preg_match('/^\d{1,3}$/', $terminal)) {
+        $this->error('Indica el código de comercio (--comercio) y, si no es el 1, el terminal (--terminal): solo cifras');
+
+        return 1;
+    }
+    $clave = $this->option('clave');
+    if ($clave === null && ((string) $laboratorio->tienda_redsys_clave === '' || $this->option('comercio') !== null)) {
+        $clave = $this->secret('Clave de firma SHA-256 del comercio');
+    }
+    $clave = $clave === null ? (string) $laboratorio->tienda_redsys_clave : trim((string) $clave);
+    if (! Redsys::claveValida($clave)) {
+        $this->error('La clave no es válida: es la «clave de firma SHA-256» del comercio, de 32 caracteres');
+
+        return 1;
+    }
+    $real = $this->option('real') ? true : ($this->option('pruebas') ? false : (bool) $laboratorio->tienda_redsys_real);
+    $laboratorio->forceFill([
+        'tienda_redsys_comercio' => $comercio, 'tienda_redsys_terminal' => $terminal, 'tienda_redsys_clave' => $clave, 'tienda_redsys_real' => $real,
+    ])->save();
+    $this->info("La tienda de {$bd} cobra con tarjeta: comercio {$comercio}, terminal {$terminal}, entorno ".($real ? 'REAL' : 'de pruebas'));
+    if (! $real) {
+        $this->line('En pruebas no se cobra de verdad. Cuando el banco dé el visto bueno, repite la orden con --real y la clave real.');
+    }
+})->purpose('Configura el pago con tarjeta de la tienda de un laboratorio con su TPV virtual de Redsys, o lo quita');
 
 Artisan::command('veolab:web-borrar {bd : Nombre de la BD del laboratorio} {email? : Cuenta que se borra; sin email, todas las del laboratorio (fin del servicio)}', function (string $bd, ?string $email = null) {
     $laboratorio = User::where('name', $bd)->first();

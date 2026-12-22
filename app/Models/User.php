@@ -31,6 +31,7 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'tienda_redsys_clave',
     ];
 
     /**
@@ -45,6 +46,8 @@ class User extends Authenticatable
             'password' => 'hashed',
             'web_avisos_email' => 'boolean',
             'tienda_activa' => 'boolean',
+            'tienda_redsys_clave' => 'encrypted',
+            'tienda_redsys_real' => 'boolean',
         ];
     }
 }
