@@ -13,9 +13,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Datos de prueba de la tienda de Veolab Web en la base de un laboratorio de pruebas: un análisis
- * del catálogo pasa a tener tres opciones (Estándar, Premium y Exprés, cada una un servicio) con
- * sus bonos, y los bonos caducan a los 24 meses.
+ * Datos de prueba de la tienda de Veolab Web en la base de un laboratorio de pruebas: varios
+ * análisis del catálogo pasan a tener tres opciones (Estándar, Premium y Exprés, cada una un
+ * servicio), bonos o las dos cosas, y los bonos caducan a los 24 meses.
  *
  * Mientras Veolab no traiga esos campos, --estructura los crea en la base (LABSER.SERCOPT,
  * LABCON.CONNBCA y la tabla LABSYB): solo para bases de pruebas. --borrar quita los datos de
@@ -25,7 +25,7 @@ class TiendaPruebas extends Command
 {
     protected $signature = 'veolab:tienda-pruebas
         {bd : Nombre de la BD del laboratorio (de pruebas)}
-        {--servicio= : Código del análisis que se convierte en variantes; sin indicar, el primero cuyo nombre contenga «sexado»}
+        {--servicio= : Código de un análisis concreto que preparar; sin indicar, varios del catálogo de aves (sexado, psitacosis…)}
         {--estructura : Crea en la base los campos que falten (LABSER.SERCOPT, LABCON.CONNBCA, tabla LABSYB)}
         {--borrar : Quita los datos de prueba en lugar de crearlos}';
 
@@ -35,6 +35,20 @@ class TiendaPruebas extends Command
     private const VARIANTES = [
         ['-WP', 'Premium', 1.5, 'Resultados en 3 días laborables.'],
         ['-WX', 'Exprés', 2.0, 'Resultados en 24 horas.'],
+    ];
+
+    /**
+     * Análisis que se preparan (el primero del catálogo cuyo nombre contenga el texto), para que se
+     * vean los tres casos: con opciones y bonos, solo con bonos y solo con opciones.
+     */
+    private const PLAN = [
+        ['sexado', true, true],
+        ['psitacosis', true, true],
+        ['circovirus', true, true],
+        ['poliomavirus', true, true],
+        ['panel completo', false, true],
+        ['perfil de cr', false, true],
+        ['paternidad', true, false],
     ];
 
     /** Bonos de cada opción: muestras y descuento. */
@@ -59,56 +73,71 @@ class TiendaPruebas extends Command
         }
 
         $delegacion = VeolabTienda::delegacion($laboratorio);
-        $base = $db->table('LABSER')->where('SERBWEB', 'T')->where(fn ($w) => $w->whereNull('SERBBAJ')->orWhere('SERBBAJ', '<>', 'T'))
-            ->when($delegacion !== '', fn ($q) => $q->whereIn('DEL3COD', ['', $delegacion]))
-            ->when($this->option('servicio') !== null, fn ($q) => $q->where('SER1COD', (string) $this->option('servicio')),
-                fn ($q) => $q->where(fn ($w) => $w->where('SERCNOM', 'like', '%sexado%')->orWhere('SERCNOI', 'like', '%sexado%')))
-            ->where('SER1COD', 'not like', '%-WP')->where('SER1COD', 'not like', '%-WX')
-            ->orderBy('SER1COD')->first();
-        if (! $base) {
-            $this->error('No encuentro el análisis del catálogo de la web que convertir en variantes: indícalo con --servicio=<código>');
+        $plan = $this->option('servicio') !== null ? [[null, true, true]] : self::PLAN;
+        $hechos = [];
+        foreach ($plan as [$patron, $variantes, $bonos]) {
+            $base = $db->table('LABSER')->where('SERBWEB', 'T')->where(fn ($w) => $w->whereNull('SERBBAJ')->orWhere('SERBBAJ', '<>', 'T'))
+                ->when($delegacion !== '', fn ($q) => $q->whereIn('DEL3COD', ['', $delegacion]))
+                ->when($patron === null, fn ($q) => $q->where('SER1COD', (string) $this->option('servicio')),
+                    fn ($q) => $q->where(fn ($w) => $w->where('SERCNOM', 'like', "%{$patron}%")->orWhere('SERCNOI', 'like', "%{$patron}%")))
+                ->where('SER1COD', 'not like', '%-WP')->where('SER1COD', 'not like', '%-WX')
+                ->orderBy('SER1COD')->get()
+                // «Perfil de cría: sexado, psitacosis…» también contiene el texto: antes, el que empieza por él
+                ->sortBy(fn ($f) => $patron !== null && mb_stripos((string) $f->SERCNOM, $patron) === 0 ? 0 : 1)->first();
+            if (! $base || isset($hechos[$base->DEL3COD.'|'.$base->SER1COD])) {
+                continue;
+            }
+            $del = (string) $base->DEL3COD;
+            $codigos = array_map(fn ($v) => mb_substr((string) $base->SER1COD, 0, 17).$v[0], self::VARIANTES);
+            $nombre = trim((string) ($base->SERCNOI ?? '')) ?: (string) $base->SERCNOM;
+            $precio = (float) $base->SERNPRE;
+
+            // Siempre se parte de cero: se puede repetir sin duplicar nada
+            $db->transaction(function () use ($db, $base, $del, $codigos, $nombre, $precio, $variantes, $bonos) {
+                $db->table('LABSYB')->where('SER3DEL', $del)->whereIn('SER3COD', [(string) $base->SER1COD, ...$codigos])->delete();
+                $db->table('LABSER')->where('DEL3COD', $del)->whereIn('SER1COD', $codigos)->whereIn('SERCOPT', array_column(self::VARIANTES, 1))->delete();
+                $db->table('LABSER')->where('DEL3COD', $del)->where('SER1COD', (string) $base->SER1COD)->update(['SERCOPT' => null]);
+                if ($this->option('borrar')) {
+                    return;
+                }
+                if ($variantes) {
+                    $db->table('LABSER')->where('DEL3COD', $del)->where('SER1COD', (string) $base->SER1COD)
+                        ->update(['SERCNOI' => mb_substr($nombre, 0, 100), 'SERCOPT' => 'Estándar']);
+                    foreach (self::VARIANTES as $i => [, $opcion, $factor, $plazo]) {
+                        $db->table('LABSER')->insert(array_merge((array) $base, [
+                            'SER1COD' => $codigos[$i],
+                            'SERCNOM' => mb_substr((string) $base->SERCNOM, 0, 100 - mb_strlen($opcion) - 3).' ('.$opcion.')',
+                            'SERCNOI' => mb_substr($nombre, 0, 100),
+                            'SERCOPT' => $opcion,
+                            'SERNPRE' => round($precio * $factor, 2),
+                            'SERCDEW' => trim(((string) ($base->SERCDEW ?? '')).' '.$plazo),
+                        ]));
+                    }
+                }
+                if ($bonos) {
+                    foreach ($variantes ? [(string) $base->SER1COD, ...$codigos] : [(string) $base->SER1COD] as $codigo) {
+                        foreach (self::BONOS as [$muestras, $descuento]) {
+                            $db->table('LABSYB')->insert(['SER3DEL' => $del, 'SER3COD' => $codigo, 'SYB1CAN' => $muestras, 'SYBCDTO' => $descuento]);
+                        }
+                    }
+                }
+            });
+            $hechos[$base->DEL3COD.'|'.$base->SER1COD] = '«'.$nombre.'»: '.implode(' y ', array_filter([$variantes ? 'opciones' : '', $bonos ? 'bonos' : '']));
+        }
+        if ($hechos === []) {
+            $this->error('No encuentro en el catálogo de la web ningún análisis que preparar: indícalo con --servicio=<código>');
 
             return 1;
         }
-        $del = (string) $base->DEL3COD;
-        $codigos = array_map(fn ($v) => mb_substr((string) $base->SER1COD, 0, 17).$v[0], self::VARIANTES);
-
-        // Siempre se parte de cero: se puede repetir sin duplicar nada
-        $db->transaction(function () use ($db, $base, $del, $codigos) {
-            $db->table('LABSYB')->where('SER3DEL', $del)->whereIn('SER3COD', [(string) $base->SER1COD, ...$codigos])->delete();
-            $db->table('LABSER')->where('DEL3COD', $del)->whereIn('SER1COD', $codigos)->whereIn('SERCOPT', array_column(self::VARIANTES, 1))->delete();
-            $db->table('LABSER')->where('DEL3COD', $del)->where('SER1COD', (string) $base->SER1COD)->update(['SERCOPT' => null]);
-        });
         if ($this->option('borrar')) {
-            $this->info("Quitados las variantes y los bonos de prueba de «{$base->SERCNOM}» en {$bd}");
+            $this->info('Quitados las opciones y los bonos de prueba de '.count($hechos)." análisis en {$bd}");
 
             return 0;
         }
+        $db->table('LABCON')->where('CON1COD', 1)->update(['CONNBCA' => self::MESES]);
 
-        $nombre = trim((string) ($base->SERCNOI ?? '')) ?: (string) $base->SERCNOM;
-        $precio = (float) $base->SERNPRE;
-        $db->transaction(function () use ($db, $base, $del, $codigos, $nombre, $precio) {
-            $db->table('LABSER')->where('DEL3COD', $del)->where('SER1COD', (string) $base->SER1COD)
-                ->update(['SERCNOI' => mb_substr($nombre, 0, 100), 'SERCOPT' => 'Estándar']);
-            foreach (self::VARIANTES as $i => [, $opcion, $factor, $plazo]) {
-                $db->table('LABSER')->insert(array_merge((array) $base, [
-                    'SER1COD' => $codigos[$i],
-                    'SERCNOM' => mb_substr((string) $base->SERCNOM, 0, 100 - mb_strlen($opcion) - 3).' ('.$opcion.')',
-                    'SERCNOI' => mb_substr($nombre, 0, 100),
-                    'SERCOPT' => $opcion,
-                    'SERNPRE' => round($precio * $factor, 2),
-                    'SERCDEW' => trim(((string) ($base->SERCDEW ?? '')).' '.$plazo),
-                ]));
-            }
-            foreach ([(string) $base->SER1COD, ...$codigos] as $codigo) {
-                foreach (self::BONOS as [$muestras, $descuento]) {
-                    $db->table('LABSYB')->insert(['SER3DEL' => $del, 'SER3COD' => $codigo, 'SYB1CAN' => $muestras, 'SYBCDTO' => $descuento]);
-                }
-            }
-            $db->table('LABCON')->where('CON1COD', 1)->update(['CONNBCA' => self::MESES]);
-        });
-
-        $this->info("«{$nombre}» tiene ahora tres opciones (Estándar, Premium, Exprés) con bonos de 10, 25, 50 y 100 muestras, válidos ".self::MESES.' meses');
+        $this->info('Opciones (Estándar, Premium, Exprés) y bonos (10, 25, 50 y 100 muestras, válidos '.self::MESES.' meses) de prueba:');
+        array_map(fn ($linea) => $this->line('  '.$linea), array_values($hechos));
         $this->line('Míralo en /tienda/'.$laboratorio->tienda.'. Para quitarlo: la misma orden con --borrar');
 
         return 0;
