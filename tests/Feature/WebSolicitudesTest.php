@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\VeolabEsquema;
 use App\Support\VeolabVersion;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -298,6 +299,18 @@ class WebSolicitudesTest extends TestCase
         $this->web()->postJson('/api/web/solicitudes/'.$id.'/cancelar')->assertStatus(422);
         $this->web()->putJson('/api/web/solicitudes/'.$this->id(['', '', 2]), array_diff_key($this->pedido(), ['uuid' => 1]))->assertStatus(422);
         $this->web()->postJson('/api/web/solicitudes/'.$this->id(['', '', 4]).'/cancelar')->assertNotFound();
+    }
+
+    public function test_al_modificarla_vuelve_a_quedar_sin_ver_en_el_laboratorio(): void
+    {
+        Schema::connection('dynamic')->table('LABSOL', fn (Blueprint $t) => $t->string('SOLBVIS', 1)->nullable());
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->update(['SOLBVIS' => 'T']);
+
+        $this->web()->putJson('/api/web/solicitudes/'.$this->id(['', '', 1]), array_diff_key($this->pedido(), ['uuid' => 1]))->assertOk();
+        $this->assertNull($db->table('LABSOL')->where('SOL1COD', 1)->value('SOLBVIS'));
+        $this->assertSame(0, $db->table('LABSOL')->where('SOL1COD', '<>', 1)->whereNull('SOLBVIS')->count());
     }
 
     public function test_la_ficha_da_la_proxima_toma_planificada(): void

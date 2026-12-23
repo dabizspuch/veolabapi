@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Support\Redsys;
+use App\Support\VeolabEsquema;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -381,12 +382,16 @@ class TiendaTest extends TestCase
     {
         $this->crearVariantesYBonos();
         $this->conTarjeta();
+        Schema::connection('dynamic')->table('LABSOL', fn (Blueprint $t) => $t->string('SOLBVIS', 1)->nullable());
+        VeolabEsquema::olvidar();
         $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T',
             'lineas' => [['servicio' => $this->id(['', 'S8']), 'cantidad' => 1, 'bono' => 10]]]))->assertCreated();
         $orden = json_decode(base64_decode($respuesta->json('pago.redsys.campos.Ds_MerchantParameters')), true)['DS_MERCHANT_ORDER'];
         $this->assertSame('F', DB::connection('dynamic')->table('LABBON')->value('BONBPAG'));
+        DB::connection('dynamic')->table('LABSOL')->update(['SOLBVIS' => 'T']);    // El laboratorio ya la ha abierto
         $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '7200', '0000'))->assertOk();
         $this->assertSame('T', DB::connection('dynamic')->table('LABBON')->value('BONBPAG'));
+        $this->assertNull($this->ultimaSolicitud()->SOLBVIS);     // Pagada: vuelve a quedar sin ver
     }
 
     public function test_la_orden_configura_el_pago_con_tarjeta_y_guarda_la_clave_cifrada(): void

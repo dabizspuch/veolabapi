@@ -1373,7 +1373,7 @@ class VeolabWebSolicitudes
         $db->transaction(function () use ($db, $clave, $pedido, $nota) {
             $donde = fn () => $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
             $actual = trim((string) ($donde()->lockForUpdate()->value('SOLCNOI') ?? ''));
-            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)]);
+            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)] + self::sinVer());
             if (VeolabEsquema::tieneTabla('LABBON')) {
                 $meses = self::mesesBono();
                 $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update([
@@ -1419,6 +1419,15 @@ class VeolabWebSolicitudes
                 ]);
             }
         }
+    }
+
+    /**
+     * El cliente la ha cambiado: Veolab vuelve a señalarla en su listado como sin ver (círculo azul)
+     * hasta que alguien del laboratorio la abra. LABSOL.SOLBVIS existe desde la 3.2; antes, nada.
+     */
+    private static function sinVer(): array
+    {
+        return VeolabEsquema::tieneColumna('LABSOL', 'SOLBVIS') ? ['SOLBVIS' => null] : [];
     }
 
     /** Sustituye los datos de una solicitud pendiente y sin operaciones. */
@@ -1470,7 +1479,7 @@ class VeolabWebSolicitudes
             $preparado['importe'] = round($total, 2);
 
             $nuevas = self::columnasCabecera($datos, $preparado);
-            $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update($nuevas);
+            $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update($nuevas + self::sinVer());
             foreach (['LABSMA', 'LABSOM', 'LABLSO'] as $tabla) {
                 $db->table($tabla)->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])->delete();
             }
