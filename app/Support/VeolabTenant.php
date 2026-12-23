@@ -29,6 +29,21 @@ class VeolabTenant
             return;
         }
 
+        // Si 'dynamic' ya apunta a esa base y responde, se aprovecha: las tareas que recorren las
+        // cuentas de un laboratorio (veolab:web-avisos) abrían una conexión nueva por cada cuenta.
+        // Con una transacción abierta se reconecta, para no heredarla
+        if (config('database.connections.dynamic.database') === $database) {
+            try {
+                if (DB::connection('dynamic')->transactionLevel() === 0) {
+                    DB::connection('dynamic')->select('SELECT 1');
+
+                    return;
+                }
+            } catch (\Throwable $e) {
+                // Conexión caída o sin abrir: se abre de nuevo
+            }
+        }
+
         config([
             'database.connections.dynamic' => array_merge(
                 config('database.connections.mysql'),

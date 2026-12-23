@@ -96,7 +96,10 @@ class VeolabWebUser
                     continue;
                 }
                 $filas = DB::connection('dynamic')->table('ACCUSU')
-                    ->whereRaw('LOWER(TRIM(USUCEMA)) = ?', [$email])
+                    // Por igualdad, que usa el índice de USUCEMA (la intercalación no distingue mayúsculas ni
+                    // espacios finales); la función sobre la columna solo para los guardados con espacios delante
+                    ->where(fn ($q) => $q->where('USUCEMA', $email)
+                        ->orWhere(fn ($s) => $s->where('USUCEMA', 'like', ' %')->whereRaw('LOWER(TRIM(USUCEMA)) = ?', [$email])))
                     ->where(fn ($q) => $q->whereNull('USUBBAJ')->orWhere('USUBBAJ', '<>', 'T'))
                     ->get(['DEL3COD', 'USU1COD']);
                 // El servicio se consulta solo donde está el email: es una petición a spuch.com

@@ -45,6 +45,12 @@ class VeolabCodes
      */
     public static function next(string $table, string $series, string $delegation, int $multiple = 1): int
     {
+        // Fuera de una transacción el FOR UPDATE no retiene la fila: si un puesto suma entre la
+        // lectura y la escritura, el contador quedaría por detrás y daría un código ya usado
+        if (DB::connection('dynamic')->transactionLevel() === 0) {
+            return DB::connection('dynamic')->transaction(fn () => self::next($table, $series, $delegation, $multiple));
+        }
+
         $table = substr($table, 0, 6);
         $series = substr($series, 0, 15);
         $delegation = substr($delegation, 0, 10);
@@ -100,6 +106,11 @@ class VeolabCodes
      */
     public static function reserve(string $table, string $series, string $delegation, int $count): int
     {
+        // Como en next(): sin transacción abierta se abre una para que el bloqueo sirva
+        if (DB::connection('dynamic')->transactionLevel() === 0) {
+            return DB::connection('dynamic')->transaction(fn () => self::reserve($table, $series, $delegation, $count));
+        }
+
         $table = substr($table, 0, 6);
         $series = substr($series, 0, 15);
         $delegation = substr($delegation, 0, 10);
