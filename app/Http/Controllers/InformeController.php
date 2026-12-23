@@ -202,6 +202,12 @@ class InformeController extends BaseController
         // operaciones, el envío, la validación o el carácter de final.
         $data['_sincronizar'] = $isNew || $operations !== null || $historical !== null
             || array_intersect(['fecha_envio', 'estado_validacion', 'es_final'], array_keys($data)) !== [];
+        // Como la ficha de Veolab: las operaciones vuelven a iGEO solo en un informe nuevo o si esta petición
+        // quita la fecha de envío que tenía. Antes lo hacía cualquier modificación de un informe sin fecha de
+        // envío, y un cambio ajeno reenviaba las ya aceptadas o rechazadas por iGEO.
+        $data['_reiniciar_igeo'] = $isNew
+            || (array_key_exists('fecha_envio', $data) && empty($data['fecha_envio'])
+                && $current && $current->INFDENV !== null);
 
         return $data;
     }
@@ -370,7 +376,9 @@ class InformeController extends BaseController
         if ($data['_sincronizar']) {
             VeolabReports::syncOperations($report);
         }
-        $this->resetIgeoIfNotSent($report);
+        if (! empty($data['_reiniciar_igeo'])) {
+            $this->resetIgeoIfNotSent($report);
+        }
 
         return $data;
     }
