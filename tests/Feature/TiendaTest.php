@@ -404,6 +404,28 @@ class TiendaTest extends TestCase
         $this->getJson('/api/tienda/pruebas')->assertJsonPath('pago.tarjeta', false);
     }
 
+    public function test_la_orden_de_pruebas_crea_variantes_y_bonos_y_los_quita(): void
+    {
+        DB::connection('dynamic')->table('LABSER')->where('SER1COD', 'S1')->update(['SERCNOM' => 'Sexado genético']);
+        // Sin los campos, lo dice; con --estructura (aquí ya creados), los rellena
+        $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas'])->assertFailed();
+        $this->crearVariantesYBonos();
+        DB::connection('dynamic')->table('LABSER')->whereIn('SER1COD', ['S7', 'S8'])->delete();
+        DB::connection('dynamic')->table('LABSYB')->delete();
+        $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas'])->assertSuccessful();
+        $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas'])->assertSuccessful();
+
+        $ficha = collect($this->getJson('/api/tienda/pruebas/servicios')->assertOk()->json('data'))->firstWhere('grupo', 'Agua de consumo');
+        $this->assertSame(['Estándar', 'Premium', 'Exprés'], array_column($ficha['opciones'], 'opcion'));
+        $this->assertSame([100, 150, 200], array_map('intval', array_column($ficha['opciones'], 'precio')));
+        $this->assertSame([10, 25, 50, 100], array_column($ficha['opciones'][2]['bonos'], 'cantidad'));
+        $this->getJson('/api/tienda/pruebas')->assertJsonPath('bonos_meses', 24)->assertJsonPath('total', 2);
+
+        $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas', '--borrar' => true])->assertSuccessful();
+        $this->assertSame(0, DB::connection('dynamic')->table('LABSYB')->count());
+        $this->assertSame(6, DB::connection('dynamic')->table('LABSER')->count());
+    }
+
     public function test_los_pedidos_tienen_un_limite_por_ip(): void
     {
         for ($i = 0; $i < 5; $i++) {
