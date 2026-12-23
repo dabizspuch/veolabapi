@@ -52,34 +52,90 @@ class AvisoController extends BaseController
 
     protected function appendRelatedData(array $rows): array
     {
-        $db = DB::connection('dynamic');
+        // Las tres tablas se leen una vez con las claves de la página, no una consulta por aviso
+        $wanted = ['N' => [], 'M' => [], 'A' => []];
+        foreach ($rows as $row) {
+            if ($row['tipo'] === 'N' && $row['notificacion_codigo'] !== null) {
+                $wanted['N'][] = [$row['notificacion_delegacion'] ?? '', $row['notificacion_codigo']];
+            } elseif ($row['tipo'] === 'M' && $row['mensaje_codigo'] !== null) {
+                $wanted['M'][] = [$row['mensaje_delegacion'] ?? '', $row['mensaje_codigo']];
+            } elseif ($row['tipo'] === 'A' && (int) $row['agenda_codigo'] !== 0) {
+                $wanted['A'][] = [$row['agenda_delegacion'] ?? '', $row['agenda_usuario'] ?? '', $row['agenda_codigo']];
+            }
+        }
+        $notifications = $this->relatedRows('ACCNOT', ['DEL3COD', 'NOT1COD'], ['NOTCTIP', 'NOTCAVI'], $wanted['N']);
+        $messages = $this->relatedRows('MENMEN', ['DEL3COD', 'MEN1COD'], ['MENCDES', 'USO2DEL', 'USO2COD'], $wanted['M']);
+        $events = $this->relatedRows('AGEAGE', ['USU3DEL', 'USU3COD', 'AGE1COD'], ['AGECASU', 'AGECUBI'], $wanted['A']);
+
         foreach ($rows as &$row) {
             $row['resumen'] = null;
             if ($row['tipo'] === 'N' && $row['notificacion_codigo'] !== null) {
-                $n = $db->table('ACCNOT')->where('DEL3COD', $row['notificacion_delegacion'] ?? '')
-                    ->where('NOT1COD', $row['notificacion_codigo'])->first(['NOTCTIP', 'NOTCAVI']);
+                $n = $notifications[self::relatedKey([$row['notificacion_delegacion'] ?? '', $row['notificacion_codigo']])] ?? null;
                 $row['resumen'] = $n ? [
                     'tipo'             => $n->NOTCTIP,
                     'tipo_descripcion' => NotificacionController::TYPES[$n->NOTCTIP] ?? null,
                     'texto'            => $n->NOTCAVI,
                 ] : null;
             } elseif ($row['tipo'] === 'M' && $row['mensaje_codigo'] !== null) {
-                $m = $db->table('MENMEN')->where('DEL3COD', $row['mensaje_delegacion'] ?? '')
-                    ->where('MEN1COD', $row['mensaje_codigo'])->first(['MENCDES', 'USO2DEL', 'USO2COD']);
+                $m = $messages[self::relatedKey([$row['mensaje_delegacion'] ?? '', $row['mensaje_codigo']])] ?? null;
                 $row['resumen'] = $m ? [
                     'texto'             => $m->MENCDES,
                     'origen_delegacion' => $m->USO2DEL,
                     'origen_codigo'     => $m->USO2COD,
                 ] : null;
             } elseif ($row['tipo'] === 'A' && (int) $row['agenda_codigo'] !== 0) {
-                $a = $db->table('AGEAGE')->where('USU3DEL', $row['agenda_delegacion'] ?? '')
-                    ->where('USU3COD', $row['agenda_usuario'] ?? '')->where('AGE1COD', $row['agenda_codigo'])
-                    ->first(['AGECASU', 'AGECUBI']);
+                $a = $events[self::relatedKey([$row['agenda_delegacion'] ?? '', $row['agenda_usuario'] ?? '', $row['agenda_codigo']])] ?? null;
                 $row['resumen'] = $a ? ['asunto' => $a->AGECASU, 'ubicacion' => $a->AGECUBI] : null;
             }
         }
 
+        unset($row);
+
         return $rows;
+    }
+
+    /**
+     * Filas de $table con las claves pedidas, indexadas por relatedKey(). La última columna de
+     * la clave es el código; las anteriores (delegación, usuario) agrupan los códigos en un IN.
+     */
+    private function relatedRows(string $table, array $keyColumns, array $columns, array $keys): array
+    {
+        if (! $keys) {
+            return [];
+        }
+        $codeColumn = array_pop($keyColumns);
+        $groups = [];
+        foreach ($keys as $key) {
+            $code = array_pop($key);
+            $groups[self::relatedKey($key)] ??= ['prefix' => $key, 'codes' => []];
+            $groups[self::relatedKey($key)]['codes'][] = $code;
+        }
+        $query = DB::connection('dynamic')->table($table)->where(function ($outer) use ($groups, $keyColumns, $codeColumn) {
+            foreach ($groups as $group) {
+                $outer->orWhere(function ($inner) use ($group, $keyColumns, $codeColumn) {
+                    foreach ($keyColumns as $i => $column) {
+                        $inner->where($column, $group['prefix'][$i]);
+                    }
+                    $inner->whereIn($codeColumn, array_values(array_unique($group['codes'])));
+                });
+            }
+        });
+        $found = [];
+        foreach ($query->get(array_merge($keyColumns, [$codeColumn], $columns)) as $record) {
+            $key = [];
+            foreach (array_merge($keyColumns, [$codeColumn]) as $column) {
+                $key[] = $record->{$column};
+            }
+            $found[self::relatedKey($key)] = $record;
+        }
+
+        return $found;
+    }
+
+    /** Clave de una fila relacionada; sin distinguir mayúsculas, como compara la base de datos. */
+    private static function relatedKey(array $parts): string
+    {
+        return mb_strtolower(implode("\x1f", array_map(fn ($part) => trim((string) $part), $parts)));
     }
 
     /** Ver un aviso no se audita en Veolab. */

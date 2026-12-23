@@ -50,22 +50,19 @@ class VeolabCodes
         $delegation = substr($delegation, 0, 10);
 
         $where = ['DEL3COD' => $delegation, 'CLTCTAB' => $table, 'CLTCSER' => $series];
-        $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
+        [$row, $created] = self::lockRow($where);
 
-        if (! $row) {
-            // Serie nueva. Si otro proceso la crea a la vez, la clave primaria de ACCCLT descarta
-            // esta inserción y se sigue con su fila, ya bloqueada (la espera dura hasta su commit)
-            // Si la tabla ya tiene registros se sigue tras el mayor código grabado, no desde 1
+        if ($created) {
+            // Serie nueva: si la tabla ya tiene registros se sigue tras el mayor código grabado, no desde 1
             $last = self::lastRecorded($table, $series, $delegation, $multiple);
             if ($last > 0) {
                 $value = $multiple > 1 ? (intdiv($last, $multiple) + 1) * $multiple + 1 : $last + 1;
             } else {
                 $value = $multiple > 1 ? $multiple + 1 : 1;
             }
-            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $value]) > 0) {
-                return $value;
-            }
-            $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->sole();
+            DB::connection('dynamic')->table('ACCCLT')->where($where)->update(['CLTNVAL' => $value]);
+
+            return $value;
         }
 
         $current = (int) $row->CLTNVAL;
@@ -109,16 +106,14 @@ class VeolabCodes
         $count = max($count, 1);
 
         $where = ['DEL3COD' => $delegation, 'CLTCTAB' => $table, 'CLTCSER' => $series];
-        $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
+        [$row, $created] = self::lockRow($where);
 
-        if (! $row) {
-            // Serie nueva: como en next(), tras el mayor código grabado, y si otro proceso se
-            // adelanta se sigue con su fila
+        if ($created) {
+            // Serie nueva: como en next(), tras el mayor código grabado
             $value = self::lastRecorded($table, $series, $delegation, 1) + $count;
-            if (DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => $value]) > 0) {
-                return $value;
-            }
-            $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->sole();
+            DB::connection('dynamic')->table('ACCCLT')->where($where)->update(['CLTNVAL' => $value]);
+
+            return $value;
         }
 
         $value = (int) $row->CLTNVAL + $count;
@@ -223,13 +218,29 @@ class VeolabCodes
     public static function realign(string $table, string $series, string $delegation, int $maximum): void
     {
         $where = ['DEL3COD' => substr($delegation, 0, 10), 'CLTCTAB' => substr($table, 0, 6), 'CLTCSER' => substr($series, 0, 15)];
-        $row = DB::connection('dynamic')->table('ACCCLT')->where($where)->lockForUpdate()->first();
+        [$row] = self::lockRow($where);
 
-        if (! $row) {
-            DB::connection('dynamic')->table('ACCCLT')->insert($where + ['CLTNVAL' => $maximum]);
-        } elseif ((int) $row->CLTNVAL < $maximum) {
+        if ((int) $row->CLTNVAL < $maximum) {
             DB::connection('dynamic')->table('ACCCLT')->where($where)->update(['CLTNVAL' => $maximum]);
         }
+    }
+
+    /**
+     * Bloquea la fila del contador hasta el commit, creándola antes (con valor 0) si no existe.
+     * Devuelve [fila, creada aquí]. No se empieza por el FOR UPDATE: sobre una fila que no existe
+     * no bloquea ninguna fila, solo el hueco, y ese bloqueo es compatible con el de otra petición;
+     * las dos insertaban y una acababa en interbloqueo (1213) al estrenar una serie. Con la fila
+     * creada primero, la segunda espera en la inserción y sigue con la fila de la primera.
+     */
+    private static function lockRow(array $where): array
+    {
+        $accclt = fn () => DB::connection('dynamic')->table('ACCCLT')->where($where);
+        $created = false;
+        if (! $accclt()->exists()) {
+            $created = DB::connection('dynamic')->table('ACCCLT')->insertOrIgnore($where + ['CLTNVAL' => 0]) > 0;
+        }
+
+        return [$accclt()->lockForUpdate()->sole(), $created];
     }
 
     /** Múltiplo configurado para la tabla (CFCNMUL), 1 si no hay. */
