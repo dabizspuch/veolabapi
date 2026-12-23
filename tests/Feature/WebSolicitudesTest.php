@@ -131,7 +131,7 @@ class WebSolicitudesTest extends TestCase
     {
         $f = $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->assertOk();
         $this->assertSame('REF-1', $f->json('referencia'));
-        $this->assertSame(['editar' => true, 'cancelar' => true, 'repetir' => true], $f->json('puede'));
+        $this->assertSame(['editar' => true, 'cancelar' => true, 'repetir' => true, 'muestras' => false], $f->json('puede'));
         $this->assertSame(80.0, (float) $f->json('lineas.0.precio'));
         $this->assertSame('Pozo 1', $f->json('muestras_detalle.0.punto_nombre'));
         $this->assertSame('Pozo', $f->json('muestras_detalle.0.campos.'.$this->id(['', 2])));
@@ -142,7 +142,7 @@ class WebSolicitudesTest extends TestCase
         $aceptada = $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 2]))->assertOk();
         $this->assertSame(['id' => $this->id(['', 'A', 7]), 'codigo' => 'A-7', 'estado' => 6, 'anulada' => false],
             $aceptada->json('muestras_detalle.0.operacion'));
-        $this->assertSame(['editar' => false, 'cancelar' => false, 'repetir' => true], $aceptada->json('puede'));
+        $this->assertSame(['editar' => false, 'cancelar' => false, 'repetir' => true, 'muestras' => false], $aceptada->json('puede'));
 
         // La de otro cliente no existe para él
         $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 4]))->assertNotFound();
@@ -394,7 +394,7 @@ class WebSolicitudesTest extends TestCase
 
         // Con una muestra descartada (o una técnica, o hecha en el laboratorio) ya no: solo cancelar
         $db->table('LABSOM')->where('SOL3COD', 1)->where('SOM1COD', 2)->update(['SOMBDES' => 'T']);
-        $this->assertSame(['editar' => false, 'cancelar' => true, 'repetir' => true], $this->web()->getJson('/api/web/solicitudes/'.$id)->json('puede'));
+        $this->assertSame(['editar' => false, 'cancelar' => true, 'repetir' => true, 'muestras' => false], $this->web()->getJson('/api/web/solicitudes/'.$id)->json('puede'));
         $this->assertStringContainsString('ajustado', $this->web()->putJson('/api/web/solicitudes/'.$id, $cuerpo)->assertStatus(422)->json('message'));
 
         $db->table('LABSOM')->where('SOL3COD', 1)->update(['SOMBDES' => 'F']);
@@ -478,7 +478,7 @@ class WebSolicitudesTest extends TestCase
         $this->assertSame(['pedir' => false], $r->json('puede'));
         $this->web()->getJson('/api/web/solicitudes/catalogo')->assertForbidden();
         $this->web()->getJson('/api/web/solicitudes/servicios')->assertForbidden();
-        $this->assertSame(['editar' => false, 'cancelar' => false, 'repetir' => false],
+        $this->assertSame(['editar' => false, 'cancelar' => false, 'repetir' => false, 'muestras' => false],
             $this->web()->getJson('/api/web/solicitudes/'.$this->id(['', '', 1]))->json('puede'));
 
         // Con clientes asociados, solo los suyos

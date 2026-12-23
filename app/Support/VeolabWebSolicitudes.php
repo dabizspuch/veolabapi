@@ -523,6 +523,8 @@ class VeolabWebSolicitudes
                 'editar'   => $editable && self::sinAjustes($ctx, $s),
                 'cancelar' => $editable,
                 'repetir'  => (bool) $ctx['escritura'],
+                // Pedido de la tienda: sus análisis no cambian; solo se dan los datos de sus muestras
+                'muestras' => ($s->SOLCORI ?? '') === 'T' && self::motivoSinMuestras($s, $ctx) === '' && self::lineasPedido($clave) !== [],
             ],
         ];
     }
@@ -1363,6 +1365,196 @@ class VeolabWebSolicitudes
         });
     }
 
+    // ------------------------------------------------------------------
+    // Muestras de un pedido de la tienda
+
+    /** Validación de las muestras de un pedido de la tienda (la tienda y la aplicación). */
+    public static function reglasMuestras(): array
+    {
+        return [
+            'muestras'                  => 'required|array|min:1|max:'.self::MAXIMO_MUESTRAS,
+            'muestras.*.linea'          => 'required|integer|min:1',
+            'muestras.*.identificacion' => 'nullable|string|max:100',
+            'muestras.*.descripcion'    => 'nullable|string|max:255',
+            'muestras.*.tipo'           => 'nullable|string|max:100',
+            'muestras.*.fecha_toma'     => 'nullable|date',
+            'muestras.*.campos'         => 'nullable|array',
+            'muestras.*.campos.*'       => 'nullable|max:2000',
+        ];
+    }
+
+    /**
+     * Solicitud de la tienda (origen T) con esa clave. Con $ctx (un usuario de la aplicación), solo
+     * si la ve; sin él, la del enlace del pedido (VeolabTiendaPedido), que ya dice cuál es.
+     */
+    private static function pedidoTienda(array $clave, ?array $ctx): ?object
+    {
+        $q = $ctx !== null ? self::solicitudes($ctx) : DB::connection('dynamic')->table('LABSOL as SOL');
+
+        return $q->where('SOL.DEL3COD', (string) $clave[0])->where('SOL.SOL1SER', (string) $clave[1])->where('SOL.SOL1COD', (int) $clave[2])
+            ->where('SOL.SOLCORI', 'T')->first(['SOL.*']);
+    }
+
+    /** Líneas de análisis del pedido, con el servicio como lo esperan prepararMuestras y campoAplicable. */
+    private static function lineasPedido(array $clave): array
+    {
+        $lineas = [];
+        foreach (DB::connection('dynamic')->table('LABLSO')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
+            ->where('LSOCTIP', 'S')->whereNotNull('SER2COD')->orderBy('LSO1COD')->get() as $l) {
+            $lineas[] = [
+                'numero'   => (int) $l->LSO1COD,
+                'servicio' => (object) ['DEL3COD' => (string) $l->SER2DEL, 'SER1COD' => (string) $l->SER2COD, 'SERCNOM' => (string) ($l->LSOCDES ?? '')],
+                'cantidad' => (int) round((float) $l->LSONCAN),
+            ];
+        }
+
+        return $lineas;
+    }
+
+    /**
+     * Por qué no se pueden dar (o cambiar) las muestras del pedido, o '' si se puede: sinPagar,
+     * tramitada (el laboratorio ya la aceptó, la canceló, creó operaciones o descartó muestras) o
+     * sinPermiso (un usuario de la aplicación que no puede pedir o no es de ese cliente).
+     */
+    private static function motivoSinMuestras(object $s, ?array $ctx): string
+    {
+        if ($ctx !== null && (! $ctx['escritura'] || ! in_array([(string) $s->CLI2DEL, (string) $s->CLI2COD], $ctx['clientes'] ?? [], true))) {
+            return 'sinPermiso';
+        }
+        if (($s->SOLCEST ?? 'P') !== 'P') {
+            return 'tramitada';
+        }
+        $muestras = DB::connection('dynamic')->table('LABSOM')->where('SOL3DEL', (string) $s->DEL3COD)->where('SOL3SER', (string) $s->SOL1SER)
+            ->where('SOL3COD', (int) $s->SOL1COD);
+        if ((clone $muestras)->where(fn ($w) => $w->whereNotNull('OPE2COD')->orWhere('SOMBDES', 'T'))->exists()) {
+            return 'tramitada';
+        }
+
+        return ($s->SOLBPAG ?? '') !== 'T' && (float) ($s->SOLNIMP ?? 0) > 0 ? 'sinPagar' : '';
+    }
+
+    /** Regla incumplida si las muestras del pedido no se pueden dar o cambiar ($motivo de motivoSinMuestras). */
+    private static function exigirMuestrasPedido(string $motivo): void
+    {
+        if ($motivo !== '') {
+            throw match ($motivo) {
+                'sinPagar'   => new BusinessRuleException('El pedido aún no está pagado', 'pedidoSinPagar'),
+                'sinPermiso' => new BusinessRuleException('No puedes cambiar las muestras de este pedido', 'sinPermiso'),
+                default      => new BusinessRuleException('Las muestras ya no se pueden cambiar: el laboratorio ha empezado a tramitar el pedido', 'yaNoModificable'),
+            };
+        }
+    }
+
+    /**
+     * Lo necesario para dar los datos de las muestras de un pedido de la tienda: sus análisis con
+     * cuántas muestras lleva cada uno y qué campos se piden (los mismos de Solicitudes), las
+     * muestras ya dadas y si se pueden cambiar. Null si no existe (o, con $ctx, no la ve).
+     */
+    public static function muestrasPedido(array $clave, int $idioma, ?array $ctx = null): ?array
+    {
+        $s = self::pedidoTienda($clave, $ctx);
+        if (! $s) {
+            return null;
+        }
+        $db = DB::connection('dynamic');
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+        $donde = fn (Builder $q) => $q->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2]);
+        $campos = self::campos($clave[0], $idioma);
+        $lineas = self::lineasPedido($clave);
+
+        $valores = [];
+        foreach ($donde($db->table('LABSMA'))->get() as $v) {
+            $valores[(int) $v->SOM3COD][VeolabWebInformes::id([(string) $v->AUT3DEL, (int) $v->AUT3COD])] = (string) $v->SMACVAL;
+        }
+        $muestras = [];
+        foreach ($donde($db->table('LABSOM'))->where(fn ($w) => $w->whereNull('SOMBDES')->orWhere('SOMBDES', '<>', 'T'))->orderBy('SOM1COD')->get() as $m) {
+            $muestras[] = [
+                'linea'          => (int) $m->LSO2COD,
+                'identificacion' => (string) ($m->SOMCIDE ?? ''),
+                'descripcion'    => (string) ($m->SOMCDES ?? ''),
+                'tipo'           => (string) ($m->SOMCTIM ?? ''),
+                'fecha_toma'     => self::fechaHora($m->SOMTTOM),
+                'campos'         => (object) self::valoresParaWeb($valores[(int) $m->SOM1COD] ?? [], $campos),
+            ];
+        }
+        $motivo = self::motivoSinMuestras($s, $ctx);
+
+        return [
+            'pedido'      => trim((string) ($s->SOLCPED ?? '')) ?: VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]),
+            'pagado'      => ($s->SOLBPAG ?? '') === 'T' || (float) ($s->SOLNIMP ?? 0) <= 0,
+            'editable'    => $motivo === '' && $lineas !== [],
+            'motivo'      => $motivo,
+            'lineas'      => array_map(fn ($l) => [
+                'numero'   => $l['numero'],
+                'servicio' => VeolabWebInformes::id([$l['servicio']->DEL3COD, $l['servicio']->SER1COD]),
+                'nombre'   => $l['servicio']->SERCNOM,
+                'cantidad' => $l['cantidad'],
+                'campos'   => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, $l['servicio']->DEL3COD, $l['servicio']->SER1COD))),
+            ], $lineas),
+            'muestras'    => $muestras,
+            'campos'      => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
+            // A dónde llevar o enviar las muestras
+            'laboratorio' => self::datosLaboratorio($clave[0]),
+        ];
+    }
+
+    /**
+     * Guarda los datos de las muestras de un pedido de la tienda: todas las de sus análisis, con
+     * las reglas de Solicitudes (prepararMuestras). Se pueden volver a guardar mientras el
+     * laboratorio no la tramite. $recibidas: [{linea (su número), identificacion, descripcion,
+     * tipo, fecha_toma, campos}]. False si no existe (o, con $ctx, no la ve).
+     */
+    public static function guardarMuestrasPedido(array $clave, array $recibidas, int $idioma, ?array $ctx = null, ?Request $request = null): bool
+    {
+        $s = self::pedidoTienda($clave, $ctx);
+        if (! $s) {
+            return false;
+        }
+        // Antes que nada, si se puede: no tiene sentido pedir que corrija datos de un pedido cerrado
+        self::exigirMuestrasPedido(self::motivoSinMuestras($s, $ctx));
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+        $lineas = self::lineasPedido($clave);
+        $indice = array_flip(array_column($lineas, 'numero'));
+        $porLinea = [];
+        foreach ($recibidas as $m) {
+            if (! isset($indice[(int) $m['linea']])) {
+                throw new BusinessRuleException('Hay muestras de un análisis que no es de este pedido', 'muestrasNoCoinciden', ['servicio' => '']);
+            }
+            $porLinea[$indice[(int) $m['linea']]][] = $m;
+        }
+        $muestras = self::prepararMuestras($lineas, $porLinea, self::campos($clave[0], $idioma), fn () => null);
+        if ($muestras === []) {
+            throw new BusinessRuleException('Este pedido no tiene análisis con muestras', 'sinMuestras');
+        }
+        // prepararMuestras numera las líneas por su orden: aquí cada una tiene su número
+        foreach ($muestras as &$m) {
+            $m['linea'] = $lineas[$m['linea'] - 1]['numero'];
+        }
+        unset($m);
+
+        DB::connection('dynamic')->transaction(function () use ($clave, $ctx, $request, $muestras) {
+            $db = DB::connection('dynamic');
+            $donde = fn () => $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
+            $actual = $donde()->lockForUpdate()->first();
+            self::exigirMuestrasPedido($actual ? self::motivoSinMuestras($actual, $ctx) : 'tramitada');
+            $antes = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])->count();
+            foreach (['LABSMA', 'LABSOM'] as $tabla) {
+                $db->table($tabla)->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])->delete();
+            }
+            self::guardarDetalle($clave, ['lineas' => [], 'muestras' => $muestras, 'punto' => null]);
+            // Que el laboratorio la vea otra vez como novedad: ya tiene las muestras
+            if (self::sinVer() !== []) {
+                $donde()->update(self::sinVer());
+            }
+            if ($request !== null) {
+                VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL',
+                    VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]), 'LABSOM', count($muestras).' muestras', $antes.' muestras');
+            }
+        });
+
+        return true;
+    }
+
     /**
      * Un pedido de la tienda se ha cobrado (VeolabTiendaPago): la solicitud queda pagada, con la
      * nota para el laboratorio, y sus bonos, pagados y con la caducidad contando desde ahora.
@@ -1602,17 +1794,35 @@ class VeolabWebSolicitudes
         }
 
         // Muestras: tantas como la cantidad de cada línea, en su orden
-        $muestras = [];
         $recibidas = $datos['muestras'] ?? [];
         $porLinea = [];
         foreach ($recibidas as $m) {
             $porLinea[(int) $m['linea']][] = $m;
         }
+        // Pedido de la tienda: las muestras las anuncia después (guardarMuestrasPedido)
+        $muestras = $muestrasDespues ? [] : self::prepararMuestras($lineas, $porLinea, $campos, $punto);
+        if (count($muestras) > self::MAXIMO_MUESTRAS) {
+            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por solicitud', 'maximoMuestras',
+                ['maximo' => self::MAXIMO_MUESTRAS]);
+        }
+
+        return [
+            'lineas'   => $lineas,
+            'bonos'    => $bonos,
+            'muestras' => $muestras,
+            'punto'    => $punto($datos['punto'] ?? null, null),
+            'importe'  => round($total, 2),
+        ];
+    }
+
+    /**
+     * Muestras listas para guardar: tantas como la cantidad de cada línea, en su orden, con sus
+     * campos normalizados y los obligatorios cubiertos. $porLinea: las recibidas, por índice de línea.
+     */
+    private static function prepararMuestras(array $lineas, array $porLinea, array $campos, callable $punto): array
+    {
+        $muestras = [];
         foreach ($lineas as $i => $linea) {
-            // Pedido de la tienda: las muestras las anuncia después, desde su cuenta
-            if ($muestrasDespues) {
-                break;
-            }
             $deLinea = $porLinea[$i] ?? [];
             if (count($deLinea) !== $linea['cantidad']) {
                 $nombre = self::nombreServicio($linea['servicio']);
@@ -1646,18 +1856,8 @@ class VeolabWebSolicitudes
                 ];
             }
         }
-        if (count($muestras) > self::MAXIMO_MUESTRAS) {
-            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por solicitud', 'maximoMuestras',
-                ['maximo' => self::MAXIMO_MUESTRAS]);
-        }
 
-        return [
-            'lineas'   => $lineas,
-            'bonos'    => $bonos,
-            'muestras' => $muestras,
-            'punto'    => $punto($datos['punto'] ?? null, null),
-            'importe'  => round($total, 2),
-        ];
+        return $muestras;
     }
 
     /** Punto de muestreo del cliente a partir de su id (o null si no se indica); $muestra: su número, o null para la solicitud. */

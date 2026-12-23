@@ -47,6 +47,8 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
     Route::get('/servicios', [TiendaController::class, 'servicios']);
     Route::get('/logo', [TiendaController::class, 'logo']);
     Route::post('/pedidos', [TiendaController::class, 'pedido'])->middleware('throttle:tienda-pedido');
+    Route::get('/pedidos/{token}', [TiendaController::class, 'muestras']);
+    Route::put('/pedidos/{token}/muestras', [TiendaController::class, 'guardarMuestras'])->middleware('throttle:tienda-pedido');
     Route::match(['get', 'post'], '/pagos/{token}', [TiendaController::class, 'pago']);
     Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-pedido');
 });
@@ -97,6 +99,8 @@ Route::prefix('web')->group(function () {
         Route::post('/solicitudes', [WebSolicitudController::class, 'store'])->middleware('throttle:web-solicitudes');
         Route::get('/solicitudes/{id}', [WebSolicitudController::class, 'show']);
         Route::put('/solicitudes/{id}', [WebSolicitudController::class, 'update'])->middleware('throttle:web-solicitudes');
+        Route::get('/solicitudes/{id}/muestras', [WebSolicitudController::class, 'muestras']);
+        Route::put('/solicitudes/{id}/muestras', [WebSolicitudController::class, 'guardarMuestras'])->middleware('throttle:web-solicitudes');
         Route::post('/solicitudes/{id}/cancelar', [WebSolicitudController::class, 'cancelar'])->middleware('throttle:web-solicitudes');
 
         // Presupuestos (VEN_PRE): los enviados al usuario, su ficha, su PDF y, para clientes, aceptar o rechazar

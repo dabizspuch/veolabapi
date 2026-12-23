@@ -75,6 +75,9 @@ class VeolabTiendaPago
             'pedido'  => (string) $pago->pedido,
             'importe' => (float) $pago->importe,
             'estado'  => $cobrado ? self::COBRADO : (string) $pago->estado,
+            // Pagado: el enlace del pedido, para seguir con los datos de las muestras
+            'acceso'  => $cobrado ? VeolabTiendaPedido::acceso($laboratorio, (string) $pago->pedido,
+                [(string) $pago->solicitud_delegacion, (string) $pago->solicitud_serie, (int) $pago->solicitud_codigo]) : null,
         ];
     }
 

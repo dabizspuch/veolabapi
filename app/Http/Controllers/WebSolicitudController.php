@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabLanguage;
+use App\Support\VeolabWebInformes;
 use App\Support\VeolabWebAvisos;
 use App\Support\VeolabWebPresupuestos;
 use App\Support\VeolabWebSolicitudes;
@@ -120,6 +121,35 @@ class WebSolicitudController extends Controller
             abort_unless(VeolabWebSolicitudes::editar($request, $ctx, $id, $datos, VeolabLanguage::fromRequest($request)), 404, 'Solicitud no encontrada');
 
             return response()->json(['id' => $id]);
+        });
+    }
+
+    /**
+     * GET /api/web/solicitudes/{id}/muestras: un pedido de la tienda, para dar los datos de sus
+     * muestras desde la aplicación (lo mismo que hace el comprador con el enlace de su pedido).
+     */
+    public function muestras(Request $request, string $id)
+    {
+        $clave = VeolabWebInformes::claveDe($id, 3);
+        $pedido = $clave === null ? null : VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request), $this->contexto($request));
+        abort_if($pedido === null, 404, 'Solicitud no encontrada');
+
+        return response()->json($pedido);
+    }
+
+    /** PUT /api/web/solicitudes/{id}/muestras: guarda los datos de las muestras de un pedido de la tienda. */
+    public function guardarMuestras(Request $request, string $id)
+    {
+        $ctx = $this->contexto($request);
+        $datos = $request->validate(VeolabWebSolicitudes::reglasMuestras());
+        $clave = VeolabWebInformes::claveDe($id, 3);
+
+        return $this->conReglas(function () use ($request, $ctx, $clave, $datos) {
+            $idioma = VeolabLanguage::fromRequest($request);
+            abort_unless($clave !== null && VeolabWebSolicitudes::guardarMuestrasPedido($clave, $datos['muestras'], $idioma, $ctx, $request),
+                404, 'Solicitud no encontrada');
+
+            return response()->json(VeolabWebSolicitudes::muestrasPedido($clave, $idioma, $ctx));
         });
     }
 

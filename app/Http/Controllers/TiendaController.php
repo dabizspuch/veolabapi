@@ -8,6 +8,8 @@ use App\Support\ServerError;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabTienda;
 use App\Support\VeolabTiendaPago;
+use App\Support\VeolabTiendaPedido;
+use App\Support\VeolabWebInformes;
 use App\Support\VeolabWebSolicitudes;
 use App\Support\VeolabWebUser;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -123,6 +125,8 @@ class TiendaController extends Controller
                     return $guardado;
                 }
                 $nuevo = VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request));
+                // El enlace del pedido: con él vuelve el comprador a dar los datos de sus muestras
+                $nuevo['acceso'] = VeolabTiendaPedido::acceso($laboratorio, (string) $nuevo['pedido'], VeolabWebInformes::claveDe((string) $nuevo['id'], 3));
                 if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)) {
                     $nuevo['pago'] = VeolabTiendaPago::iniciar($laboratorio, $nuevo);
                 }
@@ -170,6 +174,36 @@ class TiendaController extends Controller
         abort_if($pago === null, 404, 'No existe ese pago o el pedido ya está pagado');
 
         return response()->json($pago, 201);
+    }
+
+    /**
+     * GET /api/tienda/{tienda}/pedidos/{token}: el pedido de ese enlace, para dar los datos de sus
+     * muestras: análisis, campos que se piden, lo ya guardado y si se puede cambiar.
+     */
+    public function muestras(Request $request, string $tienda, string $token)
+    {
+        $laboratorio = $this->abrir($tienda);
+        $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
+        $pedido = $clave === null ? null : VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request));
+        abort_if($pedido === null, 404, 'No existe ese pedido');
+
+        return response()->json($pedido);
+    }
+
+    /** PUT /api/tienda/{tienda}/pedidos/{token}/muestras: guarda los datos de las muestras del pedido. */
+    public function guardarMuestras(Request $request, string $tienda, string $token)
+    {
+        $laboratorio = $this->abrir($tienda);
+        $datos = $request->validate(VeolabWebSolicitudes::reglasMuestras());
+        $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
+        try {
+            $guardado = $clave !== null && VeolabWebSolicitudes::guardarMuestrasPedido($clave, $datos['muestras'], VeolabLanguage::fromRequest($request));
+        } catch (BusinessRuleException $e) {
+            return response()->json($e->cuerpo(), 422);
+        }
+        abort_unless($guardado, 404, 'No existe ese pedido');
+
+        return response()->json(VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request)));
     }
 
     /** POST /api/tienda/{tienda}/redsys: aviso de Redsys con el resultado de un pago (firmado). */

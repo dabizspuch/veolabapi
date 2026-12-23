@@ -431,6 +431,107 @@ class TiendaTest extends TestCase
         $this->assertSame(6, DB::connection('dynamic')->table('LABSER')->count());
     }
 
+    /** Un valor válido para cada campo que el laboratorio pide en las muestras del primer análisis del pedido. */
+    private function camposDelPedido(string $ruta, bool $conSesion = false): array
+    {
+        $pedido = ($conSesion ? $this->web() : $this)->getJson($ruta)->assertOk()->json();
+        $valores = [];
+        foreach ($pedido['campos'] as $c) {
+            if (in_array($c['id'], $pedido['lineas'][0]['campos'], true)) {
+                $valores[$c['id']] = match ($c['tipo']) {
+                    'fecha'  => '2026-12-01',
+                    'numero' => '1',
+                    default  => $c['opciones'][0] ?? 'Pluma',
+                };
+            }
+        }
+
+        return $valores;
+    }
+
+    public function test_el_comprador_da_las_muestras_de_su_pedido_con_su_enlace_cuando_esta_pagado(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $acceso = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated()->json('acceso');
+        $this->assertSame(48, strlen($acceso));
+        // El mismo pedido reenviado: el mismo enlace
+        $this->assertSame($acceso, $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->json('acceso'));
+        $campos = $this->camposDelPedido("/api/tienda/pruebas/pedidos/{$acceso}");
+        $muestra = fn (string $ide) => ['linea' => 1, 'identificacion' => $ide, 'campos' => $campos];
+        $tres = ['muestras' => [$muestra('Anilla 1'), $muestra('Anilla 2'), $muestra('Anilla 3')]];
+
+        // Por transferencia y sin pagar: se ve, pero aún no se pueden dar las muestras
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertOk()->assertJsonPath('pagado', false)->assertJsonPath('editable', false)
+            ->assertJsonPath('motivo', 'sinPagar')->assertJsonPath('lineas.0.cantidad', 3)->assertJsonPath('lineas.0.numero', 1)->assertJsonCount(0, 'muestras');
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", $tres)->assertStatus(422)->assertJsonPath('codigo', 'pedidoSinPagar');
+
+        // El laboratorio lo marca como pagado
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'T']);
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertJsonPath('editable', true)->assertJsonPath('motivo', '');
+        // Tantas muestras como se compraron, y de los análisis del pedido
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", ['muestras' => [$muestra('Anilla 1')]])
+            ->assertStatus(422)->assertJsonPath('codigo', 'muestrasNoCoinciden');
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", ['muestras' => [['linea' => 9, 'identificacion' => 'x']]])
+            ->assertStatus(422)->assertJsonPath('codigo', 'muestrasNoCoinciden');
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", $tres)->assertOk()
+            ->assertJsonCount(3, 'muestras')->assertJsonPath('muestras.1.identificacion', 'Anilla 2')->assertJsonPath('muestras.1.linea', 1);
+        $suyas = fn () => $db->table('LABSOM')->where('SOL3SER', $this->ultimaSolicitud()->SOL1SER)->where('SOL3COD', $this->ultimaSolicitud()->SOL1COD);
+        $this->assertSame(['Anilla 1', 'Anilla 2', 'Anilla 3'], $suyas()->orderBy('SOM1COD')->pluck('SOMCIDE')->all());
+        // Se pueden corregir: no se duplican
+        $tres['muestras'][0]['identificacion'] = 'Anilla 10';
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", $tres)->assertOk()->assertJsonPath('muestras.0.identificacion', 'Anilla 10');
+        $this->assertSame(3, $suyas()->count());
+        $this->assertSame(1, $db->table('LABLSO')->where('SOL3SER', $this->ultimaSolicitud()->SOL1SER)->where('SOL3COD', $this->ultimaSolicitud()->SOL1COD)->count());
+
+        // Cuando el laboratorio la tramita, ya no
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLCEST' => 'A']);
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertJsonPath('editable', false)->assertJsonPath('motivo', 'tramitada');
+        $this->putJson("/api/tienda/pruebas/pedidos/{$acceso}/muestras", $tres)->assertStatus(422)->assertJsonPath('codigo', 'yaNoModificable');
+        // Sin el enlace no hay pedido
+        $this->getJson('/api/tienda/pruebas/pedidos/'.str_repeat('a', 48))->assertNotFound();
+        $this->putJson('/api/tienda/pruebas/pedidos/'.str_repeat('a', 48).'/muestras', $tres)->assertNotFound();
+    }
+
+    public function test_al_pagar_con_tarjeta_la_tienda_recibe_el_enlace_para_seguir_con_las_muestras(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conTarjeta();
+        $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated();
+        $token = $respuesta->json('pago.token');
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'P')->assertJsonPath('acceso', null);
+        $orden = json_decode(base64_decode($respuesta->json('pago.redsys.campos.Ds_MerchantParameters')), true)['DS_MERCHANT_ORDER'];
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'C')->assertJsonPath('acceso', $respuesta->json('acceso'));
+        $this->getJson('/api/tienda/pruebas/pedidos/'.$respuesta->json('acceso'))->assertOk()->assertJsonPath('editable', true);
+    }
+
+    public function test_el_cliente_tambien_da_las_muestras_del_pedido_desde_la_aplicacion(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
+        $db = DB::connection('dynamic');
+        // El laboratorio asigna el pedido a su cliente y lo da por pagado
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'T', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $s = $this->ultimaSolicitud();
+        $id = $this->id([(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD]);
+        $this->entrar()->assertOk();
+
+        // No se puede modificar como una solicitud suya (los análisis ya están comprados), pero sí dar las muestras
+        $this->web()->getJson("/api/web/solicitudes/{$id}")->assertOk()->assertJsonPath('puede.editar', false)->assertJsonPath('puede.muestras', true);
+        $this->web()->getJson("/api/web/solicitudes/{$id}/muestras")->assertOk()->assertJsonPath('editable', true)->assertJsonPath('lineas.0.cantidad', 3);
+        $campos = $this->camposDelPedido("/api/web/solicitudes/{$id}/muestras", true);
+        $tres = ['muestras' => array_map(fn ($n) => ['linea' => 1, 'identificacion' => 'Anilla '.$n, 'campos' => $campos], [1, 2, 3])];
+        $this->web()->putJson("/api/web/solicitudes/{$id}/muestras", $tres)->assertOk()->assertJsonCount(3, 'muestras');
+        $this->assertSame(3, $db->table('LABSOM')->where('SOL3SER', $s->SOL1SER)->where('SOL3COD', $s->SOL1COD)->count());
+        $this->web()->getJson("/api/web/solicitudes/{$id}")->assertJsonPath('muestras.total', 3);
+
+        // El pedido de otro cliente no es suyo
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['CLI2COD' => 'C00002']);
+        $this->web()->getJson("/api/web/solicitudes/{$id}/muestras")->assertNotFound();
+        $this->web()->putJson("/api/web/solicitudes/{$id}/muestras", $tres)->assertNotFound();
+    }
+
     public function test_los_pedidos_tienen_un_limite_por_ip(): void
     {
         for ($i = 0; $i < 5; $i++) {
