@@ -301,6 +301,10 @@ class TiendaTest extends TestCase
         $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => '22222222-2222-4333-8444-555555555555',
             'lineas' => [['servicio' => $s8, 'cantidad' => 1, 'bono' => 25]]]))
             ->assertUnprocessable()->assertJsonPath('codigo', 'servicioNoDisponible');
+        // Ni más bonos iguales de la cuenta: cada uno es una fila que se crea sin pagar
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => '33333333-2222-4333-8444-555555555555',
+            'lineas' => [['servicio' => $s8, 'cantidad' => 21, 'bono' => 10]]]))
+            ->assertUnprocessable()->assertJsonPath('codigo', 'maximoBonos')->assertJsonPath('datos.maximo', 20);
         $this->assertSame(2, DB::connection('dynamic')->table('LABBON')->count());
     }
 
@@ -371,6 +375,8 @@ class TiendaTest extends TestCase
         $s = $this->ultimaSolicitud();
         $this->assertSame('T', $s->SOLBPAG);
         $this->assertSame(1, substr_count($s->SOLCNOI, 'Pagado con tarjeta'));
+        // En el entorno de pruebas de Redsys no se ha cobrado nada: la nota lo dice
+        $this->assertStringContainsString('PRUEBAS, no cobrado: Pagado con tarjeta', $s->SOLCNOI);
         $this->assertStringContainsString('autorización 123456', $s->SOLCNOI);
         // El primer intento también ve el pedido pagado, y ya no se puede pagar otra vez
         $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'C');
@@ -382,6 +388,7 @@ class TiendaTest extends TestCase
     {
         $this->crearVariantesYBonos();
         $this->conTarjeta();
+        $this->laboratorio->forceFill(['tienda_redsys_real' => true])->save();
         Schema::connection('dynamic')->table('LABSOL', fn (Blueprint $t) => $t->string('SOLBVIS', 1)->nullable());
         VeolabEsquema::olvidar();
         $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T',
@@ -392,6 +399,7 @@ class TiendaTest extends TestCase
         $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '7200', '0000'))->assertOk();
         $this->assertSame('T', DB::connection('dynamic')->table('LABBON')->value('BONBPAG'));
         $this->assertNull($this->ultimaSolicitud()->SOLBVIS);     // Pagada: vuelve a quedar sin ver
+        $this->assertStringNotContainsString('PRUEBAS', $this->ultimaSolicitud()->SOLCNOI);     // En real, cobrado de verdad
     }
 
     public function test_la_orden_configura_el_pago_con_tarjeta_y_guarda_la_clave_cifrada(): void

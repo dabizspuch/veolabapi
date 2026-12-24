@@ -39,6 +39,9 @@ class VeolabTienda
     public const MAXIMO_LINEAS = 30;
     public const MAXIMO_CANTIDAD = 1000;
 
+    /** Bonos de un mismo análisis y tamaño por pedido: cada uno es una fila que se crea sin pagar. */
+    public const MAXIMO_BONOS = 20;
+
     /** Clientes que la tienda da de alta sola, como mucho, por día. */
     public const MAXIMO_ALTAS_DIA = 50;
 

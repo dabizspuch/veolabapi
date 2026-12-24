@@ -56,7 +56,13 @@ class WebAuthController extends Controller
             return response()->json(['message' => 'Datos no válidos', 'errors' => $validator->errors()], 422);
         }
 
-        $cuenta = WebUsuario::where('email', mb_strtolower(trim($request->input('email'))))->first();
+        $email = mb_strtolower(trim($request->input('email')));
+        $cuenta = WebUsuario::where('email', $email)->first();
+        // La BD da por iguales «josé@…» y «jose@…», pero el límite de intentos los cuenta aparte:
+        // solo vale el email tal cual
+        if ($cuenta && mb_strtolower(trim((string) $cuenta->email)) !== $email) {
+            $cuenta = null;
+        }
         $password = (string) $request->input('password');
         // Sin cuenta o sin contraseña se comprueba igualmente un hash, para que el
         // tiempo de respuesta no delate qué emails existen.
@@ -125,7 +131,13 @@ class WebAuthController extends Controller
         defer(function () use ($email, $recordar) {
             try {
                 // Sin cuenta todavía: se crea sola si el email es el de un único usuario de Veolab
-                $cuenta = WebUsuario::where('email', $email)->first() ?? VeolabWebUser::localizarPorEmail($email);
+                $cuenta = WebUsuario::where('email', $email)->first();
+                // Una variante con acentos del email de una cuenta (la BD las da por iguales) tendría
+                // su propio límite de enlaces: no se le envía nada
+                if ($cuenta && mb_strtolower(trim((string) $cuenta->email)) !== $email) {
+                    return;
+                }
+                $cuenta ??= VeolabWebUser::localizarPorEmail($email);
                 if ($cuenta && VeolabWebUser::comprobar($cuenta)) {
                     $token = WebEnlace::crear($cuenta, $recordar, (int) config('veolab.web.enlace_minutos'));
                     Mail::to($cuenta->email)->send(new WebEnlaceMail($token));

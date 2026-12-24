@@ -1777,6 +1777,10 @@ class VeolabWebSolicitudes
                 // Un bono no trae muestras ahora: se compra y se gasta después
                 $formato = collect($formatos[implode("\x1B", $claves[$i])] ?? [])->firstWhere('cantidad', $bonoDe($i))
                     ?? throw new BusinessRuleException('El bono de la línea '.($i + 1).' no está disponible', 'servicioNoDisponible', ['linea' => $i + 1]);
+                if ($cantidad > VeolabTienda::MAXIMO_BONOS) {
+                    throw new BusinessRuleException('Como mucho '.VeolabTienda::MAXIMO_BONOS.' bonos iguales por pedido', 'maximoBonos',
+                        ['linea' => $i + 1, 'maximo' => VeolabTienda::MAXIMO_BONOS]);
+                }
                 $importe = self::importeBono((float) $precio, (string) $descuento, $formato);
                 $bonos[] = ['servicio' => $s, 'muestras' => $formato['cantidad'], 'cantidad' => $cantidad, 'importe' => $importe];
                 $total += $importe * $cantidad;

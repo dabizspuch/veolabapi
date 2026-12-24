@@ -20,6 +20,12 @@ class AuthController extends Controller
         }
 
         $user = User::where('name', $request->input('name'))->first();
+        // La BD da por iguales «ibérogen» e «iberogen», pero el límite de intentos los cuenta
+        // aparte: solo vale el nombre tal cual (salvo mayúsculas y espacios, como el límite)
+        $igual = fn (string $n) => mb_strtolower(trim($n));
+        if ($user && $igual((string) $user->name) !== $igual((string) $request->input('name'))) {
+            $user = null;
+        }
         // Sin laboratorio se comprueba igualmente un hash, para que el tiempo de respuesta
         // no delate qué laboratorios existen
         $valida = Hash::check((string) $request->input('password'),
