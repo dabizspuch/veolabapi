@@ -1813,7 +1813,7 @@ class VeolabWebMuestreo
             if (str_starts_with($id, 'F:')) {
                 $parametro = self::CAMPOS_FIJOS[substr($id, 2)];
                 if ($valor !== '' || $parametro !== 'numero_envases') {
-                    $operacion[$parametro] = $valor === '' ? null : ($parametro === 'numero_envases' ? (int) $valor : $valor);
+                    $operacion[$parametro] = $valor === '' ? null : ($parametro === 'numero_envases' ? self::numeroEnvases($valor) : $valor);
                 }
             } else {
                 $autodefinibles[substr($id, 2)] = $valor;
@@ -1824,6 +1824,14 @@ class VeolabWebMuestreo
         }
 
         return $operacion;
+    }
+
+    /** Número de envases con coma o punto decimal («2,5»): la columna admite decimales. */
+    private static function numeroEnvases(string $valor): int|float
+    {
+        $numero = str_replace(',', '.', $valor);
+
+        return is_numeric($numero) ? (float) $numero : (int) $valor;
     }
 
     /**
@@ -2033,23 +2041,27 @@ class VeolabWebMuestreo
      * Graba las medidas en campo de la toma (`medidas`: id de técnica => valor) como resultados de
      * su operación, con las reglas de la API de resultados (formato, fórmulas, marcas): analista el
      * recolector de la operación y fechas las de la toma. Solo técnicas de la operación que se miden
-     * en campo. En un reintento ($soloVacias), solo donde aún no hay valor.
+     * en campo. En un reintento ($soloVacias), solo donde aún no hay valor. Con $porSeparado, si la API
+     * de resultados rechaza el conjunto se graban una a una, para que una medida no deje fuera a las
+     * demás: devuelve las rechazadas, con su motivo.
+     *
+     * @return array<string, string> id de la medida => motivo
      *
      * @throws BusinessRuleException
      */
-    private static function guardarMedidas(array $ctx, string $uuid, array $datos, bool $soloVacias = false, ?object $op = null): void
+    private static function guardarMedidas(array $ctx, string $uuid, array $datos, bool $soloVacias = false, ?object $op = null, bool $porSeparado = false): array
     {
         // Al corregir ($op dado) se envían todas: una vacía borra lo medido
         $medidas = array_filter((array) ($datos['medidas'] ?? []), fn ($v) => ($v === null && $op !== null)
             || (is_string($v) && ($op !== null || trim($v) !== '')));
         $equipos = (array) ($datos['equipos'] ?? []);
         if (($medidas === [] && $equipos === []) || ! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
-            return;
+            return [];
         }
         $db = DB::connection('dynamic');
         $op ??= $db->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'EMP2DEL', 'EMP2COD', 'OPETREC']);
         if ($op === null) {
-            return;
+            return [];
         }
         [$tecnicas] = self::tecnicasOperacion([(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD]);
         $deCampo = [];
@@ -2084,11 +2096,42 @@ class VeolabWebMuestreo
             if ((int) $op->EMP2COD > 0) {
                 $linea += ['analista_delegacion' => (string) $op->EMP2DEL, 'analista_codigo' => (int) $op->EMP2COD];
             }
-            $lineas[] = $linea;
+            $lineas[$id] = $linea;
         }
         if ($lineas === []) {
-            return;
+            return [];
         }
+        try {
+            self::grabarMedidas($ctx, $op, array_values($lineas));
+        } catch (BusinessRuleException $e) {
+            if (! $porSeparado) {
+                throw $e;
+            }
+            if (count($lineas) === 1) {
+                return [(string) array_key_first($lineas) => $e->getMessage()];
+            }
+            $rechazadas = [];
+            foreach ($lineas as $id => $linea) {
+                try {
+                    self::grabarMedidas($ctx, $op, [$linea]);
+                } catch (BusinessRuleException $e) {
+                    $rechazadas[(string) $id] = $e->getMessage();
+                }
+            }
+
+            return $rechazadas;
+        }
+
+        return [];
+    }
+
+    /**
+     * Graba en la operación las líneas de resultados de lo medido en campo.
+     *
+     * @throws BusinessRuleException
+     */
+    private static function grabarMedidas(array $ctx, object $op, array $lineas): void
+    {
         VeolabAudit::actingAs($ctx['actor']);
         try {
             $respuesta = app(ResultadoController::class)->update(Request::create('/?'.http_build_query([
@@ -2106,24 +2149,21 @@ class VeolabWebMuestreo
 
     /**
      * Medidas en campo al hacer la toma: la operación ya está creada, así que si la API de resultados
-     * las rechaza (un valor no numérico, un equipo vencido que bloquea, un informe ya firmado) la toma
-     * sigue valiendo y el motivo va en los avisos. Antes se devolvía 422 y la web daba por rechazada
+     * rechaza alguna (un valor no numérico, un equipo vencido que bloquea, un informe ya firmado) la toma
+     * y las demás medidas siguen valiendo y el motivo va en los avisos. Antes se devolvía 422 y la web daba por rechazada
      * una toma que sí existía, sin ligar sus etiquetas; se corrigen desde «Ver toma».
      */
     private static function medidasDeToma(array $ctx, string $uuid, array $datos, bool $soloVacias = false): void
     {
-        try {
-            self::guardarMedidas($ctx, $uuid, $datos, $soloVacias);
-        } catch (BusinessRuleException $e) {
-            self::$avisos[] = $e->getMessage();
-            // Lo medido no se pierde: con el registro de muestreo (Veolab 3.2) queda en «Ver toma»
-            foreach ((array) ($datos['medidas'] ?? []) as $id => $valor) {
-                $tec = is_string($valor) && trim($valor) !== '' ? VeolabWebInformes::claveDe((string) $id, 2) : null;
-                if ($tec !== null) {
-                    $nombre = trim((string) DB::connection('dynamic')->table('LABTEC')->where('DEL3COD', (string) $tec[0])
-                        ->where('TEC1COD', (string) $tec[1])->value('TECCNOM'));
-                    self::$sinGrabar[$nombre ?: (string) $tec[1]] = trim($valor);
-                }
+        $rechazadas = self::guardarMedidas($ctx, $uuid, $datos, $soloVacias, null, true);
+        array_push(self::$avisos, ...array_values(array_unique($rechazadas)));
+        // Lo medido no se pierde: con el registro de muestreo (Veolab 3.2) queda en «Ver toma»
+        foreach (array_keys($rechazadas) as $id) {
+            $tec = VeolabWebInformes::claveDe((string) $id, 2);
+            if ($tec !== null) {
+                $nombre = trim((string) DB::connection('dynamic')->table('LABTEC')->where('DEL3COD', (string) $tec[0])
+                    ->where('TEC1COD', (string) $tec[1])->value('TECCNOM'));
+                self::$sinGrabar[$nombre ?: (string) $tec[1]] = trim((string) $datos['medidas'][$id]);
             }
         }
     }

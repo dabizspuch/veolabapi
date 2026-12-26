@@ -1378,7 +1378,8 @@ class WebMuestreoTest extends TestCase
     }
 
     /** Operaciones y resultados falsos que guardan como los de verdad lo que aquí importa; $rechazar: el 422 de los resultados. */
-    private function tomaSimulada(?string $rechazar = null): object
+    /** $soloCon: rechaza los resultados solo si entre ellos va esa técnica. */
+    private function tomaSimulada(?string $rechazar = null, ?string $soloCon = null): object
     {
         $db = DB::connection('dynamic');
         $operaciones = new class($db)
@@ -1409,13 +1410,13 @@ class WebMuestreoTest extends TestCase
             }
         };
         $this->app->instance(OperacionController::class, $operaciones);
-        $this->app->instance(ResultadoController::class, new class($db, $rechazar)
+        $this->app->instance(ResultadoController::class, new class($db, $rechazar, $soloCon)
         {
-            public function __construct(private $db, private ?string $rechazar) {}
+            public function __construct(private $db, private ?string $rechazar, private ?string $soloCon) {}
 
             public function update($request)
             {
-                if ($this->rechazar !== null) {
+                if ($this->rechazar !== null && ($this->soloCon === null || in_array($this->soloCon, array_column($request->json('tecnicas'), 'tecnica_codigo'), true))) {
                     return response()->json(['message' => $this->rechazar], 422);
                 }
                 foreach ($request->json('tecnicas') as $t) {
@@ -1550,6 +1551,29 @@ class WebMuestreoTest extends TestCase
         // La medida rechazada no se pierde
         $this->assertSame([['nombre' => 'pH in situ', 'valor' => '7,4']],
             $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('historial.0.sin_grabar'));
+    }
+
+    public function test_una_medida_rechazada_no_deja_fuera_a_las_demas(): void
+    {
+        $this->muestreoAcreditado(['CONBMEQ' => 'T', 'CONCVEN' => '']);
+        $db = DB::connection('dynamic');
+        $db->table('LABTEC')->insert(['DEL3COD' => '', 'TEC1COD' => 'TUR', 'TECCNOM' => 'Turbidez', 'TECBCAM' => 'T']);
+        $db->table('LABCOT')->insert(['TEC3COD' => 'TUR'] + (array) $db->table('LABCOT')->where('TEC3COD', 'PH')->where('COT1COD', 1)->first());
+        $db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => 'TUR', 'RESCNOM' => 'Turbidez', 'RESNORD' => 2]);
+        $this->tomaSimulada('Equipo vencido', 'PH');
+        $this->entrarTecnico()->assertOk();
+        [$ph, $tur] = [VeolabWebInformes::id(['', 'PH']), VeolabWebInformes::id(['', 'TUR'])];
+        [$r, $muestra] = $this->tomarAcreditada(['medidas' => [$ph => '7,4', $tur => '0,8']]);
+        $this->assertCount(1, array_filter($r->assertOk()->json('avisos'), fn ($a) => str_contains($a, 'Equipo vencido')));
+        $this->assertSame(['TUR' => '0,8'], $db->table('LABCOR')->where('OPE3COD', 99)->pluck('CORCVAL', 'TEC3COD')->all());
+        $this->assertSame([['nombre' => 'pH in situ', 'valor' => '7,4']],
+            $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('historial.0.sin_grabar'));
+    }
+
+    public function test_los_envases_admiten_decimales_con_coma(): void
+    {
+        $numero = new \ReflectionMethod(\App\Support\VeolabWebMuestreo::class, 'numeroEnvases');
+        $this->assertSame([2.5, 2.5, 3.0], array_map(fn ($v) => $numero->invoke(null, $v), ['2,5', '2.5', '3']));
     }
 
     public function test_sin_autorizacion_registrada_solo_avisa(): void
