@@ -47,7 +47,7 @@ class VeolabWebSolicitudes
     public const TOMAS = ['C', 'E', 'R', 'L'];
 
     /** Campos fijos que el cliente nunca rellena (SOL_CAMPOS_FIJOS_SIN_CLIENTE). */
-    private const FIJOS_SIN_CLIENTE = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'PUMCDES', 'OPECCFR'];
+    private const FIJOS_SIN_CLIENTE = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'PUMCDES', 'OPECCFR', 'OPECPMU'];
 
     /** Sugerencias de algunos campos fijos: tabla y columna (SQL.bas). */
     private const SUGERENCIAS = ['OPECLUR' => ['LABLUG', 'LUGCVAL'], 'OPECENV' => ['LABENV', 'ENVCVAL'], 'OPECTEM' => ['LABTEM', 'TEMCVAL']];

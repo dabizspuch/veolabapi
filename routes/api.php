@@ -149,6 +149,9 @@ Route::prefix('web')->group(function () {
         Route::get('/muestreo/visitas/{id}', [WebMuestreoController::class, 'visita']);
         Route::put('/muestreo/visitas/{id}', [WebMuestreoController::class, 'actualizarVisita'])->middleware('throttle:web-muestreo');
         Route::get('/muestreo/visitas/{id}/firma', [WebMuestreoController::class, 'firma'])->middleware('throttle:web-descargas');
+        Route::post('/muestreo/visitas/{id}/reabrir', [WebMuestreoController::class, 'reabrirVisita'])->middleware('throttle:web-muestreo');
+        Route::get('/muestreo/procedimientos/{id}', [WebMuestreoController::class, 'procedimiento'])->middleware('throttle:web-descargas');
+        Route::get('/muestreo/mi-firma', [WebMuestreoController::class, 'miFirma'])->middleware('throttle:web-descargas');
         Route::get('/muestreo/visitas/{id}/actas/{acta}', [WebMuestreoController::class, 'acta'])->middleware('throttle:web-descargas');
         Route::post('/muestreo/fotos', [WebMuestreoController::class, 'foto'])->middleware('throttle:web-fotos');
         Route::get('/muestreo/fotos/{id}', [WebMuestreoController::class, 'verFoto'])->middleware('throttle:web-descargas');

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabLanguage;
+use App\Support\VeolabMuestreoAcreditado;
 use App\Support\VeolabWebMuestreo;
 use Illuminate\Http\Request;
 
@@ -256,7 +257,8 @@ class WebMuestreoController extends Controller
             'campos' => 'nullable|array',
             'medidas' => 'nullable|array',
             'medidas.*' => 'nullable|string|max:255',
-        ]);
+            'motivo' => 'nullable|string|max:255',
+        ] + self::ACREDITADO);
         $ctx = $this->contexto($request);
         $idioma = VeolabLanguage::fromRequest($request);
         try {
@@ -267,7 +269,42 @@ class WebMuestreoController extends Controller
         abort_if($hecho === null, 404, 'Toma no encontrada');
         abort_if($hecho === false, 409, 'La muestra ya se ha recibido en el laboratorio: la corrige el laboratorio');
 
-        return response()->json(VeolabWebMuestreo::tomaDeMuestra($ctx, $id, $idioma));
+        return response()->json(VeolabWebMuestreo::tomaDeMuestra($ctx, $id, $idioma) + ['avisos' => VeolabWebMuestreo::avisos()]);
+    }
+
+    /** POST /api/web/muestreo/visitas/{id}/reabrir {motivo}: quita la firma de una visita bloqueada; la devuelve. */
+    public function reabrirVisita(Request $request, string $id)
+    {
+        $motivo = $request->validate(['motivo' => 'required|string|max:255'])['motivo'];
+        $ctx = $this->contexto($request);
+        try {
+            $hecho = VeolabWebMuestreo::reabrirVisita($ctx, $id, $motivo);
+        } catch (BusinessRuleException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        abort_if($hecho === null, 404, 'Visita no encontrada');
+
+        return response()->json(VeolabWebMuestreo::visita($ctx, $id));
+    }
+
+    /** GET /api/web/muestreo/procedimientos/{id}: el PDF en vigor de un procedimiento de muestreo. */
+    public function procedimiento(Request $request, string $id)
+    {
+        $documento = VeolabMuestreoAcreditado::documentoDe($this->contexto($request), $id);
+        abort_if($documento === null, 404, 'Procedimiento sin documento');
+        $respuesta = VeolabDocuments::download($documento[0], $documento[1], $documento[0]->FATBZIP === 'T', true);
+        $respuesta->headers->set('Cache-Control', 'private, no-cache');
+
+        return $respuesta;
+    }
+
+    /** GET /api/web/muestreo/mi-firma: la firma del usuario (BMP, JPG o GIF), para el acta. */
+    public function miFirma(Request $request)
+    {
+        $firma = VeolabMuestreoAcreditado::firmaUsuario($this->contexto($request));
+        abort_if($firma === null, 404, 'Sin firma');
+
+        return response($firma[0], 200, ['Content-Type' => $firma[1], 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }
 
     /** GET /api/web/muestreo/fotos/{id}: una foto guardada de una toma o de una visita (JPEG). */
@@ -381,6 +418,18 @@ class WebMuestreoController extends Controller
         return response()->noContent();
     }
 
+    /**
+     * Muestreo acreditado, todo opcional: el procedimiento ('' = ninguno), quién la tomó (solo de quien
+     * organiza), el equipo de cada medida y la hora del dispositivo al guardar.
+     */
+    private const ACREDITADO = [
+        'procedimiento' => 'nullable|string|max:300',
+        'tomador' => 'nullable|string|max:300',
+        'equipos' => 'nullable|array',
+        'equipos.*' => 'nullable|string|max:300',
+        'registrada' => 'nullable|date',
+    ];
+
     private function validarToma(Request $request): array
     {
         return $request->validate([
@@ -395,7 +444,8 @@ class WebMuestreoController extends Controller
             'medidas.*' => 'nullable|string|max:255',
             'etiquetas' => 'nullable|array|max:20',
             'etiquetas.*' => 'string|max:300',
-        ]);
+            'hora_editada' => 'nullable|boolean',
+        ] + self::ACREDITADO);
     }
 
     private function contexto(Request $request): array

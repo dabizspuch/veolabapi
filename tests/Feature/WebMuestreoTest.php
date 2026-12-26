@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Http\Controllers\DocumentoController;
 use App\Http\Controllers\OperacionController;
 use App\Http\Controllers\ResultadoController;
+use App\Support\VeolabAuthorizations;
 use App\Support\VeolabEsquema;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
@@ -1309,5 +1310,392 @@ class WebMuestreoTest extends TestCase
             'muestra' => VeolabWebInformes::id(['O', '', '', 99]), 'tomada' => '2026-12-09T12:00:00', 'contenido' => base64_encode($jpeg)])
             ->assertCreated();
         $this->assertSame([99, 'Foto 2026-12-09 12.00.00'], [end($documentos->peticiones)['operacion_codigo'], end($documentos->peticiones)['nombre']]);
+    }
+
+    // --- Muestreo acreditado (Veolab 3.2) ------------------------------------------------------
+
+    private const PNT = ['', 'MUE1'];
+
+    /**
+     * Estructura de Veolab 3.2 y un laboratorio que la usa: el procedimiento PNT-01 (acreditado) que
+     * propone el servicio S1, el pHmetro A (vencido) y el B, y Marta autorizada.
+     */
+    private function muestreoAcreditado(array $casillas = [], bool $campo = true): void
+    {
+        $this->tecnicasInSitu();
+        $this->tablasCampos();
+        $schema = Schema::connection('dynamic');
+        $columnas = [
+            'LABTEC' => ['TECBMUE', 'TECCMET', 'TECBBAJ', 'TECDACR'], 'LABSER' => ['TEM2DEL', 'TEM2COD'],
+            'LABOPE' => ['TEM2DEL', 'TEM2COD', 'OPECPMU', 'OPEDPMU'], 'LABRES' => ['EQM2DEL', 'EQM2COD', 'SEM2COD'],
+            'LABCON' => ['CONCNAC', 'CONBMEQ', 'CONBMCO', 'CONBMBL', 'CONBMFI', 'CONCAUT', 'CONCVEN'], 'LABRCG' => ['RCGTFIR'],
+        ];
+        foreach ($columnas as $tabla => $nuevas) {
+            $schema->table($tabla, function (Blueprint $t) use ($nuevas) {
+                foreach ($nuevas as $c) {
+                    $t->string($c)->nullable();
+                }
+            });
+        }
+        $tablas = [
+            'LABRMU' => ['RMU1COD', 'RMUCTIP', 'RMUTSER', 'RMUTDIS', 'RMUBEDI', 'RMUCMOT', 'RMUCANT', 'RMUCNUE', 'RMUCHAS', 'OPE2DEL', 'OPE2SER',
+                'OPE2COD', 'RCG2DEL', 'RCG2SER', 'RCG2COD', 'USU2DEL', 'USU2COD', 'RMUCUSU'],
+            'LABTYQ' => ['TEC3DEL', 'TEC3COD', 'PRD3DEL', 'PRD3COD', 'TYQNGRU', 'TYQBPRE'],
+            'ALMPRD' => ['DEL3COD', 'PRD1COD', 'PRDCDES', 'PRDBEQU'],
+            'ALMSEL' => ['PRD3DEL', 'PRD3COD', 'SEL1COD', 'SELCESA', 'SELDCAL', 'SELDVER', 'SELDMAN', 'SELDCAD'],
+            'ALMMOV' => ['DEL3COD', 'MOV1COD', 'MOVCTIP', 'MOVDFEC', 'MOVNCAN', 'PRD2DEL', 'PRD2COD', 'SEL2COD', 'OPE2DEL', 'OPE2SER', 'OPE2COD',
+                'TEC2DEL', 'TEC2COD', 'USU2DEL', 'USU2COD'],
+            'GRHAUT' => ['EMP3DEL', 'EMP3COD', 'TEC3DEL', 'TEC3COD', 'AUTCEST', 'AUTDCAD'],
+        ];
+        foreach ($tablas as $tabla => $campos) {
+            $schema->create($tabla, function (Blueprint $t) use ($campos, $tabla) {
+                foreach ($campos as $c) {
+                    $t->string($c)->nullable();
+                }
+                if ($tabla === 'LABRMU') {
+                    $t->unique('RMU1COD');
+                }
+            });
+        }
+        (new \ReflectionProperty(VeolabAuthorizations::class, 'available'))->setValue(null, []);
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'ALM', 'MODBACT' => 'T']);
+        $db->table('LABCON')->insert($casillas + ['CON1COD' => 1, 'CONCAUT' => 'A', 'CONCVEN' => 'A', 'CONCNAC' => '123/LE456']);
+        $db->table('LABTEC')->insert(['DEL3COD' => '', 'TEC1COD' => 'MUE1', 'TECCNOM' => 'Muestreo de aguas', 'TECCMET' => 'PNT-01 rev. 3',
+            'TECBMUE' => 'T', 'TECDACR' => '2025-01-10']);
+        $db->table('LABSER')->where('SER1COD', 'S1')->update(['TEM2DEL' => '', 'TEM2COD' => 'MUE1']);
+        if ($campo) {
+            $db->table('LABAUT')->insert(['DEL3COD' => '', 'AUT1COD' => 50, 'AUTCTIP' => 'O', 'AUTCTDD' => 'X', 'AUTCFOR' => 'OPECPMU', 'AUTBBAJ' => 'F']);
+        }
+        foreach (['A' => '2026-12-01', 'B' => '2027-06-01'] as $serie => $calibracion) {
+            $db->table('ALMPRD')->insert(['DEL3COD' => '', 'PRD1COD' => 'PH'.$serie, 'PRDCDES' => 'pHmetro', 'PRDBEQU' => 'T']);
+            $db->table('ALMSEL')->insert(['PRD3DEL' => '', 'PRD3COD' => 'PH'.$serie, 'SEL1COD' => $serie, 'SELCESA' => 'U', 'SELDCAL' => $calibracion]);
+            $db->table('LABTYQ')->insert(['TEC3DEL' => '', 'TEC3COD' => 'PH', 'PRD3DEL' => '', 'PRD3COD' => 'PH'.$serie, 'TYQNGRU' => 1,
+                'TYQBPRE' => $serie === 'B' ? 'T' : null]);
+        }
+        $db->table('GRHAUT')->insert(['EMP3DEL' => '', 'EMP3COD' => 7, 'TEC3DEL' => '', 'TEC3COD' => 'MUE1', 'AUTCEST' => 'A']);
+    }
+
+    /** Operaciones y resultados falsos que guardan como los de verdad lo que aquí importa; $rechazar: el 422 de los resultados. */
+    private function tomaSimulada(?string $rechazar = null): object
+    {
+        $db = DB::connection('dynamic');
+        $operaciones = new class($db)
+        {
+            public function __construct(private $db) {}
+
+            public function generateFromPlanning($request)
+            {
+                $o = $request->json('operacion');
+                $this->db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => '', 'OPE1COD' => 99, 'OPENEST' => 0, 'OPEBANU' => 'F',
+                    'CLI2DEL' => '', 'CLI2COD' => 'C00002', 'PLO2DEL' => '', 'PLO2COD' => $request->json('codigo'), 'FEP2COD' => 1,
+                    'EMP2DEL' => '', 'EMP2COD' => $o['empleado_recolector_codigo'], 'OPETREC' => $o['fecha_recogida'], 'OPECUUI' => $o['uuid']]);
+                $this->db->table('LABRES')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => 'PH', 'RESCNOM' => 'pH in situ', 'RESNORD' => 1]);
+                $this->db->table('LABOYS')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'SER3DEL' => '', 'SER3COD' => 'S1', 'OYSNPOS' => 1]);
+                $this->db->table('ALMMOV')->insert(['DEL3COD' => '', 'MOV1COD' => 1, 'MOVCTIP' => 'U', 'PRD2DEL' => '', 'PRD2COD' => 'PHB', 'SEL2COD' => 'B',
+                    'OPE2DEL' => '', 'OPE2SER' => '', 'OPE2COD' => 99, 'TEC2DEL' => '', 'TEC2COD' => 'PH']);
+
+                return response()->json(['data' => ['delegacion' => '', 'serie' => '', 'codigo' => 99]], 201);
+            }
+
+            public function update($request)
+            {
+                $o = $request->json()->all();
+                $this->db->table('LABOPE')->where('OPE1COD', 99)->update(['OPETREC' => $o['fecha_recogida']]
+                    + (isset($o['empleado_recolector_codigo']) ? ['EMP2COD' => $o['empleado_recolector_codigo']] : []));
+
+                return response()->json(['data' => []]);
+            }
+        };
+        $this->app->instance(OperacionController::class, $operaciones);
+        $this->app->instance(ResultadoController::class, new class($db, $rechazar)
+        {
+            public function __construct(private $db, private ?string $rechazar) {}
+
+            public function update($request)
+            {
+                if ($this->rechazar !== null) {
+                    return response()->json(['message' => $this->rechazar], 422);
+                }
+                foreach ($request->json('tecnicas') as $t) {
+                    $this->db->table('LABCOR')->where('OPE3COD', 99)->where('TEC3COD', $t['tecnica_codigo'])->delete();
+                    $this->db->table('LABCOR')->insert(['OPE3DEL' => '', 'OPE3SER' => '', 'OPE3COD' => 99, 'TEC3DEL' => '', 'TEC3COD' => $t['tecnica_codigo'],
+                        'COR1COD' => 1, 'CORCVAL' => $t['valores']['A']]);
+                }
+
+                return response()->json(['message' => 'ok']);
+            }
+        });
+
+        return $operaciones;
+    }
+
+    /** Toma la muestra de Bodegas Sur (planificación 20); devuelve [respuesta, id de la muestra]. */
+    private function tomarAcreditada(array $datos = []): array
+    {
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.id');
+
+        return [$this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $datos + ['uuid' => '3f2b8c1e-0000-4000-8000-000000000070',
+            'tomada' => '2026-12-09T10:20:00', 'registrada' => '2026-12-09T10:21:30']), $muestra];
+    }
+
+    private static function equipo(string $serie): string
+    {
+        return VeolabWebInformes::id(['', 'PH'.$serie, $serie]);
+    }
+
+    public function test_sin_activar_nada_no_hay_muestreo_acreditado(): void
+    {
+        $this->muestreoAcreditado([], false);
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        $this->web()->getJson('/api/web/muestreo')->assertOk()->assertJsonPath('acreditacion', null);
+        [$r, $muestra] = $this->tomarAcreditada(['procedimiento' => VeolabWebInformes::id(self::PNT)]);
+        $r->assertOk()->assertJsonPath('avisos', []);
+        $db = DB::connection('dynamic');
+        $this->assertNull($db->table('LABOPE')->where('OPE1COD', 99)->value('TEM2COD'));
+        $this->assertSame(0, $db->table('LABRMU')->count());
+        $toma = $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->assertOk()->json();
+        $this->assertSame([[], false], [$toma['historial'], $toma['firmada']]);
+        $this->assertArrayNotHasKey('procedimiento', $toma);
+    }
+
+    public function test_lo_que_recibe_la_web_del_muestreo_acreditado(): void
+    {
+        $this->muestreoAcreditado(['CONBMEQ' => 'T', 'CONBMCO' => 'T', 'CONCCAO' => 'OPECLUR;OPECPMU']);
+        $this->entrarTecnico()->assertOk();
+        $a = $this->web()->getJson('/api/web/muestreo')->assertOk()->json('acreditacion');
+        $this->assertSame([true, 'avisar', true, 'avisar', true, false, false, '123/LE456'], [$a['procedimiento']['obligatorio'], $a['autorizaciones'],
+            $a['equipos'], $a['vencidos'], $a['motivo'], $a['bloqueo'], $a['firma'], $a['numero']]);
+        $this->assertSame([['id' => VeolabWebInformes::id(self::PNT), 'nombre' => 'Muestreo de aguas', 'metodo' => 'PNT-01 rev. 3', 'acreditado' => true,
+            'documento' => null, 'personas' => [VeolabWebInformes::id(['', 7]) => ['autorizado' => true, 'caduca' => null]]]], $a['procedimiento']['lista']);
+
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $muestra = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0');
+        $this->assertSame(VeolabWebInformes::id(self::PNT), $muestra['procedimiento_propuesto']);
+        $this->assertSame([[self::equipo('A'), 'pHmetro (A)', '2026-12-01', false], [self::equipo('B'), 'pHmetro (B)', '2027-06-01', true]],
+            array_map(fn ($e) => [$e['id'], $e['nombre'], $e['vence'], $e['predeterminado']], $muestra['medidas'][0]['equipos']));
+
+        // Dos servicios con procedimientos distintos: no se propone ninguno
+        $db = DB::connection('dynamic');
+        $db->table('LABTEC')->insert(['DEL3COD' => '', 'TEC1COD' => 'MUE2', 'TECCNOM' => 'Muestreo de vinos', 'TECBMUE' => 'T']);
+        $db->table('LABSER')->insert(['DEL3COD' => '', 'SER1COD' => 'S2', 'SERCNOM' => 'Vinos', 'TEM2DEL' => '', 'TEM2COD' => 'MUE2']);
+        $db->table('LABPYS')->insert(['PLO3DEL' => '', 'PLO3COD' => 20, 'SER3DEL' => '', 'SER3COD' => 'S2', 'PYSNPOS' => 2]);
+        $this->assertNull($this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.procedimiento_propuesto'));
+    }
+
+    public function test_la_toma_guarda_el_procedimiento_el_equipo_y_su_registro(): void
+    {
+        $this->muestreoAcreditado(['CONBMEQ' => 'T']);
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        $ph = VeolabWebInformes::id(['', 'PH']);
+        // Un dispositivo que no envía el procedimiento: se pone el del servicio
+        $datos = ['medidas' => [$ph => '7,4'], 'equipos' => [$ph => self::equipo('B')], 'hora_editada' => true];
+        [$r, $muestra] = $this->tomarAcreditada($datos);
+        $r->assertOk()->assertJsonPath('avisos', []);
+        $db = DB::connection('dynamic');
+        $op = $db->table('LABOPE')->where('OPE1COD', 99)->first();
+        $this->assertSame(['MUE1', 'PNT-01 rev. 3', '2025-01-10'], [$op->TEM2COD, $op->OPECPMU, $op->OPEDPMU]);
+        $res = $db->table('LABRES')->where('OPE3COD', 99)->first();
+        $this->assertSame(['PHB', 'B'], [$res->EQM2COD, $res->SEM2COD]);
+        $fila = $db->table('LABRMU')->first();
+        $this->assertSame(['T', '2026-12-09 10:00:00', '2026-12-09 10:21:30', 'T', '99', 'tecnico1'],
+            [$fila->RMUCTIP, $fila->RMUTSER, $fila->RMUTDIS, $fila->RMUBEDI, (string) $fila->OPE2COD, $fila->USU2COD]);
+
+        // Un reintento no lo repite
+        $this->web()->postJson("/api/web/muestreo/muestras/{$muestra}/tomar", $datos + ['uuid' => '3f2b8c1e-0000-4000-8000-000000000070',
+            'tomada' => '2026-12-09T10:20:00'])->assertOk();
+        $this->assertSame(1, $db->table('LABRMU')->count());
+
+        $toma = $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json();
+        $this->assertSame(['id' => VeolabWebInformes::id(self::PNT), 'nombre' => 'Muestreo de aguas', 'metodo' => 'PNT-01 rev. 3', 'acreditado' => true],
+            $toma['procedimiento']);
+        $this->assertSame('pHmetro (B)', $toma['medido'][0]['equipo']);
+        $this->assertSame([self::equipo('B'), true], [$toma['medidas'][0]['equipo'], $toma['historial'][0]['hora_editada']]);
+
+        // Si el PNT cambia después, la muestra conserva la edición con la que se tomó
+        $db->table('LABTEC')->where('TEC1COD', 'MUE1')->update(['TECCMET' => 'PNT-01 rev. 4']);
+        $this->assertSame('PNT-01 rev. 3', $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('procedimiento.metodo'));
+    }
+
+    public function test_sin_procedimiento_elegido_no_se_pone_el_propuesto(): void
+    {
+        $this->muestreoAcreditado();
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        [$r] = $this->tomarAcreditada(['procedimiento' => '']);
+        $r->assertOk();
+        $this->assertNull(DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 99)->value('TEM2COD'));
+    }
+
+    public function test_lo_que_no_cumple_se_guarda_sin_la_marca_de_acreditado(): void
+    {
+        $this->muestreoAcreditado(['CONBMEQ' => 'T', 'CONCAUT' => 'B', 'CONCVEN' => '']);
+        $db = DB::connection('dynamic');
+        $db->table('GRHAUT')->update(['AUTDCAD' => '2026-12-01']);
+        $this->tomaSimulada('Equipo vencido');
+        $this->entrarTecnico()->assertOk();
+        $ph = VeolabWebInformes::id(['', 'PH']);
+        [$r, $muestra] = $this->tomarAcreditada(['medidas' => [$ph => '7,4'], 'equipos' => [$ph => self::equipo('A')]]);
+        $avisos = implode(' | ', $r->assertOk()->json('avisos'));
+        $this->assertStringContainsString('Marta no tiene autorización vigente', $avisos);
+        $this->assertStringContainsString('pHmetro (A): próxima calibración 01/12/2026', $avisos);
+        $op = $db->table('LABOPE')->where('OPE1COD', 99)->first();
+        $this->assertSame(['MUE1', null], [$op->TEM2COD, $op->OPEDPMU]);
+        // El uso de almacén es el del equipo elegido, no el predeterminado
+        $this->assertSame([['PHA', 'A']], $db->table('ALMMOV')->get()->map(fn ($u) => [$u->PRD2COD, $u->SEL2COD])->all());
+        // La medida rechazada no se pierde
+        $this->assertSame([['nombre' => 'pH in situ', 'valor' => '7,4']],
+            $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('historial.0.sin_grabar'));
+    }
+
+    public function test_sin_autorizacion_registrada_solo_avisa(): void
+    {
+        $this->muestreoAcreditado(['CONCAUT' => 'B']);
+        DB::connection('dynamic')->table('GRHAUT')->delete();
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        [$r] = $this->tomarAcreditada();
+        $r->assertOk()->assertJsonPath('avisos', ['Marta no tiene autorización registrada para Muestreo de aguas']);
+        $this->assertNotNull(DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 99)->value('OPEDPMU'));
+    }
+
+    public function test_quien_organiza_puede_indicar_quien_la_tomo(): void
+    {
+        $this->muestreoAcreditado();
+        $db = DB::connection('dynamic');
+        $db->table('GRHAUT')->insert(['EMP3DEL' => '', 'EMP3COD' => 8, 'TEC3DEL' => '', 'TEC3COD' => 'MUE1', 'AUTCEST' => 'A']);
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        // Sin organizar, siempre el de la ruta
+        [$r] = $this->tomarAcreditada(['tomador' => VeolabWebInformes::id(['', 8])]);
+        $r->assertOk();
+        $this->assertSame(7, (int) $db->table('LABOPE')->where('OPE1COD', 99)->value('EMP2COD'));
+
+        foreach (['LABOPE' => 'OPE1COD', 'LABRES' => 'OPE3COD', 'LABOYS' => 'OPE3COD', 'ALMMOV' => 'OPE2COD', 'LABRMU' => 'OPE2COD'] as $tabla => $c) {
+            $db->table($tabla)->where($c, 99)->delete();
+        }
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'PLA', 'MODBACT' => 'T']);
+        $db->table('ACCPYF')->insert(['DEL3COD' => '', 'PER3COD' => 5, 'FUN3COD' => 'LAB_PLA', 'PYFNACC' => 3]);
+        [$r] = $this->tomarAcreditada(['tomador' => VeolabWebInformes::id(['', 8])]);
+        $r->assertOk();
+        $this->assertSame(8, (int) $db->table('LABOPE')->where('OPE1COD', 99)->value('EMP2COD'));
+    }
+
+    public function test_corregir_pide_motivo_y_deja_historial(): void
+    {
+        $this->muestreoAcreditado(['CONBMEQ' => 'T', 'CONBMCO' => 'T']);
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        $ph = VeolabWebInformes::id(['', 'PH']);
+        [, $muestra] = $this->tomarAcreditada(['medidas' => [$ph => '7,4'], 'equipos' => [$ph => self::equipo('B')]]);
+        $url = "/api/web/muestreo/muestras/{$muestra}/toma";
+        $cambio = ['tomada' => '2026-12-09T10:25:00', 'medidas' => [$ph => '7,5']];
+        $this->web()->putJson($url, $cambio)->assertStatus(422)->assertJsonPath('message', 'Indica el motivo de la corrección');
+        $db = DB::connection('dynamic');
+        $this->assertSame(['7,4', '2026-12-09 10:20:00'], [$db->table('LABCOR')->where('OPE3COD', 99)->value('CORCVAL'), $db->table('LABOPE')->where('OPE1COD', 99)->value('OPETREC')]);
+
+        $toma = $this->web()->putJson($url, $cambio + ['motivo' => 'Lectura mal anotada'])->assertOk()->json();
+        $ultima = $toma['historial'][1];
+        $this->assertSame(['correccion', 'Lectura mal anotada'], [$ultima['tipo'], $ultima['motivo']]);
+        $this->assertSame([['campo' => '@tomada', 'antes' => '2026-12-09T10:20:00', 'ahora' => '2026-12-09T10:25:00'],
+            ['campo' => 'pH in situ', 'antes' => '7,4 · pHmetro (B)', 'ahora' => '7,5 · pHmetro (B)']], $ultima['cambios']);
+
+        // Solo el equipo: el vencido quita la marca de acreditado
+        $toma = $this->web()->putJson($url, ['tomada' => '2026-12-09T10:25:00', 'equipos' => [$ph => self::equipo('A')], 'motivo' => 'Era el otro'])->assertOk()->json();
+        $this->assertSame([false, 'pHmetro (A)'], [$toma['procedimiento']['acreditado'], $toma['medido'][0]['equipo']]);
+        $this->assertCount(1, $toma['avisos']);
+    }
+
+    public function test_la_visita_firmada_se_bloquea_y_se_reabre_con_motivo(): void
+    {
+        $this->muestreoAcreditado(['CONBMBL' => 'T'], false);
+        $this->tomaSimulada();
+        $this->entrarTecnico()->assertOk();
+        $db = DB::connection('dynamic');
+        $db->table('LABOPE')->where('OPE1COD', 3)->update(['OPETREC' => '2026-12-09 09:00:00', 'EMP2DEL' => '', 'EMP2COD' => 7]);
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $toma = '/api/web/muestreo/muestras/'.VeolabWebInformes::id(['O', '', '', 3]).'/toma';
+        $this->web()->postJson("/api/web/muestreo/visitas/{$visita}/reabrir", ['motivo' => 'x'])->assertStatus(422);
+
+        $firma = ['firma' => 'Ana', 'firmada' => '2026-12-09T09:30:00'];
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, $firma)->assertOk();
+        // El reintento de la misma firma vale; otra, no; la salida, sí
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, $firma)->assertOk();
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma' => 'Otra', 'firmada' => '2026-12-09T09:40:00'])->assertStatus(422);
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['salida' => '2026-12-09T09:45:00'])->assertOk();
+        $this->assertSame(['F'], $db->table('LABRMU')->pluck('RMUCTIP')->all());
+        $this->assertTrue($this->web()->getJson($toma)->json('firmada'));
+        $this->web()->putJson($toma, ['tomada' => '2026-12-09T09:05:00'])->assertStatus(422);
+
+        $this->web()->postJson("/api/web/muestreo/visitas/{$visita}/reabrir", ['motivo' => 'Hora equivocada'])->assertOk()->assertJsonPath('firma', null);
+        $fila = $db->table('LABRMU')->where('RMUCTIP', 'R')->first();
+        $this->assertSame(['Hora equivocada', '{"firma":"Ana","firmada":"2026-12-09T09:30:00"}'], [$fila->RMUCMOT, $fila->RMUCANT]);
+        $this->assertFalse($this->web()->getJson($toma)->json('firmada'));
+        $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma' => 'Ana', 'firmada' => '2026-12-09T09:50:00'])->assertOk();
+    }
+
+    public function test_la_firma_del_muestreador_solo_si_se_usa(): void
+    {
+        $this->muestreoAcreditado(['CONBMFI' => 'T'], false);
+        $db = DB::connection('dynamic');
+        if (! Schema::connection('dynamic')->hasTable('ACCFIR')) {
+            Schema::connection('dynamic')->create('ACCFIR', function (Blueprint $t) {
+                foreach (['DEL3COD', 'USU3COD'] as $c) {
+                    $t->string($c)->nullable();
+                }
+                $t->integer('FIR1COD')->nullable();
+                $t->integer('FIRNTAM')->nullable();
+                $t->binary('FIRLIMA')->nullable();
+            });
+        }
+        $this->entrarTecnico()->assertOk();
+        $this->web()->get('/api/web/muestreo/mi-firma')->assertNotFound();
+        $db->table('ACCFIR')->insert([['DEL3COD' => '', 'USU3COD' => 'tecnico1', 'FIR1COD' => 2, 'FIRNTAM' => 3, 'FIRLIMA' => 'def'],
+            ['DEL3COD' => '', 'USU3COD' => 'tecnico1', 'FIR1COD' => 1, 'FIRNTAM' => 3, 'FIRLIMA' => 'BMc']]);
+        $r = $this->web()->get('/api/web/muestreo/mi-firma')->assertOk();
+        $this->assertSame(['BMcdef', 'image/bmp'], [$r->getContent(), $r->headers->get('Content-Type')]);
+        $db->table('LABCON')->update(['CONBMFI' => 'F', 'CONBMCO' => 'T']);
+        $this->web()->get('/api/web/muestreo/mi-firma')->assertNotFound();
+    }
+
+    public function test_el_acta_queda_en_el_registro_con_su_huella_y_el_documento_del_procedimiento_se_puede_ver(): void
+    {
+        $this->muestreoAcreditado();
+        $schema = Schema::connection('dynamic');
+        $schema->create('DOCFAT', function (Blueprint $t) {
+            foreach (['DEL3COD', 'FATCNOM', 'FATCTIP', 'OPE2SER', 'RCG2SER', 'TEC2COD', 'FATBZIP', 'DIR2DEL'] as $c) {
+                $t->string($c)->nullable();
+            }
+            foreach (['FAT1COD', 'OPE2COD', 'RCG2COD', 'DIR2COD', 'VER2COD'] as $c) {
+                $t->integer($c)->nullable();
+            }
+        });
+        $this->app->instance(DocumentoController::class, new class
+        {
+            public function store($request)
+            {
+                return response()->json(['data' => []], 201);
+            }
+        });
+        $db = DB::connection('dynamic');
+        $doc = ['DEL3COD' => '', 'FATCTIP' => 'pdf', 'TEC2COD' => 'MUE1', 'VER2COD' => 4];
+        $db->table('DOCFAT')->insert([['FAT1COD' => 1, 'DIR2COD' => 2, 'FATCNOM' => 'PNT-01'] + $doc,
+            ['FAT1COD' => 9, 'DIR2COD' => 0, 'FATCNOM' => 'En la papelera'] + $doc]);
+        $this->entrarTecnico()->assertOk();
+        $this->assertSame(['nombre' => 'PNT-01', 'edicion' => '1.4'],
+            $this->web()->getJson('/api/web/muestreo')->json('acreditacion.procedimiento.lista.0.documento'));
+        $this->web()->get('/api/web/muestreo/procedimientos/'.VeolabWebInformes::id(['', 'PH']))->assertNotFound();
+
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.0.id');
+        $this->assertSame(VeolabWebInformes::id(['', 7]), $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('recolector'));
+        $pdf = "%PDF-1.3\nacta";
+        $this->web()->postJson('/api/web/muestreo/fotos', ['uuid' => '3f2b8c1e-0000-4000-8000-000000000080', 'tipo' => 'acta', 'visita' => $visita,
+            'tomada' => '2026-12-09T11:00:00', 'contenido' => base64_encode($pdf)])->assertCreated();
+        $fila = $db->table('LABRMU')->first();
+        $this->assertSame(['A', hash('sha256', $pdf), '5'], [$fila->RMUCTIP, $fila->RMUCHAS, (string) $fila->RCG2COD]);
     }
 }

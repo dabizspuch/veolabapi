@@ -83,6 +83,7 @@ class VeolabWebMuestreo
             'geoposicion' => VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'GEO'),
             'delegacion' => (string) $usuario->DEL3COD,
             'usuario' => [(string) $usuario->DEL3COD, (string) $usuario->USU1COD],
+            'nombre' => trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD,
             'actor' => 'Veolab Web: '.(trim((string) ($usuario->USUCNOM ?? '')) ?: (string) $usuario->USU1COD),
         ];
     }
@@ -116,6 +117,8 @@ class VeolabWebMuestreo
                     ->map(fn ($m) => trim((string) $m))->filter()->unique()->values()->all()
                 : [],
             'recolectores' => $ctx['organiza'] ? self::recolectores($ctx) : [],
+            // Muestreo acreditado (Veolab 3.2): lo que use el laboratorio, o null
+            'acreditacion' => VeolabMuestreoAcreditado::opciones($ctx),
         ];
     }
 
@@ -542,7 +545,13 @@ class VeolabWebMuestreo
     {
         $visita = self::visitaSinMedidas($ctx, $id);
         if ($visita !== null) {
-            $visita['muestras'] = self::conCodigos(self::conMedidas($visita['muestras'] ?? []));
+            $visita['muestras'] = self::conCodigos(self::conMedidas($ctx, $visita['muestras'] ?? []));
+            if (VeolabMuestreoAcreditado::conProcedimiento($ctx['delegacion'])) {
+                // De quién es la visita: quien toma las muestras si no se dice otra cosa
+                $clave = self::claveVisita($id);
+                $r = $clave[0] === 'R' ? VeolabCollections::find($clave[1], $clave[2], $clave[3]) : (object) ['EMP2DEL' => $clave[1], 'EMP2COD' => $clave[2]];
+                $visita['recolector'] = (int) ($r->EMP2COD ?? 0) > 0 ? self::id([(string) $r->EMP2DEL, (int) $r->EMP2COD]) : null;
+            }
         }
 
         return $visita;
@@ -751,6 +760,15 @@ class VeolabWebMuestreo
                 $campos[$c] = mb_substr((string) $campos[$c], 0, 20);
             }
         }
+        $firma = array_intersect_key($datos, ['firma' => 1, 'firmada' => 1, 'firma_imagen' => 1]) !== [];
+        // Un reintento de la misma firma (el envío llegó y se perdió la respuesta) no es un cambio
+        $yaEsta = $firma && isset($campos['firma']) && trim((string) $recogida->RCGCFIR) === $campos['firma']
+            && (isset($campos['firmada'])
+                ? self::fecha($recogida->RCGTFIR ?? null) === self::fecha((new \DateTimeImmutable((string) $campos['firmada']))->format('Y-m-d H:i:s'))
+                : ! array_key_exists('firma_imagen', $datos));
+        if ($firma && ! $yaEsta && VeolabMuestreoAcreditado::bloqueaFirmada() && VeolabMuestreoAcreditado::firmada($recogida)) {
+            throw new BusinessRuleException('La visita ya está firmada. Para volver a firmarla, reábrela indicando el motivo.');
+        }
         DB::connection('dynamic')->transaction(fn () => VeolabCollections::update($clave[1], $clave[2], $clave[3], $campos, $ctx['actor']));
 
         // La firma dibujada: PNG en base64 (también como data URL); vacía, la borra
@@ -759,6 +777,45 @@ class VeolabWebMuestreo
             // Con `firmada` en la petición se respeta esa hora; si no, la de ahora
             VeolabCollections::setSignature($clave[1], $clave[2], $clave[3], $png, $ctx['actor'], isset($campos['firmada']));
         }
+        if ($firma && ! $yaEsta && VeolabMuestreoAcreditado::activo($ctx['delegacion'])) {
+            VeolabMuestreoAcreditado::registrar($ctx, VeolabMuestreoAcreditado::FIRMA, null, [$clave[1], $clave[2], $clave[3]], [
+                'registrada' => $campos['firmada'] ?? null, 'ahora' => ['firma' => $campos['firma'] ?? '', 'dibujada' => ! empty($datos['firma_imagen'])],
+            ]);
+        }
+
+        return true;
+    }
+
+    /**
+     * Reabre una visita firmada, con motivo, para corregir sus tomas o volver a firmarla: se quita la
+     * firma (la anterior queda en el acta ya guardada y en el registro). Solo si el laboratorio bloquea
+     * las visitas firmadas. Null si no existe o no la ve.
+     *
+     * @throws BusinessRuleException
+     */
+    public static function reabrirVisita(array $ctx, string $id, string $motivo): ?bool
+    {
+        $clave = self::claveVisita($id);
+        if ($clave === null || $clave[0] !== 'R' || ! $ctx['escribe']) {
+            return null;
+        }
+        $recogida = VeolabCollections::find($clave[1], $clave[2], $clave[3]);
+        if ($recogida === null || ! self::puedeVer($ctx, [(string) $recogida->EMP2DEL, (int) $recogida->EMP2COD])) {
+            return null;
+        }
+        if (! VeolabMuestreoAcreditado::bloqueaFirmada() || ! VeolabMuestreoAcreditado::firmada($recogida)) {
+            throw new BusinessRuleException('La visita no está firmada: no hace falta reabrirla');
+        }
+        DB::connection('dynamic')->transaction(function () use ($ctx, $clave, $recogida, $motivo) {
+            VeolabCollections::update($clave[1], $clave[2], $clave[3], ['firma' => null, 'firmada' => null], $ctx['actor']);
+            if (VeolabCollections::signatureAvailable()) {
+                VeolabCollections::setSignature($clave[1], $clave[2], $clave[3], null, $ctx['actor']);
+            }
+            VeolabMuestreoAcreditado::registrar($ctx, VeolabMuestreoAcreditado::REAPERTURA, null, [$clave[1], $clave[2], $clave[3]], [
+                'motivo' => $motivo,
+                'antes' => ['firma' => trim((string) $recogida->RCGCFIR), 'firmada' => self::fecha($recogida->RCGTFIR ?? null)],
+            ]);
+        });
 
         return true;
     }
@@ -920,6 +977,11 @@ class VeolabWebMuestreo
             'medidas' => $corregible ? self::medidasParaCorregir($op) : [],
             // Sus servicios, para pedir también los campos ligados a ellos que aún están vacíos
             'claves_servicios' => $corregible ? array_map(fn ($s) => self::id($s), self::tecnicasOperacion($op)[1]) : [],
+            'tomador' => (int) $fila->EMP2COD > 0 ? self::id([(string) $fila->EMP2DEL, (int) $fila->EMP2COD]) : null,
+            // Firmada por el cliente, si el laboratorio bloquea las visitas firmadas: hay que reabrirla
+            'firmada' => VeolabMuestreoAcreditado::bloqueaFirmada() && ($r = VeolabMuestreoAcreditado::recogidaDe($op)) !== null
+                && VeolabMuestreoAcreditado::firmada($r),
+            'historial' => VeolabMuestreoAcreditado::historial($op),
         ] + self::datosDeLaToma($op, VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM'));
     }
 
@@ -942,7 +1004,11 @@ class VeolabWebMuestreo
         $db = DB::connection('dynamic');
         [$tecnicas] = self::tecnicasOperacion($op);
         $medidas = self::medidas(array_filter($tecnicas, fn ($t) => $t->TECBCAM === 'T'));
+        $equipos = VeolabMuestreoAcreditado::conEquipos() ? VeolabMuestreoAcreditado::equiposDeOperacion($op) : [];
         foreach ($medidas as &$m) {
+            if (isset($equipos[$m['id']])) {
+                $m['equipo'] = $equipos[$m['id']]['id'];
+            }
             [$del, $cod] = VeolabWebInformes::claveDe($m['id'], 2) ?? ['', ''];
             $col = self::columnaMedida((string) $del, (string) $cod);
             $valor = $col === null ? '' : trim((string) $db->table('LABCOR')->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])
@@ -980,17 +1046,82 @@ class VeolabWebMuestreo
         if (! $ctx['escribe'] || (int) $fila->OPENEST !== 0 || $fila->OPETREC === null) {
             return false;
         }
-        // Solo la fecha y hora y los campos de la toma: ni recolector, ni posición, ni estado
+        if (VeolabMuestreoAcreditado::pideMotivo() && trim((string) ($datos['motivo'] ?? '')) === '') {
+            throw new BusinessRuleException('Indica el motivo de la corrección');
+        }
+        if (VeolabMuestreoAcreditado::bloqueaFirmada() && ($recogida = VeolabMuestreoAcreditado::recogidaDe($op)) !== null
+            && VeolabMuestreoAcreditado::firmada($recogida)) {
+            throw new BusinessRuleException('La visita ya está firmada. Para corregir la toma, reábrela indicando el motivo.');
+        }
+        $registra = VeolabMuestreoAcreditado::activo($ctx['delegacion']);
+        $antes = $registra ? self::resumenToma($ctx, $id, $idioma) : [];
+        // Solo la fecha y hora y los campos de la toma: ni posición, ni estado; quién la tomó, si se cambia
         $completa = self::datosOperacion($ctx, ['uuid' => ''] + $datos, $idioma, [(string) $fila->EMP2DEL, (int) $fila->EMP2COD]);
-        $operacion = array_intersect_key($completa, array_flip(array_merge(['fecha_recogida', 'autodefinibles'], array_values(self::CAMPOS_FIJOS))));
+        $tomador = self::tomador($ctx, $datos);
+        $operacion = array_intersect_key($completa, array_flip(array_merge(['fecha_recogida', 'autodefinibles'], array_values(self::CAMPOS_FIJOS),
+            $tomador === null ? [] : ['empleado_recolector_delegacion', 'empleado_recolector_codigo'])));
         self::conOperaciones($ctx, fn ($c) => $c->update(self::peticion('PUT',
             ['delegacion' => $op[0], 'serie' => $op[1], 'codigo' => $op[2]], $operacion)), $op);
-        if (array_key_exists('medidas', $datos)) {
-            $fila->OPETREC = $operacion['fecha_recogida'];
-            self::guardarMedidas($ctx, '', $datos, false, $fila);
+        self::$avisos = [];
+        try {
+            if (array_key_exists('medidas', $datos) || ! empty($datos['equipos'])) {
+                $fila->OPETREC = $operacion['fecha_recogida'];
+                [$fila->EMP2DEL, $fila->EMP2COD] = $tomador ?? [$fila->EMP2DEL, $fila->EMP2COD];
+                self::guardarMedidas($ctx, '', $datos, false, $fila);
+            }
+        } finally {
+            // También si las medidas se rechazan: lo demás ya está cambiado
+            self::$avisos = VeolabMuestreoAcreditado::anotarProcedimiento($ctx['delegacion'], $fila,
+                array_key_exists('procedimiento', $datos) ? (string) $datos['procedimiento'] : null, []);
+            if ($registra) {
+                $ahora = self::resumenToma($ctx, $id, $idioma);
+                $cambian = array_filter(array_unique(array_merge(array_keys($antes), array_keys($ahora))),
+                    fn ($k) => ($antes[$k] ?? null) !== ($ahora[$k] ?? null));
+                if ($cambian !== []) {
+                    VeolabMuestreoAcreditado::registrar($ctx, VeolabMuestreoAcreditado::CORRECCION, $op, null, [
+                        'registrada' => $datos['registrada'] ?? null, 'motivo' => $datos['motivo'] ?? null,
+                        'antes' => array_intersect_key($antes, array_flip($cambian)), 'ahora' => array_intersect_key($ahora, array_flip($cambian)),
+                    ]);
+                }
+            }
         }
 
         return true;
+    }
+
+    /**
+     * Lo anotado en una toma, para guardar qué cambia al corregirla: nombre => valor. Lo que no es un
+     * campo del laboratorio va con @ y la web le pone su nombre.
+     */
+    private static function resumenToma(array $ctx, string $id, int $idioma): array
+    {
+        $toma = self::tomaDeMuestra($ctx, $id, $idioma);
+        if ($toma === null) {
+            return [];
+        }
+        $p = $toma['procedimiento'] ?? null;
+        $resumen = array_filter([
+            '@tomada' => $toma['tomada'], '@tomador' => $toma['recolector'],
+            '@procedimiento' => $p === null ? null : implode(' · ', array_filter([$p['nombre'], $p['metodo']])),
+            '@acreditada' => $p === null ? null : ($p['acreditado'] ? 'T' : 'F'),
+        ], fn ($v) => $v !== null);
+        foreach ($toma['campos'] as $c) {
+            $resumen[$c['nombre']] = $c['valor'];
+        }
+        foreach ($toma['medido'] as $m) {
+            $resumen[$m['nombre']] = trim($m['valor'].' '.$m['unidad']).(isset($m['equipo']) ? ' · '.$m['equipo'] : '');
+        }
+
+        return $resumen;
+    }
+
+    /** Quién tomó la muestra (`tomador`), si lo indica quien organiza y es un empleado que puede ver; si no, null. */
+    private static function tomador(array $ctx, array $datos): ?array
+    {
+        $clave = $ctx['organiza'] && ! empty($datos['tomador']) ? self::decodificar((string) $datos['tomador']) : null;
+
+        return is_array($clave) && count($clave) === 2 && is_string($clave[0]) && is_int($clave[1]) && self::deSuDelegacion($ctx, $clave[0])
+            && DB::connection('dynamic')->table('GRHEMP')->where('DEL3COD', $clave[0])->where('EMP1COD', $clave[1])->exists() ? $clave : null;
     }
 
     /** Un acta guardada de la visita (su fila de DOCFAT), si el usuario ve la visita. */
@@ -1091,6 +1222,11 @@ class VeolabWebMuestreo
             }
             if ($respuesta->getStatusCode() >= 300) {
                 throw new BusinessRuleException($nombre.': '.(json_decode((string) $respuesta->getContent(), true)['message'] ?? 'no se ha podido guardar'));
+            }
+            if ($extension === 'pdf' && VeolabMuestreoAcreditado::activo($ctx['delegacion'])) {
+                VeolabMuestreoAcreditado::registrar($ctx, VeolabMuestreoAcreditado::ACTA, null,
+                    [$vinculo['delegacion'], $vinculo['recogida_serie'], $vinculo['recogida_codigo']],
+                    ['uuid' => $datos['uuid'], 'registrada' => $datos['tomada'], 'ahora' => ['documento' => $nombre], 'huella' => hash('sha256', $binario)]);
             }
 
             return $nombre;
@@ -1226,10 +1362,12 @@ class VeolabWebMuestreo
     public static function tomar(array $ctx, string $id, array $datos, int $idioma): ?string
     {
         self::$avisos = [];
+        self::$sinGrabar = [];
         $codigo = self::conUuid((string) $datos['uuid'], fn () => self::tomarSinBloqueo($ctx, $id, $datos, $idioma));
         if ($codigo !== null) {
             self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
             self::posicionAlPunto($ctx, (string) $datos['uuid'], $datos);
+            self::registrarToma($ctx, (string) $datos['uuid'], $datos);
         }
 
         return $codigo;
@@ -1238,9 +1376,35 @@ class VeolabWebMuestreo
     /** Avisos de la última toma (etiquetas que no se han podido ligar): la toma se guarda igual. */
     private static array $avisos = [];
 
+    /** Medidas de la última toma que no se pudieron grabar (nombre => valor): se conservan en el registro. */
+    private static array $sinGrabar = [];
+
     public static function avisos(): array
     {
         return self::$avisos;
+    }
+
+    /**
+     * Muestreo acreditado: el procedimiento de la toma (el elegido o, si el dispositivo no lo envía, el
+     * que propone su servicio) y su fila en el registro. Una vez por toma: los reintentos no lo repiten.
+     */
+    private static function registrarToma(array $ctx, string $uuid, array $datos): void
+    {
+        $activo = VeolabMuestreoAcreditado::activo($ctx['delegacion']);
+        if ((! $activo && self::$sinGrabar === []) || VeolabMuestreoAcreditado::registrado($uuid)) {
+            return;
+        }
+        $op = DB::connection('dynamic')->table('LABOPE')->where('OPECUUI', $uuid)->first(['DEL3COD', 'OPE1SER', 'OPE1COD', 'OPETREC']);
+        if ($op === null) {
+            return;
+        }
+        $clave = [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD];
+        array_push(self::$avisos, ...VeolabMuestreoAcreditado::anotarProcedimiento($ctx['delegacion'], $op,
+            array_key_exists('procedimiento', $datos) ? (string) $datos['procedimiento'] : null, self::tecnicasOperacion($clave)[1]));
+        VeolabMuestreoAcreditado::registrar($ctx, VeolabMuestreoAcreditado::TOMA, $clave, null, [
+            'uuid' => $uuid, 'registrada' => $datos['registrada'] ?? null, 'hora_editada' => $datos['hora_editada'] ?? false,
+            'ahora' => array_filter(['tomada' => self::fecha($op->OPETREC), 'avisos' => self::$avisos, 'sin_grabar' => self::$sinGrabar]),
+        ]);
     }
 
     /**
@@ -1327,10 +1491,12 @@ class VeolabWebMuestreo
     public static function nuevaToma(array $ctx, array $datos, int $idioma): ?string
     {
         self::$avisos = [];
+        self::$sinGrabar = [];
         $codigo = self::conUuid((string) $datos['uuid'], fn () => self::nuevaTomaSinBloqueo($ctx, $datos, $idioma));
         if ($codigo !== null) {
             self::ligarEtiquetas($ctx, (string) $datos['uuid'], $datos);
             self::posicionAlPunto($ctx, (string) $datos['uuid'], $datos);
+            self::registrarToma($ctx, (string) $datos['uuid'], $datos);
         }
 
         return $codigo;
@@ -1615,7 +1781,7 @@ class VeolabWebMuestreo
         ];
         // Solo el empleado: `recolector` (OPECREC) es para quien no es del laboratorio (transporte,
         // cliente...) y con texto el informe lleva la nota de recolectores externos (CONCNRE)
-        $recolector = $recolector !== null && (int) $recolector[1] > 0 ? $recolector : $ctx['empleado'];
+        $recolector = self::tomador($ctx, $datos) ?? ($recolector !== null && (int) $recolector[1] > 0 ? $recolector : $ctx['empleado']);
         if ($recolector !== null) {
             $operacion['empleado_recolector_delegacion'] = $recolector[0];
             $operacion['empleado_recolector_codigo'] = $recolector[1];
@@ -1653,8 +1819,9 @@ class VeolabWebMuestreo
      * medida es la primera columna editable de la técnica, sin fórmula. De las tomadas, para el acta
      * de la visita: cuándo se tomaron (OPETREC) y lo que se midió en campo (`medido`).
      */
-    private static function conMedidas(array $muestras): array
+    private static function conMedidas(array $ctx, array $muestras): array
     {
+        $conProcedimiento = VeolabMuestreoAcreditado::conProcedimiento($ctx['delegacion']);
         $hayInSitu = VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM');
         foreach ($muestras as &$m) {
             $m['medidas'] = [];
@@ -1662,6 +1829,10 @@ class VeolabWebMuestreo
             if ($m['estado'] === self::TOMADA && ($clave = self::claveMuestra($m['id'])) !== null
                 && ($op = self::operacionDeMuestra($clave)) !== null) {
                 $m += self::datosDeLaToma($op, $hayInSitu);
+                if ($m['tipo'] === 'no_programada') {
+                    // Sin análisis previstos, lo medido va en los campos de la toma
+                    $m['campos_medidos'] = (object) self::camposMedidos($op);
+                }
             }
             if ($m['estado'] !== self::PENDIENTE || ($clave = self::claveMuestra($m['id'])) === null) {
                 continue;
@@ -1669,6 +1840,11 @@ class VeolabWebMuestreo
             $op = self::operacionDeMuestra($clave);
             [$tecnicas, $servicios] = $op !== null ? self::tecnicasOperacion($op) : self::tecnicasPlanificacion($clave[1], $clave[2]);
             $m['claves_servicios'] = array_map(fn ($s) => self::id($s), $servicios);
+            if ($conProcedimiento) {
+                // El que ya tenga la operación (puesto en el laboratorio) o el que proponen sus servicios
+                $m['procedimiento_propuesto'] = ($op === null ? null : VeolabMuestreoAcreditado::deOperacion($op)['id'] ?? null)
+                    ?? VeolabMuestreoAcreditado::propuesto($servicios);
+            }
             if ($hayInSitu) {
                 $m['medidas'] = self::medidas(array_filter($tecnicas, fn ($t) => $t->TECBCAM === 'T'));
             }
@@ -1724,13 +1900,35 @@ class VeolabWebMuestreo
         return $op === null ? null : [(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD];
     }
 
+    /** Campos de la toma que son medidas, con valor (id del campo => valor): temperatura, pH… y los numéricos del laboratorio. */
+    private static function camposMedidos(array $op): array
+    {
+        $columnas = array_values(array_filter(self::MEDIDAS_FIJAS, fn ($c) => VeolabEsquema::tieneColumna('LABOPE', $c)));
+        $fila = $columnas === [] ? null : DB::connection('dynamic')->table('LABOPE')
+            ->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])->first($columnas);
+        $medidos = [];
+        foreach ($columnas as $c) {
+            $medidos['F:'.$c] = trim((string) ($fila->{$c} ?? ''));
+        }
+        foreach (VeolabEsquema::tieneTabla('LABOYA') ? VeolabCustomFields::stored('LABOPE', $op, $op[0]) : [] as $valor) {
+            if ($valor['def']->AUTCTDD === 'N') {
+                $medidos['A:'.trim((string) $valor['def']->AUTCNOM)] = trim((string) $valor['value']);
+            }
+        }
+
+        return array_filter($medidos, fn ($v) => $v !== '');
+    }
+
     /** Cuándo se tomó la muestra y lo medido en campo (nombre, unidad, valor), para el acta. */
     private static function datosDeLaToma(array $op, bool $hayInSitu): array
     {
         $db = DB::connection('dynamic');
-        $tomada = $db->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])->value('OPETREC');
+        $fila = $db->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])
+            ->first(['OPETREC', 'EMP2DEL', 'EMP2COD']);
         $medido = [];
+        $procedimiento = VeolabMuestreoAcreditado::deOperacion($op);
         if ($hayInSitu) {
+            $equipos = VeolabMuestreoAcreditado::equiposDeOperacion($op);
             [$tecnicas] = self::tecnicasOperacion($op);
             foreach ($tecnicas as $t) {
                 if ($t->TECBCAM !== 'T' || ($col = self::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD)) === null) {
@@ -1739,12 +1937,17 @@ class VeolabWebMuestreo
                 $valor = trim((string) $db->table('LABCOR')->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])->where('OPE3COD', $op[2])
                     ->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD)->where('COR1COD', $col->COT1COD)->value('CORCVAL'));
                 if ($valor !== '') {
-                    $medido[] = ['nombre' => trim((string) $t->TECCNOM), 'unidad' => trim((string) ($t->TECCUNI ?? '')) ?: null, 'valor' => $valor];
+                    $equipo = $equipos[self::id([(string) $t->TEC3DEL, (string) $t->TEC3COD])]['nombre'] ?? null;
+                    $medido[] = ['nombre' => trim((string) $t->TECCNOM), 'unidad' => trim((string) ($t->TECCUNI ?? '')) ?: null, 'valor' => $valor]
+                        + ($equipo === null ? [] : ['equipo' => $equipo]);
                 }
             }
         }
 
-        return ['tomada' => self::fecha($tomada), 'medido' => $medido];
+        return ['tomada' => self::fecha($fila->OPETREC ?? null), 'medido' => $medido] + ($procedimiento === null ? [] : [
+            'procedimiento' => $procedimiento,
+            'muestreador' => (int) ($fila->EMP2COD ?? 0) > 0 ? self::empleado([(string) $fila->EMP2DEL, (int) $fila->EMP2COD])['nombre'] : null,
+        ]);
     }
 
     /** Técnicas (con su marca de campo) y servicios de una operación. */
@@ -1781,6 +1984,7 @@ class VeolabWebMuestreo
     private static function medidas(array $tecnicas): array
     {
         $out = [];
+        $conEquipos = VeolabMuestreoAcreditado::conEquipos();
         foreach ($tecnicas as $t) {
             $col = self::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD);
             if ($col === null) {
@@ -1797,7 +2001,7 @@ class VeolabWebMuestreo
                     'N' => 'numero', 'F' => 'fecha', 'H' => 'hora', 'C' => 'casilla', default => $opciones !== [] ? 'lista' : 'texto'
                 },
                 'opciones' => $opciones,
-            ];
+            ] + ($conEquipos ? ['equipos' => VeolabMuestreoAcreditado::equipos((string) $t->TEC3DEL, (string) $t->TEC3COD)] : []);
         }
 
         return $out;
@@ -1825,7 +2029,8 @@ class VeolabWebMuestreo
         // Al corregir ($op dado) se envían todas: una vacía borra lo medido
         $medidas = array_filter((array) ($datos['medidas'] ?? []), fn ($v) => ($v === null && $op !== null)
             || (is_string($v) && ($op !== null || trim($v) !== '')));
-        if ($medidas === [] || ! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
+        $equipos = (array) ($datos['equipos'] ?? []);
+        if (($medidas === [] && $equipos === []) || ! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
             return;
         }
         $db = DB::connection('dynamic');
@@ -1842,6 +2047,11 @@ class VeolabWebMuestreo
         }
         $cuando = $op->OPETREC !== null ? substr((string) $op->OPETREC, 0, 19)
             : (new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H:i:s');
+        // El equipo de cada medida, antes que los valores: es el que cuenta para saber si estaba vencido
+        // (en un reintento de algo ya registrado, no: puede haberse corregido después)
+        if ($equipos !== [] && ! ($soloVacias && VeolabMuestreoAcreditado::registrado($uuid))) {
+            VeolabMuestreoAcreditado::anotarEquipos($op, $deCampo, $equipos);
+        }
         $lineas = [];
         foreach ($medidas as $id => $valor) {
             $t = $deCampo[$id] ?? null;   // un parámetro quitado de la muestra después de descargarla: se ignora
@@ -1893,6 +2103,15 @@ class VeolabWebMuestreo
             self::guardarMedidas($ctx, $uuid, $datos, $soloVacias);
         } catch (BusinessRuleException $e) {
             self::$avisos[] = $e->getMessage();
+            // Lo medido no se pierde: con el registro de muestreo (Veolab 3.2) queda en «Ver toma»
+            foreach ((array) ($datos['medidas'] ?? []) as $id => $valor) {
+                $tec = is_string($valor) && trim($valor) !== '' ? VeolabWebInformes::claveDe((string) $id, 2) : null;
+                if ($tec !== null) {
+                    $nombre = trim((string) DB::connection('dynamic')->table('LABTEC')->where('DEL3COD', (string) $tec[0])
+                        ->where('TEC1COD', (string) $tec[1])->value('TECCNOM'));
+                    self::$sinGrabar[$nombre ?: (string) $tec[1]] = trim($valor);
+                }
+            }
         }
     }
 
