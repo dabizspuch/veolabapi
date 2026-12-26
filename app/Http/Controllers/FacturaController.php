@@ -555,8 +555,14 @@ class FacturaController extends BaseController
             }
         }
 
-        return $this->paidRules($data, $current) + [
-            '_lineas' => null, '_operaciones' => null, '_nuevo' => false, '_definitiva' => true, '_archivar' => false,
+        $data = $this->paidRules($data, $current);
+        // Marcarla enviada, cobrada o contabilizada archiva sus operaciones según LABCON.CONCARC (24-12-2026).
+        // Solo en Veolab 3: el 2.4 no archiva al marcar (decidido el 26-12-2026)
+        $value = fn (string $param) => array_key_exists($param, $data) ? $data[$param] : $current->{$this->mapping[$param]};
+
+        return $data + [
+            '_lineas' => null, '_operaciones' => null, '_nuevo' => false, '_definitiva' => true,
+            '_archivar' => VeolabVersion::isV3() && $this->archivesOnSave($value),
             '_contrato' => null, '_verifactu' => null,
         ];
     }
@@ -973,6 +979,7 @@ class FacturaController extends BaseController
             $operations = ['FAC2SER' => $newSer, 'FAC2COD' => $newCod, 'OPEBFAC' => 'T', 'OPEBFAB' => 'T'];
             if ((string) $db->table('LABCON')->where('CON1COD', 1)->value('CONCARC') === 'F') {
                 $operations['OPENEST'] = 7;
+                $operations['OPEDARC'] = self::archiveDate();   // como FAC_EmitirFactura (24-12-2026)
             }
             $db->table('LABOPE')->where('FAC2DEL', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)->update($operations);
             $db->table('DOCFAT')->where('DEL3COD', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)
@@ -1042,6 +1049,13 @@ class FacturaController extends BaseController
             if (! $data['_nuevo']) {
                 VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, $this->table, $row, 'LABOPE');
             }
+        } elseif (VeolabVersion::isV3() && $data['_archivar'] && $data['_definitiva'] && ! $data['_nuevo']
+            && in_array((string) $db->table('LABCON')->where('CON1COD', 1)->value('CONCARC'), ['E', 'C', 'T'], true)) {
+            // FichaFactura.Grabar y Facturas (ArchivarAlMarcar): la factura emitida marcada enviada, cobrada o
+            // contabilizada archiva sus operaciones validadas o enviadas, aunque no cambien (24-12-2026)
+            $db->table('LABOPE')->where('FAC2DEL', $invoice[0])->where('FAC2SER', $invoice[1])->where('FAC2COD', $invoice[2])
+                ->whereIn('OPENEST', [5, 6])
+                ->update(['OPENEST' => 7, 'OPEDARC' => self::archiveDate()]);
         }
 
         // FAC_ActualizarFacturacionContrato (contrato sin periodicidad).
@@ -1085,6 +1099,7 @@ class FacturaController extends BaseController
             : ['FAC2DEL' => $del, 'FAC2SER' => $ser, 'FAC2COD' => $cod, 'OPEBPRE' => 'T', 'OPEBFAC' => 'F', 'OPEBFAB' => 'T'];
         if ($archive) {
             $link['OPENEST'] = 7;
+            $link['OPEDARC'] = self::archiveDate();   // como FichaFactura.Grabar, sin filtro de estado (24-12-2026)
         }
         foreach ($operations as [$opDel, $opSer, $opCod]) {
             $db->table('LABOPE')->where('DEL3COD', $opDel)->where('OPE1SER', $opSer)->where('OPE1COD', $opCod)->update($link);
@@ -1098,8 +1113,15 @@ class FacturaController extends BaseController
         [$del, $ser, $cod] = $invoice;
         $ofInvoice = fn () => $db->table('LABOPE')->where('FAC2DEL', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)->where('OPENEST', 7);
 
-        $ofInvoice()->whereNull('OPEDENV')->update(['OPENEST' => 5]);
-        $ofInvoice()->whereNotNull('OPEDENV')->update(['OPENEST' => 6]);
+        // Como Veolab, al desarchivar se quita la fecha de archivo (24-12-2026)
+        $ofInvoice()->whereNull('OPEDENV')->update(['OPENEST' => 5, 'OPEDARC' => null]);
+        $ofInvoice()->whereNotNull('OPEDENV')->update(['OPENEST' => 6, 'OPEDARC' => null]);
+    }
+
+    /** Fecha de archivo de las operaciones: hoy según el servidor de BD (DBS_ObtenFechaServidor). */
+    private static function archiveDate(): string
+    {
+        return DB::connection('dynamic')->selectOne('SELECT CURDATE() AS d')->d.' 00:00:00';
     }
 
     private function storedOperations(array $invoice): array

@@ -21,16 +21,22 @@ class VeolabAgenda
     /**
      * Avisos (tipo A) de las fechas del evento, desde $from si se indica, para
      * el dueño y los asistentes: uno al inicio y otro antes según
-     * AGENAVI/AGECAVI. Los avisos anteriores a $from no se crean.
+     * AGENAVI/AGECAVI. Los avisos anteriores a $from no se crean. Con
+     * $recipients ([[delegación, usuario], ...]) los avisos son solo para
+     * ellos (eventos de planificación, 24-12-2026).
      */
-    public static function createWarnings(object $event, ?string $from): void
+    public static function createWarnings(object $event, ?string $from, ?array $recipients = null): void
     {
         $db = DB::connection('dynamic');
         [$del, $usu, $cod] = [(string) $event->USU3DEL, (string) $event->USU3COD, (int) $event->AGE1COD];
 
-        $users = [[$del, $usu]];
-        foreach ($db->table('AGEASI')->where('USU3DEL', $del)->where('USU3COD', $usu)->where('AGE3COD', $cod)->get() as $a) {
-            $users[] = [(string) $a->USA3DEL, (string) $a->USA3COD];
+        if ($recipients !== null) {
+            $users = $recipients;
+        } else {
+            $users = [[$del, $usu]];
+            foreach ($db->table('AGEASI')->where('USU3DEL', $del)->where('USU3COD', $usu)->where('AGE3COD', $cod)->get() as $a) {
+                $users[] = [(string) $a->USA3DEL, (string) $a->USA3COD];
+            }
         }
         $dates = $db->table('AGEFEC')->where('USU3DEL', $del)->where('USU3COD', $usu)->where('AGE3COD', $cod)
             ->whereNotNull('FECTINI')
@@ -72,7 +78,8 @@ class VeolabAgenda
     /**
      * Equipo o serie dados de baja (LAB_CerrarPlanificacionesBaja): sus
      * planificaciones abiertas terminan hoy, sus fechas pendientes futuras se
-     * anulan (no se borran, por los códigos de barras) y se rehacen los avisos.
+     * anulan (no se borran, por los códigos de barras) y salen de su recogida
+     * (24-12-2026), y se rehacen los avisos.
      * $where: condiciones sobre LABPLO (columna => valor). Dentro de la
      * transacción de quien llama.
      */
@@ -81,15 +88,18 @@ class VeolabAgenda
         $db = DB::connection('dynamic');
         $today = (string) $db->selectOne('SELECT CURDATE() AS d')->d;
         $tomorrow = date('Y-m-d', strtotime($today.' +1 day'));
+        $v3 = VeolabVersion::isV3();
         $plans = $db->table('LABPLO')->where($where)
             ->where(fn ($q) => $q->whereNull('PLODFIN')->orWhere('PLODFIN', '>', $today))
             ->get(['DEL3COD', 'PLO1COD', 'PLOBAVI']);
         foreach ($plans as $plan) {
             $db->table('LABPLO')->where('DEL3COD', $plan->DEL3COD)->where('PLO1COD', $plan->PLO1COD)->update(['PLODFIN' => $today]);
-            $db->table('LABFEP')->where('PLO3DEL', $plan->DEL3COD)->where('PLO3COD', $plan->PLO1COD)
+            // Las ya anuladas (FEPCEST = 'N') no se tocan; las demás salen también de su recogida, que
+            // se elimina si se queda vacía, como LAB_AnularFechasSacandoDeRecogida (24-12-2026)
+            VeolabPlanningDates::annulLeavingCollection(fn ($f) => $f->where('PLO3DEL', $plan->DEL3COD)->where('PLO3COD', $plan->PLO1COD)
                 ->where(fn ($q) => $q->whereNull('FEPBCOM')->orWhere('FEPBCOM', 'F'))
-                ->where('FEPTINI', '>=', $tomorrow)
-                ->update(['FEPTINI' => null]);
+                ->when($v3, fn ($q) => $q->where(fn ($w) => $w->whereNull('FEPCEST')->orWhere('FEPCEST', '<>', 'N')))
+                ->where('FEPTINI', '>=', $tomorrow));
             if ($plan->PLOBAVI === 'T') {
                 self::syncPlanning((string) $plan->DEL3COD, (int) $plan->PLO1COD);
             }
@@ -101,12 +111,14 @@ class VeolabAgenda
      * AGE_CrearEventoCalendarioPlanificacion: se borra el anterior y se crea
      * uno para los usuarios con acceso a planificaciones (función LAB_PLA)
      * y los analistas de sus técnicas (LABPYT), si no tienen cliente o es el
-     * de la planificación. El primero (por delegación y código) es el dueño
-     * y el resto asistentes. Fechas: las de la planificación desde hoy, sin
-     * fecha de fin. Sin usuarios no se crea nada.
+     * de la planificación. El dueño es el primer usuario con acceso que no es
+     * de tipo cliente ni está de baja (si no hay, el primer analista válido o
+     * el primero que haya) y el resto asistentes. Los avisos son solo para los
+     * analistas válidos o, si no hay ninguno, para el dueño (24-12-2026).
+     * Fechas: las de la planificación desde hoy, sin fecha de fin. Sin
+     * usuarios no se crea nada.
      *
-     * Diferencias con Veolab: avisos también para los asistentes (como los
-     * eventos de agenda) y contador de fechas por usuario (como FichaCalendario).
+     * Diferencia con Veolab: contador de fechas por usuario (como FichaCalendario).
      */
     public static function syncPlanning(string $del, int $cod): void
     {
@@ -123,11 +135,12 @@ class VeolabAgenda
             return;
         }
 
-        $users = self::planningUsers($plan);
-        if (! $users) {
+        // Dueño, asistentes (el resto) y destinatarios de los avisos (24-12-2026)
+        [$owner, $users, $notify] = self::planningUsers($plan);
+        if ($owner === null) {
             return;
         }
-        [$oDel, $oUsu] = array_shift($users);
+        [$oDel, $oUsu] = $owner;
 
         $subject = trim('Planificación '.VeolabCodes::format('LABPLO', (string) $cod, $del).' '.($plan->CLICNOM ?? ''));
         do {
@@ -167,20 +180,33 @@ class VeolabAgenda
 
         // Avisos que no han vencido (Veolab los recrea al ampliar las periodicidades).
         $event = $db->table('AGEAGE')->where('USU3DEL', $oDel)->where('USU3COD', $oUsu)->where('AGE1COD', $code)->first();
-        self::createWarnings($event, (string) $db->selectOne('SELECT NOW() AS n')->n);
+        self::createWarnings($event, (string) $db->selectOne('SELECT NOW() AS n')->n, $notify);
     }
 
-    /** Usuarios del evento de la planificación, sin repetir, el dueño primero. */
+    /**
+     * Usuarios del evento de la planificación, como AGE_CrearEventoCalendarioPlanificacion
+     * (24-12-2026): [dueño, asistentes, destinatarios de los avisos], cada uno [delegación,
+     * usuario]. Válido = ni de tipo cliente (USUNTIP 1) ni de baja (USUBBAJ T). Dueño: el primer
+     * usuario válido con acceso; si no hay, el primer analista válido o el primero que haya.
+     * Avisos: los analistas válidos o, si no hay, el dueño. Sin usuarios, dueño null.
+     */
     private static function planningUsers(object $plan): array
     {
         $db = DB::connection('dynamic');
+        $type = VeolabEsquema::tieneColumna('ACCUSU', 'USUNTIP') ? ['ACCUSU.USUNTIP'] : [];
+        $valid = fn ($u) => (int) ($u->USUNTIP ?? 0) !== 1 && (string) ($u->USUBBAJ ?? '') !== 'T';
+        $sameClient = function ($u) use ($plan) {
+            $client = (string) $u->CLI2COD;
+
+            return $client === '' || ((string) $u->CLI2DEL === (string) $plan->CLI2DEL && $client === (string) $plan->CLI2COD);
+        };
         $byProfile = $db->table('ACCUSU')
             ->join('ACCPYF', function ($join) {
                 $join->on('ACCPYF.DEL3COD', '=', 'ACCUSU.PER2DEL')->on('ACCPYF.PER3COD', '=', 'ACCUSU.PER2COD');
             })
             ->where('ACCPYF.FUN3COD', 'LAB_PLA')
             ->orderBy('ACCUSU.DEL3COD')->orderBy('ACCUSU.USU1COD')
-            ->get(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD', 'ACCUSU.CLI2DEL', 'ACCUSU.CLI2COD']);
+            ->get(array_merge(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD', 'ACCUSU.CLI2DEL', 'ACCUSU.CLI2COD', 'ACCUSU.USUBBAJ'], $type));
         $analysts = $db->table('LABPYT')
             ->join('ACCUSU', function ($join) {
                 $join->on('ACCUSU.EMP2DEL', '=', 'LABPYT.EMP2DEL')->on('ACCUSU.EMP2COD', '=', 'LABPYT.EMP2COD');
@@ -188,18 +214,42 @@ class VeolabAgenda
             ->where('LABPYT.PLO3DEL', $plan->DEL3COD)->where('LABPYT.PLO3COD', $plan->PLO1COD)
             ->where('LABPYT.EMP2COD', '<>', 0)
             ->orderBy('ACCUSU.DEL3COD')->orderBy('ACCUSU.USU1COD')
-            ->get(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD', 'ACCUSU.CLI2DEL', 'ACCUSU.CLI2COD']);
+            ->get(array_merge(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD', 'ACCUSU.CLI2DEL', 'ACCUSU.CLI2COD', 'ACCUSU.USUBBAJ'], $type));
 
         $users = [];
-        foreach ($byProfile->concat($analysts) as $u) {
-            $client = (string) $u->CLI2COD;
-            if ($client !== '' && ((string) $u->CLI2DEL !== (string) $plan->CLI2DEL || $client !== (string) $plan->CLI2COD)) {
+        $notify = [];
+        $ownerKey = null;
+        foreach ($byProfile as $u) {
+            if (! $sameClient($u)) {
                 continue;
             }
-            $users[$u->DEL3COD."\x1B".$u->USU1COD] ??= [(string) $u->DEL3COD, (string) $u->USU1COD];
+            $key = $u->DEL3COD."\x1B".$u->USU1COD;
+            $users[$key] ??= [(string) $u->DEL3COD, (string) $u->USU1COD];
+            if ($ownerKey === null && $valid($u)) {
+                $ownerKey = $key;
+            }
         }
+        foreach ($analysts as $u) {
+            if (! $sameClient($u)) {
+                continue;
+            }
+            $key = $u->DEL3COD."\x1B".$u->USU1COD;
+            $users[$key] ??= [(string) $u->DEL3COD, (string) $u->USU1COD];
+            if ($valid($u)) {
+                $notify[$key] ??= $users[$key];
+            }
+        }
+        if (! $users) {
+            return [null, [], []];
+        }
+        $ownerKey ??= $notify ? array_key_first($notify) : array_key_first($users);
+        $owner = $users[$ownerKey];
+        if (! $notify) {
+            $notify[$ownerKey] = $owner;
+        }
+        unset($users[$ownerKey]);
 
-        return array_values($users);
+        return [$owner, array_values($users), array_values($notify)];
     }
 
     /** Borra los eventos de agenda de la planificación con sus fechas, asistentes y avisos. */

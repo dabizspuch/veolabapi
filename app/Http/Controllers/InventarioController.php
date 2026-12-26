@@ -8,6 +8,7 @@ use App\Support\VeolabAgenda;
 use App\Support\VeolabCodes;
 use App\Support\VeolabDocuments;
 use App\Support\VeolabMetrology;
+use App\Support\VeolabPurchases;
 use App\Support\VeolabQuality;
 use App\Support\VeolabStock;
 use App\Support\VeolabVersion;
@@ -30,9 +31,10 @@ use Illuminate\Support\Facades\Validator;
  *  - Modificación: cambiar las existencias genera un movimiento de ajuste;
  *    dar de baja (estado B o fecha de baja) uno de baja con la cantidad en
  *    negativo; reactivar, uno de ajuste con la cantidad.
- *  - Borrado: no si la usa una operación o es materia prima de otra serie
- *    (se puede dar de baja); borra sus movimientos y materias, y sus
- *    documentos van a la papelera.
+ *  - Borrado: no si la usa una operación o una planificación o es materia
+ *    prima de otra serie (se puede dar de baja); borra sus movimientos y
+ *    materias, y sus documentos van a la papelera. Si la creó una entrega,
+ *    descuenta lo recibido del pedido y quita su línea de la entrega.
  */
 class InventarioController extends BaseController
 {
@@ -121,6 +123,9 @@ class InventarioController extends BaseController
     /** Fila anterior (modificación) y si es un alta, para después de grabar. */
     private ?object $before = null;
     private bool $creating = false;
+
+    /** Entrega que creó la serie que se elimina [delegación, código], leída antes de borrarla (24-12-2026). */
+    private ?array $deletedDelivery = null;
 
     protected function rules(): array
     {
@@ -225,9 +230,10 @@ class InventarioController extends BaseController
             ->lockForUpdate()->first(['PRO2DEL', 'PRO2COD']);
 
         if (($data['codigo'] ?? '') === '') {
+            // Como ALM_ObtenerSerieSiguiente: los códigos de más de 9 caracteres (lotes de fabricante) no cuentan (24-12-2026)
             $max = $db->table('ALMSEL')
                 ->where('PRD3DEL', $data['producto_delegacion'])->where('PRD3COD', $data['producto_codigo'])
-                ->max(DB::raw('CAST(SEL1COD AS DECIMAL(30,0))'));
+                ->max(DB::raw('CASE WHEN CHAR_LENGTH(SEL1COD) <= 9 THEN CAST(SEL1COD AS DECIMAL(30,0)) ELSE NULL END'));
             $data['codigo'] = (string) ((int) $max + 1);
         }
 
@@ -361,6 +367,8 @@ class InventarioController extends BaseController
             ['LABOPE', ['PRD2DEL' => $delegation, 'PRD2COD' => $keys['producto_codigo'], 'SEL2COD' => $keys['codigo']], 'alguna operación'],
             ['ALMMAT', ['PRM3DEL' => $delegation, 'PRM3COD' => $keys['producto_codigo'], 'SEM3COD' => $keys['codigo']], 'otra serie o lote como materia prima'],
             ['ALMPYS', ['PRD3DEL' => $delegation, 'PRD3COD' => $keys['producto_codigo'], 'SEL3COD' => $keys['codigo']], 'algún préstamo'],
+            // ALM_SerieBorrable: la planificación (calibración, mantenimiento) quedaba apuntando a una serie inexistente (24-12-2026)
+            ['LABPLO', ['PRD2DEL' => $delegation, 'PRD2COD' => $keys['producto_codigo'], 'SEL2COD' => $keys['codigo']], 'alguna planificación'],
         ];
         foreach ($checks as [$table, $where, $what]) {
             if ($db->table($table)->where($where)->exists()) {
@@ -377,6 +385,18 @@ class InventarioController extends BaseController
         if ($history) {
             throw new BusinessRuleException('La serie o lote no puede ser eliminada porque tiene consumos, usos o préstamos; se puede dar de baja');
         }
+
+        // Veolab 3: entrega que creó la serie (ALMSEL.ALB2*), para deshacerla en deleteRelatedRecords, donde la
+        // fila ya está borrada (24-12-2026)
+        $this->deletedDelivery = null;
+        if (VeolabVersion::isV3()) {
+            $series = $db->table('ALMSEL')
+                ->where('PRD3DEL', $delegation)->where('PRD3COD', $keys['producto_codigo'])->where('SEL1COD', $keys['codigo'])
+                ->first(['ALB2DEL', 'ALB2COD']);
+            if ($series && (int) $series->ALB2COD > 0) {
+                $this->deletedDelivery = [(string) $series->ALB2DEL, (int) $series->ALB2COD];
+            }
+        }
     }
 
     /** Como el borrado del inventario de Veolab. */
@@ -387,12 +407,47 @@ class InventarioController extends BaseController
         $product = (string) $keys['producto_codigo'];
         $lot = (string) $keys['codigo'];
 
+        $this->undoDelivery($delegation, $product, $lot);
+
         $db->table('ALMMOV')->where('PRD2DEL', $delegation)->where('PRD2COD', $product)->where('SEL2COD', $lot)->delete();
         $db->table('ALMMAT')->where('PRD3DEL', $delegation)->where('PRD3COD', $product)->where('SEL3COD', $lot)->delete();
         $db->table('DOCFAT')->where('DEL3COD', $delegation)->where('PRD2COD', $product)->where('SEL2COD', $lot)
             ->update(VeolabDocuments::trashUpdate($delegation));
 
         VeolabStock::recalculateProducts([[$delegation, $product]]);
+    }
+
+    /**
+     * ALM_DeshacerEntregaSerie y ALM_RecalcularEstadoPedidos (24-12-2026): si
+     * la serie eliminada la creó una entrega, descuenta de cada línea de
+     * pedido lo que aportó, quita su línea de la entrega (una por serie) y
+     * recalcula el estado de los pedidos. Antes el pedido seguía constando
+     * como recibido y la entrega conservaba la línea de una serie inexistente.
+     */
+    private function undoDelivery(string $delegation, string $product, string $lot): void
+    {
+        if (! $this->deletedDelivery) {
+            return;
+        }
+        [$albDel, $albCod] = $this->deletedDelivery;
+        $this->deletedDelivery = null;
+
+        $db = DB::connection('dynamic');
+        $lines = fn () => $db->table('ALMLAL')->where('ALB3DEL', $albDel)->where('ALB3COD', $albCod)
+            ->where('PRD2DEL', $delegation)->where('PRD2COD', $product)->where('SEL2COD', $lot);
+
+        $orders = [];
+        foreach ($lines()->whereNotNull('LPE2COD')->get(['LPE2DEL', 'LPE2SER', 'LPE2COD', 'LPE2LIN', 'LALNCAN']) as $row) {
+            $db->table('ALMLPE')->where('PED3DEL', (string) $row->LPE2DEL)->where('PED3SER', (string) $row->LPE2SER)
+                ->where('PED3COD', (int) $row->LPE2COD)->where('LPE1COD', (int) $row->LPE2LIN)
+                ->update(['LPENREC' => DB::raw('LPENREC - '.sprintf('%.5F', (float) $row->LALNCAN))]);
+            $orders[$row->LPE2DEL."\x1B".$row->LPE2SER."\x1B".$row->LPE2COD] = [(string) $row->LPE2DEL, (string) $row->LPE2SER, (int) $row->LPE2COD];
+        }
+        $lines()->delete();
+
+        foreach ($orders as [$orderDel, $orderSer, $orderCod]) {
+            VeolabPurchases::recalculateOrderState($orderDel, $orderSer, $orderCod);
+        }
     }
 
     // ------------------------------------------------------------------

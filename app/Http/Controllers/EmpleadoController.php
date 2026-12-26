@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabVersion;
 use Illuminate\Support\Facades\DB;
 
@@ -131,6 +132,51 @@ class EmpleadoController extends BaseController
     {
         $delegation = $keys['delegacion'] ?? '';
         $code = $keys['codigo'] ?? null;
+
+        // 24-12-2026: como BorradoFisicoPermitido de Empleados.frm, quien autorizó,
+        // aprobó, verificó o auditó (Calidad), pidió una compra, es el analista de
+        // un punto de control, sustituyó en una ausencia o figura en el control
+        // documental. Son tablas o columnas de Veolab 3 (no existen en una base
+        // 2.4): se miran por versión y solo si la base tiene la columna.
+        // (GRHPRO.EMP3 ya se comprueba más abajo.)
+        if (VeolabVersion::isV3()) {
+            $refsV3 = [
+                ['GRHAUS', 'EMP2', 'es el sustituto en alguna ausencia'],
+                ['GRHAUT', 'EMA2', 'autorizó a algún empleado para una técnica'],
+                ['CALINC', 'EMP2', 'detectó alguna incidencia de calidad'],
+                ['CALINC', 'EMA2', 'autorizó reanudar el trabajo en alguna incidencia de calidad'],
+                ['CALINC', 'EMR2', 'es responsable de alguna incidencia de calidad'],
+                ['CALINC', 'EMV2', 'es verificador de alguna incidencia de calidad'],
+                ['CALACC', 'EMP2', 'es responsable de alguna acción de calidad'],
+                ['CALACC', 'EMV2', 'es verificador de alguna acción de calidad'],
+                ['CALAUI', 'EMA2', 'es auditor jefe de alguna auditoría'],
+                ['CALRDI', 'EMA2', 'aprobó alguna revisión por la dirección'],
+                ['CALOBJ', 'EMR2', 'es responsable de algún objetivo de calidad'],
+                ['CALEAP', 'EMR2', 'revisó algún ensayo de aptitud'],
+                ['ALMPED', 'EMP2', 'está vinculado con algún pedido'],
+                ['LABRCD', 'EMP2', 'es el analista de algún punto de un gráfico de control'],
+                ['CALAUQ', 'EMP3', 'forma parte del equipo auditor de alguna auditoría'],
+                ['CALRDA', 'EMP3', 'asistió a alguna revisión por la dirección'],
+                ['CALIEM', 'EMP3', 'está implicado en alguna incidencia de calidad'],
+                ['CALAUV', 'EMP2', 'fue observado en alguna auditoría'],
+                ['DOCVER', 'EMA2', 'aprobó alguna edición de un documento'],
+                ['DOCVER', 'EMR2', 'revisó alguna edición de un documento'],
+                ['DOCFAT', 'EME2', 'elabora algún documento controlado'],
+                ['DOCFAT', 'EMR2', 'es revisor de algún documento controlado'],
+                ['DOCLEC', 'EMP3', 'tiene registrada la lectura de algún documento'],
+                ['DOCDIS', 'EMP2', 'está en la distribución de algún documento o carpeta'],
+            ];
+            foreach ($refsV3 as [$table, $prefix, $reason]) {
+                if (! VeolabEsquema::tieneColumna($table, $prefix.'COD')) {
+                    continue;
+                }
+                $used = DB::connection('dynamic')->table($table)
+                    ->where($prefix.'DEL', $delegation)->where($prefix.'COD', $code)->exists();
+                if ($used) {
+                    throw new BusinessRuleException("El empleado no puede ser eliminado porque {$reason}");
+                }
+            }
+        }
 
         // Referencias como parte de PK (EMP3*).
         $refs3 = [

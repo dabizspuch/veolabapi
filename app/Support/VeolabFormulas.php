@@ -541,7 +541,9 @@ class VeolabFormulas
                 case 'exp':
                     return $finite(exp(VeolabFormat::value($parameter(1))));
                 case 'round':
-                    // CLng del segundo parámetro; si falla se queda el anterior.
+                    // CLng del segundo parámetro; sin él o si falla, a 0 decimales: no hereda
+                    // los del round anterior de la fórmula (24-12-2026).
+                    $roundDigits = 0;
                     try {
                         $digits = VeolabFormat::toDouble($parameter(2));
                         if ($digits !== null) {

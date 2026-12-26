@@ -8,6 +8,7 @@ use App\Support\VeolabCodes;
 use App\Support\VeolabCollections;
 use App\Support\VeolabCustomFields;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabLicense;
 use App\Support\VeolabOperationServices;
 use App\Support\VeolabStock;
@@ -1080,6 +1081,11 @@ class OperacionController extends BaseController
             // SOL_LiberarMuestras: su muestra de solicitud vuelve a quedar pendiente (la solicitud conserva su estado).
             $db->table('LABSOM')->where('OPE2DEL', $del)->where('OPE2SER', $ser)->where('OPE2COD', $cod)
                 ->update(['OPE2DEL' => null, 'OPE2SER' => null, 'OPE2COD' => null]);
+            // Sus etiquetas genéricas quedan libres para ligarlas a otra operación, como en Operaciones y Recepción (24-12-2026)
+            if (VeolabEsquema::tieneTabla('LABETI')) {
+                $db->table('LABETI')->where('OPE2DEL', $del)->where('OPE2SER', $ser)->where('OPE2COD', $cod)
+                    ->update(['OPE2DEL' => null, 'OPE2SER' => null, 'OPE2COD' => null]);
+            }
         }
         foreach (['ALMMOV', 'ACCNOT'] as $table) {
             $db->table($table)->where('OPE2DEL', $del)->where('OPE2SER', $ser)->where('OPE2COD', $cod)->delete();

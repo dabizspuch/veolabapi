@@ -646,9 +646,10 @@ class EntregaController extends BaseController
                         if ($line['base'] !== '') {
                             $lot = self::unitSerie($line['base'], $k);
                         } else {
-                            // ALM_ObtenerSerieSiguiente, saltando las que otras líneas de esta entrega indican
+                            // ALM_ObtenerSerieSiguiente, saltando las que otras líneas de esta entrega indican; los
+                            // códigos de más de 9 caracteres (lotes de fabricante) no cuentan (24-12-2026)
                             $next = (int) $db->table('ALMSEL')->where('PRD3DEL', $prdDel)->where('PRD3COD', $prdCod)
-                                ->max(DB::raw('CAST(SEL1COD AS DECIMAL(30,0))')) + 1;
+                                ->max(DB::raw('CASE WHEN CHAR_LENGTH(SEL1COD) <= 9 THEN CAST(SEL1COD AS DECIMAL(30,0)) ELSE NULL END')) + 1;
                             while (isset($this->reservedSeries[$prdDel."\x1B".$prdCod."\x1B".$next])) {
                                 $next++;
                             }

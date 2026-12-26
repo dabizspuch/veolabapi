@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabAudit;
 use App\Support\VeolabCodes;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabPassword;
+use App\Support\VeolabPermissions;
 use App\Support\VeolabVersion;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -256,6 +258,22 @@ class UsuarioController extends BaseController
             }
         }
 
+        // 24-12-2026: como FichaUsuario.GestionUsuariosProtegida, si con lo que
+        // se graba deja de poder gestionar usuarios (baja, tipo cliente o
+        // perfil sin escritura en Usuarios) debe quedar otro que pueda.
+        if (! $isCreating && $before
+            && array_intersect_key($data, array_flip(['es_baja', 'tipo', 'perfil_delegacion', 'perfil_codigo']))) {
+            $inactive = ($data['es_baja'] ?? $before->USUBBAJ ?? 'F') === 'T';
+            $profileDelegation = array_key_exists('perfil_delegacion', $data)
+                ? (string) $data['perfil_delegacion'] : (string) ($before->PER2DEL ?? '');
+            $profileCode = array_key_exists('perfil_codigo', $data)
+                ? (int) $data['perfil_codigo'] : (int) ($before->PER2COD ?? 0);
+            if ($inactive || $type === self::TIPO_CLIENTE
+                || ! $this->profileManagesUsers($profileDelegation, $profileCode)) {
+                $this->protectUserManagement((string) $delegation, (string) $code);
+            }
+        }
+
         // El SID es el de la cuenta de Windows anterior: si la cuenta cambia
         // se vacía (Veolab lo vuelve a tomar al iniciar sesión con ella).
         if (array_key_exists('usuario_windows', $data)
@@ -338,6 +356,10 @@ class UsuarioController extends BaseController
         $delegation = $keys['delegacion'] ?? '';
         $code = $keys['codigo'] ?? null;
 
+        // 24-12-2026: debe quedar alguien que pueda gestionar usuarios
+        // (Usuarios.QuedanGestoresUsuarios).
+        $this->protectUserManagement((string) $delegation, (string) $code);
+
         $references = [
             ['DOCVER', 'está siendo referenciado en alguna versión de documento'],
             ['ALMMOV', 'está siendo referenciado en algún movimiento de inventario'],
@@ -351,6 +373,111 @@ class UsuarioController extends BaseController
                 throw new BusinessRuleException("El usuario no puede ser eliminado porque {$reason}");
             }
         }
+
+        // 24-12-2026: el resto de SES_UsuarioBorrable (Sesiones.bas). Son tablas
+        // de Veolab 3 (no existen en una base 2.4): se miran por versión y solo
+        // si la base tiene la columna. Prefijo USU2 = quien lo registró; USV2 y
+        // USR2 = quien verificó, decidió o es responsable.
+        if (VeolabVersion::isV3()) {
+            $referencesV3 = [
+                ['LABSOL', 'USU2', 'está siendo referenciado en alguna solicitud'],
+                ['LABBON', 'USU2', 'está siendo referenciado en algún bono'],
+                ['CLISEG', 'USU2', 'está siendo referenciado en algún seguimiento comercial'],
+                ['ALMPED', 'USU2', 'está siendo referenciado en algún pedido'],
+                ['ALMALB', 'USU2', 'está siendo referenciado en alguna entrega'],
+                ['SINEVA', 'USU2', 'está siendo referenciado en alguna evaluación de proveedor'],
+                ['CALINC', 'USU2', 'está siendo referenciado en alguna incidencia de calidad'],
+                ['CALAUI', 'USU2', 'está siendo referenciado en alguna auditoría'],
+                ['CALEAP', 'USU2', 'está siendo referenciado en algún ensayo de aptitud'],
+                ['CALRDI', 'USU2', 'está siendo referenciado en alguna revisión por la dirección'],
+                ['LABETI', 'USU2', 'está siendo referenciado en alguna etiqueta'],
+                ['LABRMU', 'USU2', 'está siendo referenciado en el historial de muestreo'],
+                ['ALMALB', 'USV2', 'verificó alguna entrega'],
+                ['LABSOL', 'USR2', 'decidió alguna solicitud'],
+                ['CLISEG', 'USR2', 'es responsable de algún seguimiento comercial'],
+            ];
+            foreach ($referencesV3 as [$table, $prefix, $reason]) {
+                if (! VeolabEsquema::tieneColumna($table, $prefix.'COD')) {
+                    continue;
+                }
+                $used = DB::connection('dynamic')->table($table)
+                    ->where($prefix.'DEL', $delegation)->where($prefix.'COD', $code)->exists();
+                if ($used) {
+                    throw new BusinessRuleException("El usuario no puede ser eliminado porque {$reason}");
+                }
+            }
+        }
+
+        // 24-12-2026: tampoco el dueño de eventos de agenda de planificaciones
+        // (los que llevan PLO2COD): se borrarían con él. Sus eventos personales no
+        // lo impiden. Solo en Veolab 3: el 2.4 no lo comprueba (26-12-2026).
+        $used = VeolabVersion::isV3() && DB::connection('dynamic')->table('AGEAGE')
+            ->where('USU3DEL', $delegation)->where('USU3COD', $code)->where('PLO2COD', '>', 0)->exists();
+        if ($used) {
+            throw new BusinessRuleException('El usuario no puede ser eliminado porque es el dueño de eventos de agenda de alguna planificación');
+        }
+    }
+
+    /**
+     * Usuarios activos (no de baja ni de tipo cliente) cuyo perfil tiene
+     * acceso y escritura en la gestión de usuarios (ACC_USU), con la misma
+     * consulta que SES_ContarGestoresUsuarios (24-12-2026). Devuelve
+     * [los demás, 1 si el indicado es uno de ellos]; sin distinguir mayúsculas.
+     */
+    private function countUserManagers(string $delegation, string $code): array
+    {
+        $rows = DB::connection('dynamic')->table('ACCPYF')
+            ->join('ACCUSU', function ($join) {
+                $join->on('ACCUSU.PER2DEL', '=', 'ACCPYF.DEL3COD')->on('ACCUSU.PER2COD', '=', 'ACCPYF.PER3COD');
+            })
+            ->where('ACCPYF.FUN3COD', 'ACC_USU')
+            ->where(function ($q) {
+                $q->where('ACCUSU.USUBBAJ', '<>', 'T')->orWhereNull('ACCUSU.USUBBAJ');
+            })
+            ->get(['ACCUSU.DEL3COD', 'ACCUSU.USU1COD', 'ACCUSU.USUNTIP', 'ACCPYF.PYFNACC']);
+
+        $others = 0;
+        $own = 0;
+        foreach ($rows as $row) {
+            if (((int) $row->PYFNACC & VeolabPermissions::GRUPO) !== VeolabPermissions::GRUPO
+                || (int) $row->USUNTIP === self::TIPO_CLIENTE) {
+                continue;
+            }
+            if (mb_strtolower((string) $row->DEL3COD) === mb_strtolower($delegation)
+                && mb_strtolower((string) $row->USU1COD) === mb_strtolower($code)) {
+                $own++;
+            } else {
+                $others++;
+            }
+        }
+
+        return [$others, $own];
+    }
+
+    /** ¿Tiene el perfil acceso y escritura en la gestión de usuarios? (SES_PerfilGestionaUsuarios, 24-12-2026) */
+    private function profileManagesUsers(string $delegation, int $profile): bool
+    {
+        if ($profile === 0) {
+            return false;
+        }
+        $access = (int) DB::connection('dynamic')->table('ACCPYF')
+            ->where('DEL3COD', $delegation)->where('PER3COD', $profile)
+            ->where('FUN3COD', 'ACC_USU')->value('PYFNACC');
+
+        return ($access & VeolabPermissions::GRUPO) === VeolabPermissions::GRUPO;
+    }
+
+    /**
+     * No se puede dejar la base sin ningún usuario activo con escritura en la
+     * gestión de usuarios: se rechaza si el indicado puede hoy y es el último
+     * (Usuarios.QuedanGestoresUsuarios, FichaUsuario.GestionUsuariosProtegida; 24-12-2026).
+     */
+    private function protectUserManagement(string $delegation, string $code): void
+    {
+        [$others, $own] = $this->countUserManagers($delegation, $code);
+        if ($others === 0 && $own > 0) {
+            throw new BusinessRuleException('No se puede dejar la base de datos sin ningún usuario activo que pueda gestionar los usuarios');
+        }
     }
 
     protected function deleteRelatedRecords(array $keys): void
@@ -361,11 +488,22 @@ class UsuarioController extends BaseController
         DB::connection('dynamic')->table('ACCUYV')
             ->where('DEL3COD', $delegation)->where('USU3COD', $code)->delete();
 
+        // 24-12-2026: conexiones de licencia del usuario (ACCCNX, Veolab 3), como SES_BorrarUsuariosBD
+        if (VeolabVersion::isV3() && VeolabEsquema::tieneTabla('ACCCNX')) {
+            DB::connection('dynamic')->table('ACCCNX')
+                ->where('USU2DEL', $delegation)->where('USU2COD', $code)->delete();
+        }
+
         DB::connection('dynamic')->table('ACCSES')
             ->where('DEL3COD', $delegation)->where('USU2COD', $code)->delete();
 
         DB::connection('dynamic')->table('ACCAVI')
             ->where('USU2DEL', $delegation)->where('USU2COD', $code)->delete();
+
+        // 24-12-2026: también los avisos a otros usuarios de los eventos de agenda
+        // del usuario, que se borran más abajo (quedaban sin evento)
+        DB::connection('dynamic')->table('ACCAVI')
+            ->where('AGE2DEL', $delegation)->where('AGE2USU', $code)->delete();
 
         DB::connection('dynamic')->table('ACCNOT')
             ->where('USU2DEL', $delegation)->where('USU2COD', $code)->delete();

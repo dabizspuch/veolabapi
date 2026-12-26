@@ -285,7 +285,8 @@ class VeolabPlanningDates
      * pendientes que siguen en el calendario nuevo conservan su código (valen
      * sus etiquetas, la ruta descargada en Veolab Web, su recolector y su
      * recogida); las demás se desactivan (FEPTINI = NULL, se conservan por el
-     * vínculo de los códigos de barras). Se crean las que faltan.
+     * vínculo de los códigos de barras) y salen de su recogida, que se elimina
+     * si se queda vacía (24-12-2026). Se crean las que faltan.
      *
      * @param  string[]  $dates  'Y-m-d H:i:s'
      */
@@ -321,9 +322,9 @@ class VeolabPlanningDates
                     }
                 }
             }
-            $db->table('LABFEP')->where($where)->where($notGenerated)->where($notAnnulled)
-                ->when($kept, fn ($q) => $q->whereNotIn('FEP1COD', array_values($kept)))
-                ->update(['FEPTINI' => null]);
+            // Además salen de su recogida, que se elimina si se queda vacía (24-12-2026)
+            self::annulLeavingCollection(fn ($q) => $q->where($where)->where($notGenerated)->where($notAnnulled)
+                ->when($kept, fn ($w) => $w->whereNotIn('FEP1COD', array_values($kept))));
         }
 
         // Fechas ya generadas o anuladas en ese mismo momento: no se repiten
@@ -342,6 +343,31 @@ class VeolabPlanningDates
 
             $db->table('LABFEP')->insert($where + ['FEP1COD' => $code, 'FEPTINI' => substr((string) $date, 0, 19)]);
             $kept[$key] = $code;
+        }
+    }
+
+    /**
+     * Anula (FEPTINI = NULL) las fechas de LABFEP que cumplen $filter (recibe la consulta sobre
+     * LABFEP) y, en Veolab 3, las saca de su recogida; la recogida que con ello se queda sin fechas
+     * ni operaciones se elimina. Como LAB_AnularFechasSacandoDeRecogida y
+     * LAB_EliminarRecogidasVacias del escritorio (24-12-2026). Dentro de la transacción de quien llama.
+     */
+    public static function annulLeavingCollection(callable $filter): void
+    {
+        $db = DB::connection('dynamic');
+        $v3 = VeolabVersion::isV3();
+        // Las recogidas afectadas se leen antes de vaciar las columnas
+        $collections = [];
+        if ($v3) {
+            $query = $db->table('LABFEP');
+            $filter($query);
+            $collections = $query->where('RCG2COD', '>', 0)->distinct()->get(['RCG2DEL', 'RCG2SER', 'RCG2COD']);
+        }
+        $query = $db->table('LABFEP');
+        $filter($query);
+        $query->update(['FEPTINI' => null] + ($v3 ? ['RCG2DEL' => null, 'RCG2SER' => null, 'RCG2COD' => null] : []));
+        foreach ($collections as $c) {
+            VeolabCollections::deleteIfEmpty((string) $c->RCG2DEL, (string) ($c->RCG2SER ?? ''), (int) $c->RCG2COD);
         }
     }
 

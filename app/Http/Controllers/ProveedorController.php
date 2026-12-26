@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabVersion;
 use Illuminate\Support\Facades\DB;
 
@@ -158,6 +159,45 @@ class ProveedorController extends BaseController
         }
 
         return $data;
+    }
+
+    /**
+     * BorradoFisicoPermitido de Proveedores (24-12-2026): un proveedor con
+     * historial no se elimina (se da de baja): pedidos, entregas, series,
+     * productos que lo tienen de predeterminado, subcontrataciones
+     * (operaciones, planificaciones, técnicas), intercomparaciones, auditorías
+     * y movimientos de compra quedaban con un proveedor inexistente. Cada
+     * tabla se mira solo si existe con PRO2COD en esta base (las de compras
+     * y calidad, y el proveedor de técnicas y movimientos, son de Veolab 3).
+     */
+    protected function validateBeforeDelete(array $keys): void
+    {
+        $delegation = (string) ($keys['delegacion'] ?? '');
+        $code = (string) ($keys['codigo'] ?? '');
+
+        $tables = [
+            'ALMPED' => 'pedidos',
+            'ALMALB' => 'entregas',
+            'ALMSEL' => 'series o lotes de inventario',
+            'ALMPRD' => 'productos que lo tienen de proveedor predeterminado',
+            'LABOPE' => 'operaciones subcontratadas',
+            'LABPLO' => 'planificaciones subcontratadas',
+            'LABTEC' => 'técnicas subcontratadas',
+            'CALEAP' => 'ensayos de aptitud',
+            'CALFAE' => 'familias del plan de intercomparaciones',
+            'CALAUI' => 'auditorías',
+            'ALMMOV' => 'movimientos de compra',
+        ];
+        foreach ($tables as $table => $what) {
+            if (! VeolabEsquema::tieneTabla($table) || ! VeolabEsquema::tieneColumna($table, 'PRO2COD')) {
+                continue;
+            }
+            $used = DB::connection('dynamic')->table($table)
+                ->where('PRO2DEL', $delegation)->where('PRO2COD', $code)->exists();
+            if ($used) {
+                throw new BusinessRuleException("El proveedor no puede ser eliminado porque tiene {$what}; se puede dar de baja");
+            }
+        }
     }
 
     protected function deleteRelatedRecords(array $keys): void

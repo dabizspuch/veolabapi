@@ -1105,6 +1105,17 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 ## Historial de versiones
 
 ### 2.1.0 — octubre de 2026
+- Paridad con el escritorio (24-dic, cambios del 23 y 24-dic de Veolab 3.1 y 3.2). Planificaciones y bajas de equipo o
+  serie: las fechas anuladas salen de su recogida y la recogida vacía se elimina; en la baja no se tocan las ya anuladas.
+  Evento de agenda de una planificación: dueño y avisos solo entre usuarios que no son de tipo cliente ni están de baja.
+  Periodicidades: el día de fin cuenta entero y valen también los festivos de central. Rangos con espacios al final y
+  `round(x)` tras otro `round`. Inventario: eliminar una serie creada por una entrega descuenta lo recibido del pedido,
+  quita su línea de la entrega y recalcula el pedido; una serie con planificaciones no se elimina; el código automático
+  ignora los de más de 9 caracteres. Nuevos 422 al eliminar: proveedor con historial, usuario con historial o dueño de
+  eventos de planificación, empleado que consta en Calidad, compras o control documental, cargo en la distribución de un
+  documento; y al borrar, dar de baja, pasar a cliente o cambiar de perfil al último usuario que gestiona usuarios.
+  Operaciones: al borrarlas quedan libres sus etiquetas. Facturas: marcar enviada, cobrada o contabilizada una emitida
+  archiva sus operaciones según `CONCARC` (esto y el bloqueo del dueño de eventos, solo en Veolab 3); archivar graba `OPEDARC` y desarchivar la quita. Probado el 26-12-2026 en copias 3.2, 3.1, 3.0, 2.4 y 2.3.
 - Veolab 3.2 (22-dic): `entorno_igeo` en `/operaciones` (`OPECIGO`: P producción, T pruebas) e `igeo_entorno`
   en `/configuracion/general` (`PARCIGE`, entorno activo). Una nueva exportación de un informe rechazado por iGEO
   (`OPECIGE = X`) vuelve a dejarlo pendiente de enviar.

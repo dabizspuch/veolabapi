@@ -24,10 +24,12 @@ use Illuminate\Support\Facades\DB;
  * Termina en la fecha de fin (si no hay número de repeticiones) o en el
  * horizonte de periodicidades (LABCON.CONDPER); con 'repeticiones' > 0 se
  * cuentan las vueltas (días, semanas, meses o años). 'trasladar' lleva cada
- * fecha al siguiente laborable (sábado, domingo y festivos de la delegación).
+ * fecha al siguiente laborable (sábado, domingo y festivos de la delegación
+ * y de central).
  *
- * Se replica Veolab, incluidas sus comparaciones (el límite es un día a las
- * 00:00, así que una fecha con hora de ese mismo día queda fuera). Se
+ * Se replica Veolab, incluidas sus comparaciones (el horizonte es un día a las
+ * 00:00, así que una fecha con hora de ese mismo día queda fuera; la fecha de
+ * fin sí incluye su día entero, 24-12-2026). Se
  * corrigen tres fallos: no se repiten fechas al trasladar en la diaria, el
  * "último lunes..domingo" anual se calcula bien (Veolab resta 7 días de más)
  * y en la anual enero (repetir 0) no pasa a febrero.
@@ -46,7 +48,8 @@ class VeolabPeriodicity
         $db = DB::connection('dynamic');
         // AGE_ConstruirListaFestivos: sin módulo de agenda no hay festivos.
         if (VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'AGE')) {
-            foreach ($db->table('AGEFES')->where('DEL3COD', $delegation)->pluck('FESTFEC') as $date) {
+            // Los festivos de central (DEL3COD = '') cuentan también para una delegación (24-12-2026)
+            foreach ($db->table('AGEFES')->whereIn('DEL3COD', array_unique([$delegation, '']))->pluck('FESTFEC') as $date) {
                 $this->holidays[substr((string) $date, 0, 10)] = true;
             }
         }
@@ -83,7 +86,8 @@ class VeolabPeriodicity
             $end = $horizon;
         } else {
             $endDay = new DateTimeImmutable(substr($endDate, 0, 10));
-            $end = $endDay < $horizon->setTime(0, 0) ? $endDay : $horizon;
+            // Hasta el final del día de fin: las fechas llevan hora y la del último día quedaba fuera (24-12-2026)
+            $end = $endDay < $horizon->setTime(0, 0) ? $endDay->setTime(23, 59, 59) : $horizon;
         }
 
         $out = [];

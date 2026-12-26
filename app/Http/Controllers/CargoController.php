@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabEsquema;
+use App\Support\VeolabVersion;
 use Illuminate\Support\Facades\DB;
 
 class CargoController extends BaseController
@@ -121,6 +123,17 @@ class CargoController extends BaseController
     {
         $delegation = $keys['delegacion'] ?? '';
         $code = $keys['codigo'] ?? null;
+
+        // 24-12-2026: como Cargos.frm, un cargo que está en la distribución de un
+        // documento o carpeta controlados no se elimina (se da de baja). DOCDIS es
+        // de Veolab 3 (no existe en una base 2.4).
+        if (VeolabVersion::isV3() && VeolabEsquema::tieneColumna('DOCDIS', 'CAR2COD')) {
+            $used = DB::connection('dynamic')->table('DOCDIS')
+                ->where('CAR2DEL', $delegation)->where('CAR2COD', $code)->exists();
+            if ($used) {
+                throw new BusinessRuleException('El cargo no puede ser eliminado porque está en la distribución de algún documento o carpeta');
+            }
+        }
 
         $used = DB::connection('dynamic')->table('GRHEYC')
             ->where('CAR3DEL', $delegation)->where('CAR3COD', $code)->exists();

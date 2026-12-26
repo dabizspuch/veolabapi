@@ -779,7 +779,9 @@ class VeolabResults
                 $inside = self::numberInInterval($value, $interval, $separator, $open, $close, $withValue, $limit);
             }
 
-            $interval = self::mid($interval, $close + 1);
+            // Los espacios o saltos de línea tras el último intervalo no son otro intervalo: sin
+            // recortar, «[0;5] » daba error de sintaxis; Trim de VB, solo espacios (24-12-2026)
+            $interval = trim(str_replace(["\r", "\n", "\t"], ' ', self::mid($interval, $close + 1)), ' ');
         }
 
         if ($notEvaluable) {
