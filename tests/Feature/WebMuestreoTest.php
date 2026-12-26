@@ -1608,6 +1608,17 @@ class WebMuestreoTest extends TestCase
         $toma = $this->web()->putJson($url, ['tomada' => '2026-12-09T10:25:00', 'equipos' => [$ph => self::equipo('A')], 'motivo' => 'Era el otro'])->assertOk()->json();
         $this->assertSame([false, 'pHmetro (A)'], [$toma['procedimiento']['acreditado'], $toma['medido'][0]['equipo']]);
         $this->assertCount(1, $toma['avisos']);
+
+        // Sin indicar el equipo tampoco es acreditada, y su uso de almacén se quita; con uno vigente, vuelve
+        $usos = fn () => $db->table('ALMMOV')->where('MOVCTIP', 'U')->where('OPE2COD', 99)->pluck('SEL2COD')->all();
+        $this->assertSame(['A'], $usos());
+        $toma = $this->web()->putJson($url, ['tomada' => '2026-12-09T10:25:00', 'equipos' => [$ph => ''], 'motivo' => 'No se sabe'])->assertOk()->json();
+        $this->assertFalse($toma['procedimiento']['acreditado']);
+        $this->assertStringContainsString('falta indicar el equipo', $toma['avisos'][0]);
+        $this->assertSame([], $usos());
+        $toma = $this->web()->putJson($url, ['tomada' => '2026-12-09T10:25:00', 'equipos' => [$ph => self::equipo('B')], 'motivo' => 'Era el B'])->assertOk()->json();
+        $this->assertTrue($toma['procedimiento']['acreditado']);
+        $this->assertSame(['B'], $usos());
     }
 
     public function test_la_visita_firmada_se_bloquea_y_se_reabre_con_motivo(): void

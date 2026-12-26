@@ -947,6 +947,9 @@ class VeolabWebMuestreo
             $valor = str_starts_with($c['id'], 'F:')
                 ? (string) ($fila->{substr($c['id'], 2)} ?? '')
                 : (string) ($autodefinibles[mb_strtolower(substr($c['id'], 2))] ?? '');
+            if ($c['id'] === 'F:OPENENV' && is_numeric($valor)) {
+                $valor = (string) (float) $valor;   // la columna guarda cinco decimales
+            }
             if (trim($valor) !== '') {
                 $campos[] = ['nombre' => $c['nombre'], 'valor' => trim($valor)];
                 $valores[$c['id']] = $c['tipo'] === 'fecha' ? self::fechaFormulario(trim($valor)) : trim($valor);
@@ -1053,6 +1056,14 @@ class VeolabWebMuestreo
             && VeolabMuestreoAcreditado::firmada($recogida)) {
             throw new BusinessRuleException('La visita ya está firmada. Para corregir la toma, reábrela indicando el motivo.');
         }
+        // Todo o nada: ni un cambio sin su línea en el registro ni un equipo cambiado en una medida rechazada
+        DB::connection('dynamic')->transaction(fn () => self::aplicarCorreccion($ctx, $id, $op, $fila, $datos, $idioma));
+
+        return true;
+    }
+
+    private static function aplicarCorreccion(array $ctx, string $id, array $op, object $fila, array $datos, int $idioma): void
+    {
         $registra = VeolabMuestreoAcreditado::activo($ctx['delegacion']);
         $antes = $registra ? self::resumenToma($ctx, $id, $idioma) : [];
         // Solo la fecha y hora y los campos de la toma: ni posición, ni estado; quién la tomó, si se cambia
@@ -1085,8 +1096,6 @@ class VeolabWebMuestreo
                 }
             }
         }
-
-        return true;
     }
 
     /**
@@ -1108,8 +1117,12 @@ class VeolabWebMuestreo
         foreach ($toma['campos'] as $c) {
             $resumen[$c['nombre']] = $c['valor'];
         }
+        $nombres = array_column(self::campos($ctx, $idioma, false), 'nombre');
         foreach ($toma['medido'] as $m) {
-            $resumen[$m['nombre']] = trim($m['valor'].' '.$m['unidad']).(isset($m['equipo']) ? ' · '.$m['equipo'] : '');
+            // Un campo de la toma puede llamarse igual que la medida («Temperatura»): van los dos. Se mira si el
+            // campo existe, no si tiene valor, para que el nombre sea el mismo antes y después de corregir
+            $clave = in_array($m['nombre'], $nombres, true) ? $m['nombre'].' (medida en campo)' : $m['nombre'];
+            $resumen[$clave] = trim($m['valor'].' '.$m['unidad']).(isset($m['equipo']) ? ' · '.$m['equipo'] : '');
         }
 
         return $resumen;
@@ -2008,7 +2021,7 @@ class VeolabWebMuestreo
     }
 
     /** Primera columna activa y editable de la técnica, sin fórmula (LABCOT), o null. */
-    private static function columnaMedida(string $del, string $cod): ?object
+    public static function columnaMedida(string $del, string $cod): ?object
     {
         return DB::connection('dynamic')->table('LABCOT')->where('TEC3DEL', $del)->where('TEC3COD', $cod)
             ->where('COTBACT', 'T')->where('COTBEDI', 'T')

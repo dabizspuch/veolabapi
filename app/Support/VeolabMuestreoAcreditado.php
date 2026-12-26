@@ -273,15 +273,18 @@ class VeolabMuestreoAcreditado
         }
         $t = self::tecnica($delegacion, $id);
         if ($t === null) {
-            return ['El procedimiento de muestreo elegido ya no existe: la muestra se ha quedado sin él'];
+            return $id === $guardado ? [] : ['El procedimiento de muestreo elegido ya no existe: la muestra '
+                .($guardado === null ? 'se ha quedado sin él' : 'conserva el que tenía')];
         }
         $dia = substr((string) ($actual->OPETREC ?? now()), 0, 10);
+        // Una acreditación posterior a la toma no cuenta
+        $vigente = $t->TECDACR !== null && substr((string) $t->TECDACR, 0, 10) <= $dia ? $t->TECDACR : null;
         if ($id === $guardado) {
-            // El mismo: conserva la metodología de entonces y no gana una acreditación posterior a la toma
-            $acreditado = $actual->OPEDPMU ?? ($t->TECDACR !== null && substr((string) $t->TECDACR, 0, 10) <= $dia ? $t->TECDACR : null);
+            // El mismo: conserva la metodología y la acreditación de entonces
+            $acreditado = $actual->OPEDPMU ?? $vigente;
             $metodo = (string) $actual->OPECPMU;
         } else {
-            $acreditado = $t->TECDACR;
+            $acreditado = $vigente;
             $metodo = mb_substr(trim((string) $t->TECCMET) ?: trim((string) $t->TECCNOM), 0, 255);
         }
 
@@ -323,8 +326,41 @@ class VeolabMuestreoAcreditado
                 }
             }
         }
+        if (self::conEquipos()) {
+            foreach (self::medidasSinEquipo([(string) $op->DEL3COD, (string) $op->OPE1SER, (int) $op->OPE1COD]) as $medida) {
+                $motivos[] = "{$medida}: falta indicar el equipo";
+            }
+        }
 
         return [array_values(array_unique($motivos)), $avisos];
+    }
+
+    /**
+     * Nombres de lo medido en campo sin decir con qué equipo, si el parámetro tiene equipos entre los que
+     * elegir: sin él la toma no es acreditada (decidido el 26-12-2026).
+     */
+    private static function medidasSinEquipo(array $op): array
+    {
+        if (! VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
+            return [];
+        }
+        $db = DB::connection('dynamic');
+        $sinEquipo = [];
+        foreach ($db->table('LABRES as r')
+            ->join('LABTEC as t', fn ($j) => $j->on('t.DEL3COD', '=', 'r.TEC3DEL')->on('t.TEC1COD', '=', 'r.TEC3COD'))
+            ->where('r.OPE3DEL', $op[0])->where('r.OPE3SER', $op[1])->where('r.OPE3COD', $op[2])->where('t.TECBCAM', 'T')
+            ->where(fn ($w) => $w->whereNull('r.EQM2COD')->orWhere('r.EQM2COD', ''))
+            ->get(['r.TEC3DEL', 'r.TEC3COD', 't.TECCNOM']) as $t) {
+            $columna = VeolabWebMuestreo::columnaMedida((string) $t->TEC3DEL, (string) $t->TEC3COD);
+            $valor = $columna === null ? '' : trim((string) $db->table('LABCOR')
+                ->where('OPE3DEL', $op[0])->where('OPE3SER', $op[1])->where('OPE3COD', $op[2])
+                ->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD)->where('COR1COD', $columna->COT1COD)->value('CORCVAL'));
+            if ($valor !== '' && self::equipos((string) $t->TEC3DEL, (string) $t->TEC3COD) !== []) {
+                $sinEquipo[] = trim((string) $t->TECCNOM);
+            }
+        }
+
+        return $sinEquipo;
     }
 
     // --- Equipo de cada medida ------------------------------------------------------------------
@@ -412,13 +448,30 @@ class VeolabMuestreoAcreditado
                 || ! in_array($elegido, array_column(self::equipos((string) $t->TEC3DEL, (string) $t->TEC3COD), 'id'), true))) {
                 continue;   // dado de baja o quitado de la técnica después de descargar la visita
             }
-            $db->table('LABRES')->where('OPE3DEL', $op->DEL3COD)->where('OPE3SER', $op->OPE1SER)->where('OPE3COD', $op->OPE1COD)
-                ->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD)
-                ->update(['EQM2DEL' => $clave[0] ?? null, 'EQM2COD' => $clave[1] ?? null, 'SEM2COD' => $clave[2] ?? null]);
+            $resultado = fn () => $db->table('LABRES')->where('OPE3DEL', $op->DEL3COD)->where('OPE3SER', $op->OPE1SER)
+                ->where('OPE3COD', $op->OPE1COD)->where('TEC3DEL', $t->TEC3DEL)->where('TEC3COD', $t->TEC3COD);
+            $anterior = $resultado()->first(['EQM2DEL', 'EQM2COD', 'SEM2COD']);
+            $resultado()->update(['EQM2DEL' => $clave[0] ?? null, 'EQM2COD' => $clave[1] ?? null, 'SEM2COD' => $clave[2] ?? null]);
             if ($clave !== null) {
                 self::usoDeEquipo($op, $t, array_map('strval', $clave));
+            } elseif ($anterior !== null && trim((string) $anterior->EQM2COD) !== '') {
+                self::quitarUsoDeEquipo($op, $t, $anterior);
             }
         }
+    }
+
+    /** Se ha dejado sin indicar el equipo: su uso en esta técnica se quita, para que no cuente como usado. */
+    private static function quitarUsoDeEquipo(object $op, object $t, object $equipo): void
+    {
+        $db = DB::connection('dynamic');
+        if (! VeolabEsquema::tieneTabla('ALMMOV') || ! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'ALM')) {
+            return;
+        }
+        $db->table('ALMMOV')->where('MOVCTIP', VeolabStock::MOV_USO)
+            ->where('OPE2DEL', $op->DEL3COD)->where('OPE2SER', $op->OPE1SER)->where('OPE2COD', $op->OPE1COD)
+            ->where('TEC2DEL', $t->TEC3DEL)->where('TEC2COD', $t->TEC3COD)
+            ->where('PRD2DEL', $equipo->EQM2DEL)->where('PRD2COD', $equipo->EQM2COD)->where('SEL2COD', $equipo->SEM2COD)
+            ->delete();
     }
 
     /** El uso (ALMMOV tipo U) que se registró al crear la operación pasa a ser el del equipo elegido. */
@@ -470,14 +523,21 @@ class VeolabMuestreoAcreditado
         if (! self::conRegistro()) {
             return;
         }
-        $json = fn ($v) => empty($v) ? null : json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // LABRMU es latin1 (Windows-1252): MySQL rechaza la fila entera por un carácter que no exista en él
+        // (≥, un emoji). En el JSON va escapado (\uXXXX), sin pérdida; en el motivo, como «?»
+        $cabe = fn (string $v) => mb_convert_encoding(mb_convert_encoding($v, 'Windows-1252', 'UTF-8'), 'UTF-8', 'Windows-1252');
+        $json = function ($v) use ($cabe) {
+            $texto = empty($v) ? null : json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            return $texto === null || $cabe($texto) === $texto ? $texto : json_encode($v, JSON_UNESCAPED_SLASHES);
+        };
         DB::connection('dynamic')->table('LABRMU')->insertOrIgnore([
             'RMU1COD' => $datos['uuid'] ?? (string) Str::uuid(),
             'RMUCTIP' => $tipo,
             'RMUTSER' => now()->format('Y-m-d H:i:s'),
             'RMUTDIS' => empty($datos['registrada']) ? null : (new \DateTimeImmutable((string) $datos['registrada']))->format('Y-m-d H:i:s'),
             'RMUBEDI' => empty($datos['hora_editada']) ? null : 'T',
-            'RMUCMOT' => isset($datos['motivo']) ? mb_substr(trim((string) $datos['motivo']), 0, 255) : null,
+            'RMUCMOT' => isset($datos['motivo']) ? mb_substr($cabe(trim((string) $datos['motivo'])), 0, 255) : null,
             'RMUCANT' => $json($datos['antes'] ?? null),
             'RMUCNUE' => $json($datos['ahora'] ?? null),
             'RMUCHAS' => $datos['huella'] ?? null,
