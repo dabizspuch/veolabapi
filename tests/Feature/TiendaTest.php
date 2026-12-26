@@ -170,6 +170,15 @@ class TiendaTest extends TestCase
             ->assertUnprocessable()->assertJsonValidationErrors(['comprador.direccion', 'comprador.poblacion']);
     }
 
+    public function test_un_telefono_que_no_lo_es_no_se_acepta(): void
+    {
+        foreach (['abc', '12345', '600 111 222 ext. 3'] as $telefono) {
+            $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['telefono' => $telefono]))
+                ->assertStatus(422)->assertJsonValidationErrors('comprador.telefono');
+        }
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['telefono' => '+34 (96) 123-45.67']))->assertStatus(201);
+    }
+
     public function test_recogida_reintentos_y_errores(): void
     {
         // Muchos pedidos seguidos: sin el límite por IP (lo prueba el test siguiente)

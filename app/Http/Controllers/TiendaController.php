@@ -96,7 +96,8 @@ class TiendaController extends Controller
             'comprador'                => 'required|array',
             'comprador.nombre'         => 'required|string|max:100',
             'comprador.email'          => 'required|email|max:255',
-            'comprador.telefono'       => 'required|string|max:40',
+            // Cifras, espacios y signos habituales, con seis cifras al menos (lo mismo que comprueba la tienda)
+            'comprador.telefono'       => ['required', 'string', 'max:40', 'regex:/^\+?[\d\s().\/-]+$/', 'regex:/^(?:\D*\d){6}/'],
             'comprador.nif'            => 'nullable|string|max:30',
             'comprador.empresa'        => 'nullable|string|max:255',
             // Si el laboratorio recoge o toma las muestras, necesita saber dónde
