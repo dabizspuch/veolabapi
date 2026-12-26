@@ -425,6 +425,13 @@ class TiendaTest extends TestCase
         $this->crearVariantesYBonos();
         DB::connection('dynamic')->table('LABSER')->whereIn('SER1COD', ['S7', 'S8'])->delete();
         DB::connection('dynamic')->table('LABSYB')->delete();
+        Schema::connection('dynamic')->create('LABSYT', function (Blueprint $t) {
+            $t->string('DEL3SER');
+            $t->string('SER3COD');
+            $t->string('DEL3TEC');
+            $t->string('TEC3COD');
+        });
+        DB::connection('dynamic')->table('LABSYT')->insert(['DEL3SER' => '', 'SER3COD' => 'S1', 'DEL3TEC' => '', 'TEC3COD' => 'PH']);
         $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas'])->assertSuccessful();
         $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas'])->assertSuccessful();
 
@@ -434,7 +441,14 @@ class TiendaTest extends TestCase
         $this->assertSame([10, 25, 50, 100], array_column($ficha['opciones'][2]['bonos'], 'cantidad'));
         $this->getJson('/api/tienda/pruebas')->assertJsonPath('bonos_meses', 24)->assertJsonPath('total', 2);
 
+        // Las opciones llevan los parámetros y los campos del análisis de partida
+        $db = DB::connection('dynamic');
+        $de = fn (string $tabla, string $codigo) => $db->table($tabla)->where('SER3COD', $codigo)->count();
+        $this->assertSame(1, $de('LABSYT', 'S1'));
+        $this->assertSame([$de('LABSYT', 'S1'), $de('LABAYS', 'S1')], [$de('LABSYT', 'S1-WP'), $de('LABAYS', 'S1-WP')]);
+
         $this->artisan('veolab:tienda-pruebas', ['bd' => 'pruebas', '--borrar' => true])->assertSuccessful();
+        $this->assertSame(0, $de('LABSYT', 'S1-WX') + $de('LABAYS', 'S1-WX'));
         $this->assertSame(0, DB::connection('dynamic')->table('LABSYB')->count());
         $this->assertSame(6, DB::connection('dynamic')->table('LABSER')->count());
     }
