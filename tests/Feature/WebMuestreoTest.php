@@ -880,7 +880,9 @@ class WebMuestreoTest extends TestCase
         ])->assertOk();
         [$metodo, $cuerpo] = $falsas->peticiones[0];
         $this->assertSame('generar', $metodo);
-        $this->assertSame([8, 'Luis'], [$cuerpo['operacion']['empleado_recolector_codigo'], $cuerpo['operacion']['recolector']]);
+        $this->assertSame(8, $cuerpo['operacion']['empleado_recolector_codigo']);
+        // El recolector externo (OPECREC) no se toca: con texto, el informe lleva su nota
+        $this->assertArrayNotHasKey('recolector', $cuerpo['operacion']);
 
         // Una nueva toma en una visita de Luis, también a su nombre
         $this->web()->postJson('/api/web/muestreo/tomas', [
@@ -889,6 +891,7 @@ class WebMuestreoTest extends TestCase
         ])->assertCreated();
         [$metodo, $cuerpo] = $falsas->peticiones[1];
         $this->assertSame(['crear', 8], [$metodo, $cuerpo['empleado_recolector_codigo']]);
+        $this->assertArrayNotHasKey('recolector', $cuerpo);
 
         // Y en la suya, a nombre de Marta
         $this->web()->postJson('/api/web/muestreo/tomas', [

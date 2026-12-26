@@ -908,7 +908,9 @@ class VeolabWebMuestreo
 
         return [
             'operacion' => VeolabCodes::format('LABOPE', (string) $op[2], $op[0], $op[1], (string) ($fila->OPECINF ?? '')),
-            'recolector' => trim((string) ($fila->OPECREC ?? '')) ?: null,
+            // Quien la tomó: el empleado o, sin él, el recolector externo
+            'recolector' => (int) $fila->EMP2COD > 0 ? self::empleado([(string) $fila->EMP2DEL, (int) $fila->EMP2COD])['nombre']
+                : (trim((string) ($fila->OPECREC ?? '')) ?: null),
             'campos' => $campos,
             'etiquetas' => $etiquetas,
             'fotos' => self::fotosGuardadas($op[0], ['OPE2SER' => $op[1], 'OPE2COD' => $op[2]]),
@@ -1611,11 +1613,12 @@ class VeolabWebMuestreo
             'estado' => 0,
             'fecha_recogida' => (new \DateTimeImmutable((string) $datos['tomada']))->format('Y-m-d H:i:s'),
         ];
+        // Solo el empleado: `recolector` (OPECREC) es para quien no es del laboratorio (transporte,
+        // cliente...) y con texto el informe lleva la nota de recolectores externos (CONCNRE)
         $recolector = $recolector !== null && (int) $recolector[1] > 0 ? $recolector : $ctx['empleado'];
         if ($recolector !== null) {
             $operacion['empleado_recolector_delegacion'] = $recolector[0];
             $operacion['empleado_recolector_codigo'] = $recolector[1];
-            $operacion['recolector'] = mb_substr(self::empleado($recolector)['nombre'], 0, 100);
         }
         if ($ctx['geoposicion'] && isset($datos['latitud'], $datos['longitud'])) {
             $operacion['latitud'] = mb_substr(number_format((float) $datos['latitud'], 6, '.', ''), 0, 20);
