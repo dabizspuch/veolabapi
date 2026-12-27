@@ -62,6 +62,7 @@ class OperacionController extends BaseController
         'ph' => 'PLOCPHS', 'conductividad' => 'PLOCCDT', 'condiciones_recepcion' => 'PLOCCRE',
         'conformidad_recepcion' => 'PLOCCFR',
         'informacion_cliente' => 'PLOCIAC', 'pedido' => 'PLOCPED', 'transporte' => 'PLOCTRA', 'conservacion' => 'PLOCCNS',
+        'condiciones_ambientales' => 'PLOCAMB', 'desviaciones_muestreo' => 'PLOCDSV',
     ];
 
     /** Grupos de claves foráneas que se copian de la planificación (mismas columnas). */
@@ -97,6 +98,25 @@ class OperacionController extends BaseController
         'recogida_codigo'       => VeolabVersion::V3,
         'uuid'                  => VeolabVersion::V3,
     ];
+
+    /**
+     * Condiciones ambientales y desviaciones del muestreo (Veolab 3.2). Se mira la columna y no la
+     * versión: sin ella no se devuelven ni filtran, y escribirlas responde 422 (como los de $since).
+     */
+    protected function prepareForDatabase()
+    {
+        if ($unavailable = parent::prepareForDatabase()) {
+            return $unavailable;
+        }
+        foreach (['condiciones_ambientales', 'desviaciones_muestreo'] as $param) {
+            if (isset($this->mapping[$param]) && ! VeolabEsquema::tieneColumna('LABOPE', $this->mapping[$param])) {
+                unset($this->mapping[$param]);
+                $this->unsupported[$param] = '3.2';
+            }
+        }
+
+        return null;
+    }
 
     protected bool $generatesCode = true;
     protected string $codeKey = 'codigo';
@@ -180,6 +200,8 @@ class OperacionController extends BaseController
         'pedido'                         => 'OPECPED',
         'transporte'                     => 'OPECTRA',
         'conservacion'                   => 'OPECCNS',
+        'condiciones_ambientales'        => 'OPECAMB',
+        'desviaciones_muestreo'          => 'OPECDSV',
         'es_urgente'                     => 'OPEBURG',
         'es_baja'                        => 'OPEBANU',
         'es_prefacturada'                => 'OPEBPRE',
@@ -314,6 +336,8 @@ class OperacionController extends BaseController
             'pedido'                         => 'nullable|string|max:50',
             'transporte'                     => 'nullable|string|max:100',
             'conservacion'                   => 'nullable|string|max:100',
+            'condiciones_ambientales'        => 'nullable|string|max:255',
+            'desviaciones_muestreo'          => 'nullable|string|max:255',
             'es_urgente'                     => 'nullable|string|in:T,F',
             'es_baja'                        => 'nullable|string|in:T,F',
             'cantidad'                       => 'nullable|string|max:50',

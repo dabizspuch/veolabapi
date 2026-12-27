@@ -492,10 +492,10 @@ class ResultadoController extends BaseController
 
         // Veolab 3 (RevisarAutorizaciones, ISO 17025 6.2): analistas sin autorización vigente en técnicas acreditadas.
         $authorizationWarnings = $this->checkAuthorizations($current, $techniques, $resChanges,
-            array_keys($valueRows + $manualMarks), $op['start']);
+            array_keys($valueRows + $manualMarks), $op['start'], $inSitu);
 
         // Veolab 3 (RevisarEquiposVencidos, LABCON.CONCVEN): técnicas que usan equipos vencidos o fuera de uso.
-        $equipmentWarnings = $this->checkExpiredEquipment($operation, $current, array_keys($valueRows + $manualMarks), $op['start']);
+        $equipmentWarnings = $this->checkExpiredEquipment($operation, $current, array_keys($valueRows + $manualMarks), $op['start'], $inSitu);
 
         // Cartas de control: antes de grabar LABCOR, como Veolab (el promedio
         // de una carta nueva no incluye los valores de esta grabación).
@@ -570,11 +570,11 @@ class ResultadoController extends BaseController
      * (LABTEC.TECDACR) con resultados o marcas en la petición cuyo analista
      * (el que queda tras la grabación) tiene una autorización registrada
      * para la técnica (GRHAUT) que no está vigente en la fecha de inicio de
-     * la operación (hoy si no la tiene). Con «Bloquear» (B) no se graba
+     * la operación (hoy si no la tiene; en las que se miden en campo, la de la toma). Con «Bloquear» (B) no se graba
      * (422); con «Avisar» (A) se graba y se devuelve un aviso por técnica.
      * Sin autorización registrada no cuenta.
      */
-    private function checkAuthorizations(object $current, array $techniques, array $resChanges, array $editedRows, $start): array
+    private function checkAuthorizations(object $current, array $techniques, array $resChanges, array $editedRows, $start, array $inSitu): array
     {
         if (! $editedRows || ! VeolabAuthorizations::available()) {
             return [];
@@ -586,10 +586,12 @@ class ResultadoController extends BaseController
         }
 
         $start = $current->OPEDINI ?? $start;
-        $date = $start ? substr((string) $start, 0, 10) : date('Y-m-d');
+        $analysisDate = $start ? substr((string) $start, 0, 10) : date('Y-m-d');
+        $sampled = $this->sampledDate($current);
         $warnings = [];
         foreach ($editedRows as $tec) {
             $technique = $techniques[$tec];
+            $date = $sampled !== null && isset($inSitu[$tec]) ? $sampled : $analysisDate;
             $empDel = array_key_exists('EMP2COD', $resChanges[$tec] ?? []) ? (string) $resChanges[$tec]['EMP2DEL'] : (string) $technique->EMP2DEL;
             $empCod = array_key_exists('EMP2COD', $resChanges[$tec] ?? []) ? (int) $resChanges[$tec]['EMP2COD'] : (int) $technique->EMP2COD;
             if ($empCod === 0) {
@@ -624,13 +626,14 @@ class ResultadoController extends BaseController
      * RevisarEquiposVencidos (Veolab 3, LABCON.CONCVEN, módulo ALM): técnicas
      * con valores o marcas en la petición que tienen registrado el uso
      * (ALMMOV tipo U) de un equipo vencido o fuera de uso en la fecha de
-     * inicio de la operación (hoy si no la tiene): estado F o B, o próxima
+     * inicio de la operación (hoy si no la tiene; en las que se miden en
+     * campo, la de la toma): estado F o B, o próxima
      * calibración, verificación, mantenimiento o caducidad ya alcanzadas.
      * Con «Bloquear» (vacío, el predeterminado) no se graba (422), como la
      * ficha, que deja esos resultados sin editar; con «Avisar» (A) se graba y
      * se devuelve un aviso por técnica. «No comprobar» (N) no hace nada.
      */
-    private function checkExpiredEquipment(array $operation, object $current, array $editedRows, $start): array
+    private function checkExpiredEquipment(array $operation, object $current, array $editedRows, $start, array $inSitu): array
     {
         if (! $editedRows) {
             return [];
@@ -642,7 +645,8 @@ class ResultadoController extends BaseController
 
         $start = $current->OPEDINI ?? $start;
         $date = $start ? substr((string) $start, 0, 10) : date('Y-m-d');
-        $expired = VeolabStock::expiredEquipment($operation[0], $operation[1], (int) $operation[2], $date);
+        $expired = VeolabStock::expiredEquipment($operation[0], $operation[1], (int) $operation[2], $date,
+            $this->sampledDate($current), $inSitu);
         $warnings = [];
         foreach ($editedRows as $tec) {
             if (! isset($expired[$tec])) {
@@ -888,6 +892,12 @@ class ResultadoController extends BaseController
                 }
             }
         }
+    }
+
+    /** Día en que se tomó la muestra, o null: con él se comprueba lo que se midió en campo. */
+    private function sampledDate(object $current): ?string
+    {
+        return empty($current->OPETREC) ? null : substr((string) $current->OPETREC, 0, 10);
     }
 
     /**

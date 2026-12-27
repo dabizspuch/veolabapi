@@ -9,6 +9,7 @@ use App\Support\VeolabAuthorizations;
 use App\Support\VeolabEsquema;
 use App\Support\VeolabLicense;
 use App\Support\VeolabVersion;
+use App\Support\VeolabStock;
 use App\Support\VeolabWebInformes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -1671,6 +1672,54 @@ class WebMuestreoTest extends TestCase
         $this->assertSame(['Hora equivocada', '{"firma":"Ana","firmada":"2026-12-09T09:30:00"}'], [$fila->RMUCMOT, $fila->RMUCANT]);
         $this->assertFalse($this->web()->getJson($toma)->json('firmada'));
         $this->web()->putJson('/api/web/muestreo/visitas/'.$visita, ['firma' => 'Ana', 'firmada' => '2026-12-09T09:50:00'])->assertOk();
+
+        // La visita cuenta lo registrado: firma, reapertura (con la firma quitada) y firma de nuevo
+        $historial = collect($this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->assertOk()->json('historial'));
+        $this->assertEqualsCanonicalizing(['firma', 'reapertura', 'firma'], $historial->pluck('tipo')->all());
+        $reapertura = $historial->firstWhere('tipo', 'reapertura');
+        $this->assertSame(['Hora equivocada', 'Ana', '2026-12-09T09:30:00'], [$reapertura['motivo'], $reapertura['firma'], $reapertura['firmada']]);
+    }
+
+    public function test_lo_medido_en_campo_se_comprueba_con_la_fecha_de_la_toma(): void
+    {
+        $this->muestreoAcreditado();
+        $uso = ['MOVCTIP' => 'U', 'PRD2DEL' => '', 'PRD2COD' => 'PHA', 'SEL2COD' => 'A', 'OPE2DEL' => '', 'OPE2SER' => '', 'OPE2COD' => 99, 'TEC2DEL' => ''];
+        // El pHmetro A vence el 1-12-2026: lo usan una medida en campo y un parámetro del laboratorio
+        DB::connection('dynamic')->table('ALMMOV')->insert([$uso + ['TEC2COD' => 'PH'], $uso + ['TEC2COD' => 'LAB']]);
+        $vencidas = fn (...$args) => array_keys(VeolabStock::expiredEquipment('', '', 99, ...$args));
+        $enCampo = ["\x1BPH" => true];
+        $this->assertSame(["\x1BLAB", "\x1BPH"], $vencidas('2026-12-03'));
+        $this->assertSame(["\x1BLAB"], $vencidas('2026-12-03', '2026-11-30', $enCampo));
+        $this->assertSame(["\x1BPH"], $vencidas('2026-11-30', '2026-12-03', $enCampo));
+        $this->assertSame(["\x1BLAB", "\x1BPH"], $vencidas('2026-12-03', null, $enCampo));
+    }
+
+    public function test_condiciones_ambientales_y_desviaciones_se_piden_solo_si_se_activan(): void
+    {
+        $this->muestreoAcreditado();
+        Schema::connection('dynamic')->table('LABOPE', function (Blueprint $t) {
+            $t->string('OPECAMB')->nullable();
+            $t->string('OPECDSV')->nullable();
+        });
+        VeolabEsquema::olvidar();
+        $this->tomaSimulada();
+        $db = DB::connection('dynamic');
+        $this->entrarTecnico()->assertOk();
+        $campos = fn () => array_values(array_intersect(array_column($this->web()->getJson('/api/web/muestreo/campos')->json('campos'), 'id'), ['F:OPECAMB', 'F:OPECDSV']));
+        $this->assertSame([], $campos());
+        foreach (['OPECAMB' => 60, 'OPECDSV' => 61] as $columna => $codigo) {
+            $db->table('LABAUT')->insert(['DEL3COD' => '', 'AUT1COD' => $codigo, 'AUTCTIP' => 'O', 'AUTCTDD' => 'X', 'AUTCFOR' => $columna, 'AUTBBAJ' => 'F']);
+        }
+        $this->assertSame(['F:OPECAMB', 'F:OPECDSV'], $campos());
+
+        [, $muestra] = $this->tomarAcreditada();
+        $db->table('LABOPE')->where('OPE1COD', 99)->update(['OPECAMB' => 'Lluvia, 8 ºC', 'OPECDSV' => 'Sin purgar']);
+        $toma = $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->assertOk()->json();
+        $this->assertSame(['Lluvia, 8 ºC', 'Sin purgar'], array_column($toma['campos'], 'valor'));
+        // Y con la visita, para el acta
+        $visita = $this->web()->getJson('/api/web/muestreo/ruta?fecha=2026-12-09')->json('visitas.1.id');
+        $this->assertSame(['F:OPECAMB' => 'Lluvia, 8 ºC', 'F:OPECDSV' => 'Sin purgar'],
+            $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('muestras.0.condiciones'));
     }
 
     public function test_la_firma_del_muestreador_solo_si_se_usa(): void
@@ -1732,5 +1781,7 @@ class WebMuestreoTest extends TestCase
             'tomada' => '2026-12-09T11:00:00', 'contenido' => base64_encode($pdf)])->assertCreated();
         $fila = $db->table('LABRMU')->first();
         $this->assertSame(['A', hash('sha256', $pdf), '5'], [$fila->RMUCTIP, $fila->RMUCHAS, (string) $fila->RCG2COD]);
+        $acta = $this->web()->getJson('/api/web/muestreo/visitas/'.$visita)->json('historial.0');
+        $this->assertSame(['acta', 'Acta 2026-12-09 11.00.00', hash('sha256', $pdf)], [$acta['tipo'], $acta['documento'], $acta['huella']]);
     }
 }

@@ -649,8 +649,10 @@ class VeolabStock
      * operación que estaban vencidos o fuera de uso en la fecha indicada.
      * Devuelve técnica ("delegación\x1Bcódigo") => textos «Equipo (serie):
      * motivo», en el orden del escritorio (por descripción del producto).
+     * $sampled: fecha de la toma, con la que se miran las técnicas de $inSitu
+     * (clave de técnica => true): lo medido en campo se midió ese día.
      */
-    public static function expiredEquipment(string $delegation, string $series, int $code, string $date): array
+    public static function expiredEquipment(string $delegation, string $series, int $code, string $date, ?string $sampled = null, array $inSitu = []): array
     {
         $uses = DB::connection('dynamic')->table('ALMMOV')
             ->join('ALMSEL', fn ($j) => $j->on('ALMSEL.PRD3DEL', '=', 'ALMMOV.PRD2DEL')->on('ALMSEL.PRD3COD', '=', 'ALMMOV.PRD2COD')
@@ -664,14 +666,16 @@ class VeolabStock
 
         $expired = [];
         foreach ($uses as $use) {
-            $reason = self::expiredReason($use->SELCESA, $use->SELDCAL, $use->SELDVER, $use->SELDMAN, $use->SELDCAD, $date);
+            $tec = ((string) $use->TEC2DEL)."\x1B".$use->TEC2COD;
+            $day = $sampled !== null && isset($inSitu[$tec]) ? $sampled : $date;
+            $reason = self::expiredReason($use->SELCESA, $use->SELDCAL, $use->SELDVER, $use->SELDMAN, $use->SELDCAD, $day);
             if ($reason === '') {
                 continue;
             }
             // ALM_TextoEquipo: la serie oculta de los productos sin series no se muestra
             $lot = (string) $use->SEL2COD;
             $text = (string) $use->PRDCDES.($lot !== '' && $lot !== self::SERIE_UNICA ? " ({$lot})" : '');
-            $expired[((string) $use->TEC2DEL)."\x1B".$use->TEC2COD][] = $text.': '.$reason;
+            $expired[$tec][] = $text.': '.$reason;
         }
 
         return $expired;

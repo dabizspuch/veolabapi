@@ -49,7 +49,7 @@ class WebResultadosTest extends TestCase
     {
         $tablas = [
             'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'OPECDES', 'OPECREF', 'OPEBANU', 'CLI2DEL', 'CLI2COD', 'DIC2DEL', 'OPEBURG'], 'i' => ['OPE1COD', 'OPENEST', 'DIC2COD'],
-                'd' => ['OPETREP', 'OPEDINI', 'OPEDFIN']],
+                'd' => ['OPETREC', 'OPETREP', 'OPEDINI', 'OPEDFIN']],
             'LABDIC' => ['s' => ['DEL3COD', 'DICCDES', 'DICBBAJ'], 'i' => ['DIC1COD']],
             'LABRES' => ['s' => ['OPE3DEL', 'OPE3SER', 'TEC3DEL', 'TEC3COD', 'RESCNOM', 'RESCUNI', 'RESCOBS', 'EMP2DEL', 'SEC2DEL', 'RESCNOR'],
                 'i' => ['OPE3COD', 'RESNORD', 'EMP2COD', 'SEC2COD', 'RESNTIE'], 'd' => ['RESTINI', 'RESTFIN', 'RESDACR']],

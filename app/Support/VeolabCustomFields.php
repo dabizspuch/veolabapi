@@ -619,12 +619,13 @@ class VeolabCustomFields
      * EMPCNOM y PUMCDES (nombre del empleado recolector y del punto de muestreo)
      * no se leen aquí: no admiten predeterminado y no están en la tabla.
      */
-    public const FIXED_FIELDS = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'OPECLUR', 'PUMCDES', 'OPECLOT', 'OPECMAR', 'OPEDELA', 'OPEDCAD',
-        'OPENENV', 'OPECTEM', 'OPECCLO', 'OPECPHS', 'OPECCDT', 'OPECCAN', 'OPECUNI', 'OPECOBS', 'OPECENV', 'OPECCNS', 'OPECTRA',
+    public const FIXED_FIELDS = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'OPECLUR', 'OPECAMB', 'PUMCDES', 'OPECLOT', 'OPECMAR', 'OPEDELA', 'OPEDCAD',
+        'OPENENV', 'OPECTEM', 'OPECCLO', 'OPECPHS', 'OPECCDT', 'OPECCAN', 'OPECUNI', 'OPECOBS', 'OPECDSV', 'OPECENV', 'OPECCNS', 'OPECTRA',
         'OPECCRE', 'OPECPED', 'OPECIAC', 'OPECDIR', 'OPENRED', 'OPENLOC'];
 
     /** Campos de recolección nuevos en Veolab 3 (AUT_CAMPOS_RECOLECCION): de baja mientras la delegación no los configure. */
-    public const RECOLLECTION_FIELDS = ['OPEDELA', 'OPEDCAD', 'OPECCLO', 'OPECPHS', 'OPECCDT', 'OPECCRE', 'OPECIAC', 'OPECPED', 'OPECTRA', 'OPECCNS'];
+    public const RECOLLECTION_FIELDS = ['OPEDELA', 'OPEDCAD', 'OPECCLO', 'OPECPHS', 'OPECCDT', 'OPECCRE', 'OPECIAC', 'OPECPED', 'OPECTRA', 'OPECCNS',
+        'OPECAMB', 'OPECDSV'];
 
     /** Campos fijos sin predeterminado ni fórmula: se eligen de una lista con código o se rellenan desde otro dato. */
     private const FIXED_WITHOUT_DEFAULT = ['EMPCNOM', 'OPECREC', 'OPECTIM', 'PUMCDES', 'OPECDIR', 'OPENRED', 'OPENLOC'];
@@ -639,7 +640,7 @@ class VeolabCustomFields
         'OPECOBS' => 'observacionesoperacion', 'OPECENV' => 'envaseoperacion', 'OPECCNS' => 'conservacionoperacion',
         'OPECTRA' => 'transporteoperacion', 'OPECCRE' => 'condicionesrecepcionoperacion', 'OPECPED' => 'pedidooperacion',
         'OPECIAC' => 'informacionclienteoperacion', 'OPECDIR' => 'direccionoperacion', 'OPENRED' => 'redoperacion',
-        'OPENLOC' => 'localidadoperacion',
+        'OPENLOC' => 'localidadoperacion', 'OPECAMB' => 'condicionesambientalesoperacion', 'OPECDSV' => 'desviacionesmuestreooperacion',
     ];
 
     /** Símbolo que precede al nombre de un autodefinible en field() (EXP_SIMBOLO_AUTODEFINIBLE). */

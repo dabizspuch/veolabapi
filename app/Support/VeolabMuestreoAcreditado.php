@@ -584,6 +584,40 @@ class VeolabMuestreoAcreditado
             })->all();
     }
 
+    /**
+     * Lo registrado de una visita (recogida), de lo primero a lo último: cada firma, cada acta guardada
+     * (con su huella) y cada reapertura, con su motivo y la firma que se quitó. Las tomas y correcciones
+     * van en el historial de cada muestra.
+     */
+    public static function historialRecogida(array $recogida): array
+    {
+        if (! self::conRegistro()) {
+            return [];
+        }
+
+        return DB::connection('dynamic')->table('LABRMU')->where('RCG2DEL', $recogida[0])->where('RCG2SER', $recogida[1])->where('RCG2COD', $recogida[2])
+            ->whereIn('RMUCTIP', [self::FIRMA, self::ACTA, self::REAPERTURA])->orderBy('RMUTSER')->limit(100)->get()
+            ->map(function ($r) {
+                // La reapertura guarda en RMUCANT la firma quitada; la firma y el acta, lo suyo en RMUCNUE
+                $datos = json_decode((string) ($r->RMUCTIP === self::REAPERTURA ? $r->RMUCANT : $r->RMUCNUE), true) ?: [];
+
+                return [
+                    'tipo' => match ($r->RMUCTIP) {
+                        self::FIRMA => 'firma', self::ACTA => 'acta', default => 'reapertura'
+                    },
+                    'cuando' => self::hora($r->RMUTSER),
+                    'dispositivo' => self::hora($r->RMUTDIS),
+                    'usuario' => trim((string) $r->RMUCUSU),
+                    'motivo' => trim((string) $r->RMUCMOT) ?: null,
+                    'firma' => trim((string) ($datos['firma'] ?? '')) ?: null,
+                    'dibujada' => ($datos['dibujada'] ?? false) === true,
+                    'firmada' => $datos['firmada'] ?? null,
+                    'documento' => $datos['documento'] ?? null,
+                    'huella' => trim((string) $r->RMUCHAS) ?: null,
+                ];
+            })->all();
+    }
+
     private static function hora($valor): ?string
     {
         return $valor === null || $valor === '' ? null : str_replace(' ', 'T', substr((string) $valor, 0, 19));

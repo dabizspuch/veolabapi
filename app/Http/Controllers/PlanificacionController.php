@@ -85,6 +85,13 @@ class PlanificacionController extends BaseController
             unset($this->mapping['plazo']);
             $this->unsupported['plazo'] = '3.1';
         }
+        // Condiciones ambientales y desviaciones del muestreo (Veolab 3.2), igual
+        foreach (['condiciones_ambientales', 'desviaciones_muestreo'] as $param) {
+            if (isset($this->mapping[$param]) && ! VeolabEsquema::tieneColumna('LABPLO', $this->mapping[$param])) {
+                unset($this->mapping[$param]);
+                $this->unsupported[$param] = '3.2';
+            }
+        }
 
         return null;
     }
@@ -150,6 +157,8 @@ class PlanificacionController extends BaseController
         'pedido'                         => 'PLOCPED',
         'transporte'                     => 'PLOCTRA',
         'conservacion'                   => 'PLOCCNS',
+        'condiciones_ambientales'        => 'PLOCAMB',
+        'desviaciones_muestreo'          => 'PLOCDSV',
         'cantidad'                       => 'PLOCCAN',
         'unidad'                         => 'PLOCUNI',
         'tipo_desglose'                  => 'PLOCTID',
@@ -239,6 +248,8 @@ class PlanificacionController extends BaseController
             'pedido'                         => 'nullable|string|max:50',
             'transporte'                     => 'nullable|string|max:100',
             'conservacion'                   => 'nullable|string|max:100',
+            'condiciones_ambientales'        => 'nullable|string|max:255',
+            'desviaciones_muestreo'          => 'nullable|string|max:255',
             'plazo'                          => 'nullable|in:D,M',
             'cantidad'                       => 'nullable|string|max:50',
             'unidad'                         => 'nullable|string|max:15',

@@ -932,7 +932,7 @@ class VeolabWebResultados
     private const CAMPOS = ['RES.OPE3DEL', 'RES.OPE3SER', 'RES.OPE3COD', 'RES.TEC3DEL', 'RES.TEC3COD', 'RES.RESCNOM', 'RES.RESCUNI',
         'RES.RESTINI', 'RES.RESTFIN', 'RES.RESCOBS', 'RES.EMP2DEL', 'RES.EMP2COD', 'RES.SEC2DEL', 'RES.SEC2COD', 'SEC.SECCDES', 'SEC.SECNICO', 'RES.RESDACR',
         'RES.RESCNOR', 'RES.RESNORD', 'RES.RESNTIE', 'SEC.SECNORD',
-        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREP', 'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.DIC2DEL', 'OPE.DIC2COD',
+        'OPE.OPECREF', 'OPE.OPECDES', 'OPE.CLI2DEL', 'OPE.CLI2COD', 'OPE.OPENEST', 'OPE.OPETREC', 'OPE.OPETREP', 'OPE.OPEDINI', 'OPE.OPEDFIN', 'OPE.DIC2DEL', 'OPE.DIC2COD',
         'OPE.OPEBURG'];
 
     /** Filas (visibles) de una operación; con la rejilla del motor, como quedarían. */
@@ -1126,7 +1126,7 @@ class VeolabWebResultados
      * con el módulo ALM y «Bloquear», equipos vencidos o fuera de uso en la fecha del análisis
      * (RevisarEquiposVencidos); con «Bloquear», analista de una técnica acreditada con su
      * autorización registrada y no vigente (RevisarAutorizaciones). La fecha, la de inicio de la
-     * operación o hoy. clave de operación y técnica => texto.
+     * operación o hoy; en lo que se mide en campo, la de la toma. clave de operación y técnica => texto.
      */
     private static function bloqueosParametro(array $ctx, array $tecnicas): array
     {
@@ -1139,6 +1139,12 @@ class VeolabWebResultados
             return [];
         }
 
+        $inSitu = [];
+        if (VeolabEsquema::tieneColumna('LABTEC', 'TECBCAM')) {
+            foreach ($db->table('LABTEC')->where('TECBCAM', 'T')->get(['DEL3COD', 'TEC1COD']) as $c) {
+                $inSitu[VeolabResults::key((string) $c->DEL3COD, (string) $c->TEC1COD)] = true;
+            }
+        }
         $vencidos = [];
         $acreditadas = [];
         $out = [];
@@ -1147,12 +1153,13 @@ class VeolabWebResultados
             [$tecDel, $tecCod] = [(string) $t->TEC3DEL, (string) $t->TEC3COD];
             $tec = VeolabResults::key($tecDel, $tecCod);
             $fecha = $t->OPEDINI ? substr((string) $t->OPEDINI, 0, 10) : date('Y-m-d');
+            $toma = empty($t->OPETREC) ? null : substr((string) $t->OPETREC, 0, 10);
             $texto = null;
             if ($cartas && VeolabControlCharts::blocked($tecDel, $tecCod, $op, $ctx['usuario'][0])) {
                 $texto = 'El gráfico de control del parámetro está en error: hay que corregirlo antes de grabar sus resultados';
             }
             if ($texto === null && $equipos) {
-                $vencidos[self::clave($op)] ??= VeolabStock::expiredEquipment($op[0], $op[1], $op[2], $fecha);
+                $vencidos[self::clave($op)] ??= VeolabStock::expiredEquipment($op[0], $op[1], $op[2], $fecha, $toma, $inSitu);
                 if (isset($vencidos[self::clave($op)][$tec])) {
                     $texto = 'Usa equipos vencidos o fuera de uso en la fecha del análisis: '.implode('; ', $vencidos[self::clave($op)][$tec]);
                 }
@@ -1160,7 +1167,8 @@ class VeolabWebResultados
             if ($texto === null && $autorizaciones && (int) $t->EMP2COD > 0) {
                 $acreditadas[$tec] ??= $db->table('LABTEC')->where('DEL3COD', $tecDel)->where('TEC1COD', $tecCod)
                     ->whereNotNull('TECDACR')->exists();
-                if ($acreditadas[$tec] && VeolabAuthorizations::notAuthorized((string) $t->EMP2DEL, (int) $t->EMP2COD, $tecDel, $tecCod, $fecha)) {
+                if ($acreditadas[$tec] && VeolabAuthorizations::notAuthorized((string) $t->EMP2DEL, (int) $t->EMP2COD, $tecDel, $tecCod,
+                    $toma !== null && isset($inSitu[$tec]) ? $toma : $fecha)) {
                     $texto = 'El analista no tiene autorización vigente para este parámetro en la fecha del análisis';
                 }
             }

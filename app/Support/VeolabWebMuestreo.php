@@ -1752,10 +1752,10 @@ class VeolabWebMuestreo
 
     /** Columna de la pestaña Recolección => parámetro de la operación, en el orden de Veolab (AUT_CAMPOS_FIJOS). */
     private const CAMPOS_FIJOS = [
-        'OPECLUR' => 'lugar_recogida', 'OPECLOT' => 'lote_muestra', 'OPECMAR' => 'marca', 'OPEDELA' => 'fecha_elaboracion',
+        'OPECLUR' => 'lugar_recogida', 'OPECAMB' => 'condiciones_ambientales', 'OPECLOT' => 'lote_muestra', 'OPECMAR' => 'marca', 'OPEDELA' => 'fecha_elaboracion',
         'OPEDCAD' => 'fecha_caducidad', 'OPENENV' => 'numero_envases', 'OPECTEM' => 'temperatura', 'OPECCLO' => 'cloro_libre',
         'OPECPHS' => 'ph', 'OPECCDT' => 'conductividad', 'OPECCAN' => 'cantidad', 'OPECUNI' => 'unidad',
-        'OPECOBS' => 'observaciones', 'OPECENV' => 'envase', 'OPECCNS' => 'conservacion', 'OPECTRA' => 'transporte',
+        'OPECOBS' => 'observaciones', 'OPECDSV' => 'desviaciones_muestreo', 'OPECENV' => 'envase', 'OPECCNS' => 'conservacion', 'OPECTRA' => 'transporte',
         'OPECCRE' => 'condiciones_recepcion', 'OPECPED' => 'pedido', 'OPECIAC' => 'informacion_cliente',
     ];
 
@@ -1850,6 +1850,7 @@ class VeolabWebMuestreo
             if ($m['estado'] === self::TOMADA && ($clave = self::claveMuestra($m['id'])) !== null
                 && ($op = self::operacionDeMuestra($clave)) !== null) {
                 $m += self::datosDeLaToma($op, $hayInSitu);
+                $m['condiciones'] = (object) self::condicionesDeLaToma($op);
                 if ($m['tipo'] === 'no_programada') {
                     // Sin análisis previstos, lo medido va en los campos de la toma
                     $m['campos_medidos'] = (object) self::camposMedidos($op);
@@ -1938,6 +1939,20 @@ class VeolabWebMuestreo
         }
 
         return array_filter($medidos, fn ($v) => $v !== '');
+    }
+
+    /** Condiciones ambientales y desviaciones del muestreo anotadas en la toma (id del campo => valor), para el acta. */
+    private static function condicionesDeLaToma(array $op): array
+    {
+        $columnas = array_values(array_filter(['OPECAMB', 'OPECDSV'], fn ($c) => VeolabEsquema::tieneColumna('LABOPE', $c)));
+        $fila = $columnas === [] ? null : DB::connection('dynamic')->table('LABOPE')
+            ->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])->first($columnas);
+        $valores = [];
+        foreach ($columnas as $c) {
+            $valores['F:'.$c] = trim((string) ($fila->{$c} ?? ''));
+        }
+
+        return array_filter($valores, fn ($v) => $v !== '');
     }
 
     /** Cuándo se tomó la muestra y lo medido en campo (nombre, unidad, valor), para el acta. */
@@ -2358,6 +2373,8 @@ class VeolabWebMuestreo
             'firma_dibujada' => VeolabCollections::signatureAvailable(),
             'actas' => self::actasRecogida($del, $ser, $cod),
             'fotos' => self::fotosGuardadas($del, ['RCG2SER' => $ser, 'RCG2COD' => $cod]),
+            // Firmas, actas y reaperturas registradas (vacío si el laboratorio no lleva el registro del muestreo)
+            'historial' => VeolabMuestreoAcreditado::historialRecogida([$del, $ser, $cod]),
         ] : []);
     }
 
