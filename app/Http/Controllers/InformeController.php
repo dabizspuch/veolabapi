@@ -237,7 +237,7 @@ class InformeController extends BaseController
             [$data['forma_envio_delegacion'], $data['forma_envio_codigo']] = $delivery;
         }
         if (! array_key_exists('opiniones', $data)) {
-            $data['opiniones'] = VeolabReports::defaultOpinion($operations, ! empty($data['normativa_codigo']));
+            $data['opiniones'] = VeolabReports::defaultOpinion($operations, ! empty($data['normativa_codigo']), (string) ($data['delegacion'] ?? ''));
         }
 
         return $data;

@@ -399,12 +399,18 @@ class VeolabReports
     /**
      * ObtenerOpinion: opinión automática (LABOEI.OEICAUT): por marca de los
      * resultados ('M') o sin marcas ('I'); si no hay, con normativa ('C') o
-     * sin ella ('S').
+     * sin ella ('S'). Solo las de la delegación del informe y las comunes, y la
+     * primera en el orden del listado (OEINORD desde Veolab 3.2).
      */
-    public static function defaultOpinion(array $operations, bool $hasRegulation): string
+    public static function defaultOpinion(array $operations, bool $hasRegulation, string $delegation = ''): string
     {
         $db = DB::connection('dynamic');
-        $opinions = fn () => $db->table('LABOEI')->orderBy('DEL3COD')->orderBy('OEI1COD');
+        $ordered = VeolabVersion::atLeast('3.2');
+        $opinions = fn () => $db->table('LABOEI')
+            ->when($delegation !== '', fn ($q) => $q->whereIn('DEL3COD', ['', $delegation]))
+            ->orderBy('DEL3COD')
+            ->when($ordered, fn ($q) => $q->orderBy('OEINORD'))
+            ->orderBy('OEI1COD');
 
         $marks = self::whereOperations($db->table('LABCOR'), $operations, ['OPE3DEL', 'OPE3SER', 'OPE3COD'])
             ->where('MAR2COD', '<>', 0)->distinct()->get(['MAR2DEL', 'MAR2COD']);

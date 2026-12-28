@@ -1118,6 +1118,9 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
   documento; y al borrar, dar de baja, pasar a cliente o cambiar de perfil al último usuario que gestiona usuarios.
   Operaciones: al borrarlas quedan libres sus etiquetas. Facturas: marcar enviada, cobrada o contabilizada una emitida
   archiva sus operaciones según `CONCARC` (esto y el bloqueo del dueño de eventos, solo en Veolab 3); archivar graba `OPEDARC` y desarchivar la quita. Probado el 26-12-2026 en copias 3.2, 3.1, 3.0, 2.4 y 2.3.
+- Veolab 3.2 (28-dic): `orden` en `/opiniones` (`OEINORD`): posición en el listado dentro de su delegación; sin
+  indicarlo, la nueva va al final. La opinión automática de un informe nuevo es la primera según ese orden y, en todas
+  las versiones, solo de la delegación del informe o común.
 - Veolab 3.2 (22-dic): `entorno_igeo` en `/operaciones` (`OPECIGO`: P producción, T pruebas) e `igeo_entorno`
   en `/configuracion/general` (`PARCIGE`, entorno activo). Una nueva exportación de un informe rechazado por iGEO
   (`OPECIGE = X`) vuelve a dejarlo pendiente de enviar.

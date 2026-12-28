@@ -4,11 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Http\Controllers\Concerns\ChecksVeolabReferences;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Opiniones e interpretaciones (LABOEI): textos para los informes. La
  * automática (`automatica`) se propone al crear informes: C con normativa,
- * S sin normativa, M por la marca de los resultados, I sin marcas.
+ * S sin normativa, M por la marca de los resultados, I sin marcas. Si cumplen
+ * varias, se propone la primera según `orden` (desde Veolab 3.2).
  */
 class OpinionController extends BaseController
 {
@@ -31,7 +33,10 @@ class OpinionController extends BaseController
         'automatica'       => 'OEICAUT',
         'marca_delegacion' => 'MAR2DEL',
         'marca_codigo'     => 'MAR2COD',
+        'orden'            => 'OEINORD',
     ];
+
+    protected array $since = ['orden' => '3.2'];
 
     protected array $foreignKeys = ['marca' => 'int'];
 
@@ -44,6 +49,7 @@ class OpinionController extends BaseController
             'automatica'       => 'nullable|string|in:C,S,M,I',
             'marca_delegacion' => 'nullable|string|max:10',
             'marca_codigo'     => 'nullable|integer',
+            'orden'            => 'nullable|integer|min:1',
         ];
     }
 
@@ -65,6 +71,16 @@ class OpinionController extends BaseController
         }
         if (($data['automatica'] ?? null) === 'M' && ! $keys && empty($data['marca_codigo'])) {
             throw new BusinessRuleException('La opinión automática por marca requiere indicar la marca');
+        }
+
+        // La nueva va detrás de las demás de su delegación, como en Veolab.
+        if ($this->supports('orden')) {
+            if (! $keys) {
+                $data['orden'] ??= (int) DB::connection('dynamic')->table('LABOEI')
+                    ->where('DEL3COD', (string) ($data['delegacion'] ?? ''))->max('OEINORD') + 1;
+            } elseif (array_key_exists('orden', $data) && $data['orden'] === null) {
+                unset($data['orden']);
+            }
         }
 
         return $data;
