@@ -8,7 +8,8 @@ use Illuminate\Support\Str;
 
 /**
  * Pago con tarjeta de los pedidos de la tienda (VeolabTienda) por el TPV virtual de Redsys del
- * laboratorio: lo configura veolab:web-tienda-pago con los datos que le da su banco, y el dinero
+ * laboratorio: lo configura el laboratorio en Veolab (VeolabTiendaRegistro) o
+ * veolab:web-tienda-pago, con los datos que le da su banco, y el dinero
  * va directo a su cuenta (Veolab Web no lo toca).
  *
  *  - Al hacer el pedido con tarjeta se crea un pago pendiente (tienda_pagos) y el navegador va a
@@ -46,7 +47,8 @@ class VeolabTiendaPago
     {
         $clave = VeolabWebInformes::claveDe((string) $pedido['id'], 3);
 
-        return self::nuevo($laboratorio, (string) $pedido['pedido'], [(string) $clave[0], (string) $clave[1], (int) $clave[2]], (float) $pedido['importe']);
+        return self::nuevo($laboratorio, (string) $pedido['pedido'], [(string) $clave[0], (string) $clave[1], (int) $clave[2]],
+            (float) ($pedido['total'] ?? $pedido['importe']));
     }
 
     /** Otro intento de un pago que no se llegó a cobrar; null si no existe o el pedido ya está pagado. */

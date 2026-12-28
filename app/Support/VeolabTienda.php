@@ -13,7 +13,11 @@ use Illuminate\Support\Facades\RateLimiter;
  * para todos los laboratorios: el identificador público de la URL
  * (users.tienda) dice de cuál es.
  *
- *  - Requisitos: tienda activa, módulo WEB, Veolab Web contratado y módulo SOL.
+ *  - Requisitos: tienda activa, módulo WEB, Veolab Web y tienda contratados (aplicación de
+ *    licencias de SPUCH) y módulo SOL.
+ *  - Configuración: desde la 3.2, la tabla LABTIE del laboratorio (Configurar tienda) con el módulo
+ *    TIE activo; en la base central quedan solo el identificador y los datos de Redsys, que registra
+ *    Veolab (VeolabTiendaRegistro). En bases anteriores, users.tienda_* (veolab:web-tienda).
  *  - Catálogo y precios: los de Solicitudes (SERBWEB, no exclusivos de otro
  *    cliente) para el cliente de la tienda (users.tienda_cliente_*): su tarifa
  *    da los precios. Nunca se acepta el precio del navegador.
@@ -59,12 +63,18 @@ class VeolabTienda
             return null;
         }
         $laboratorio = User::where('tienda', $identificador)->where('tienda_activa', true)->first();
-        if (! $laboratorio || (string) $laboratorio->tienda_cliente_codigo === '') {
+        if (! $laboratorio) {
             return null;
         }
         VeolabTenant::conectar($laboratorio->name);
+        if (self::conModulo() && ! self::aplicarConfiguracion($laboratorio)) {
+            return null;
+        }
+        if ((string) $laboratorio->tienda_cliente_codigo === '') {
+            return null;
+        }
         $db = DB::connection('dynamic');
-        if (! VeolabWebUser::moduloWeb() || ! VeolabServicioWeb::contratado($laboratorio->name)
+        if (! VeolabWebUser::moduloWeb() || ! VeolabServicioWeb::contratado($laboratorio->name, VeolabServicioWeb::TIENDA)
             || ! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'SOL')) {
             return null;
         }
@@ -73,6 +83,52 @@ class VeolabTienda
             ->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'))->exists();
 
         return $existe ? $laboratorio : null;
+    }
+
+    /** ¿Configura el laboratorio la tienda desde Veolab (tabla LABTIE, desde la 3.2)? */
+    public static function conModulo(): bool
+    {
+        return VeolabEsquema::tieneTabla('LABTIE');
+    }
+
+    /**
+     * Pone en $laboratorio (solo en memoria, no se guarda) lo configurado en LABTIE. False si la
+     * tienda está cerrada o el módulo TIE no está activo.
+     */
+    private static function aplicarConfiguracion(User $laboratorio): bool
+    {
+        $db = DB::connection('dynamic');
+        $t = $db->table('LABTIE')->where('TIE1COD', 1)->first();
+        if (! $t || ($t->TIEBACT ?? '') !== 'T' || ! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'TIE')) {
+            return false;
+        }
+        $laboratorio->forceFill([
+            'tienda_cliente_delegacion' => (string) $t->CLI2DEL,
+            'tienda_cliente_codigo'     => (string) $t->CLI2COD,
+            'tienda_delegacion'         => (string) $t->DEL2COD,
+        ]);
+        $condiciones = trim((string) ($t->TIECCON ?? ''));
+        self::$opciones[$laboratorio->id] = [
+            'condiciones_url' => preg_match('~^https?://~i', $condiciones) ? $condiciones : null,
+            'transferencia'   => ($t->TIEBTRA ?? '') === 'T',
+            'instrucciones'   => trim((string) ($t->TIECTRA ?? '')),
+        ];
+
+        return true;
+    }
+
+    /** Lo configurado en LABTIE que no está en users, por laboratorio (de la última vez que se abrió). */
+    private static array $opciones = [];
+
+    /**
+     * Condiciones de venta y pago por transferencia. Sin LABTIE: sin condiciones y con transferencia.
+     *
+     * @return array{condiciones_url: ?string, transferencia: bool, instrucciones: string}
+     */
+    public static function opciones(User $laboratorio): array
+    {
+        return self::conModulo() && isset(self::$opciones[$laboratorio->id]) ? self::$opciones[$laboratorio->id]
+            : ['condiciones_url' => null, 'transferencia' => true, 'instrucciones' => ''];
     }
 
     /** Cliente de la tienda (genérico): sus precios y, si el comprador no se identifica, el de su pedido. */
@@ -137,27 +193,33 @@ class VeolabTienda
             'email'          => $dato('DELCEMA'),
             'telefono'       => $dato('DELCTEL'),
             'privacidad_url' => str_starts_with(strtolower($dato('DELCPRI')), 'https://') ? $dato('DELCPRI') : $laboratorio->web_privacidad_url,
+            // Con él empieza elegido el país del comprador
+            'pais'           => VeolabTiendaImpuestos::paisIso2($dato('DELCPAI')),
+            'condiciones_url' => self::opciones($laboratorio)['condiciones_url'],
             'logo'           => $logo ? substr(md5($logo['contenido']), 0, 12) : null,
         ];
     }
 
     /**
      * Crea el pedido. $datos ya validados por el controlador: comprador {nombre, email, telefono,
-     * nif, empresa, direccion, codigo_postal, poblacion, provincia}, lineas [{servicio, cantidad, bono?}] (bono: muestras del
+     * nif, empresa, direccion, codigo_postal, poblacion, provincia, pais, es_empresa, sin_vies}, lineas [{servicio, cantidad, bono?}] (bono: muestras del
      * bono que se compra de ese análisis; sin él, muestras sueltas),
      * envio (E: lo envía, R: recogida, L: la toma el laboratorio), fecha_recogida, franja, observaciones.
      */
     public static function pedido(User $laboratorio, array $datos, int $idioma): array
     {
+        // Antes de la transacción: VIES puede tardar unos segundos
+        $comprador = self::comprador($datos['comprador'] ?? []);
+        $impuestos = VeolabTiendaImpuestos::delComprador($laboratorio, $comprador);
+
         // Todo o nada: si el pedido no se puede crear, tampoco queda el cliente dado de alta
-        return DB::connection('dynamic')->transaction(fn () => self::crearPedido($laboratorio, $datos, $idioma));
+        return DB::connection('dynamic')->transaction(fn () => self::crearPedido($laboratorio, $datos, $comprador, $impuestos, $idioma));
     }
 
-    private static function crearPedido(User $laboratorio, array $datos, int $idioma): array
+    private static function crearPedido(User $laboratorio, array $datos, array $comprador, ?array $impuestos, int $idioma): array
     {
         $ctx = self::contexto($laboratorio);
-        $comprador = self::comprador($datos['comprador'] ?? []);
-        [$cliente, $situacion, $sugeridos] = self::clienteDelComprador($laboratorio, $comprador);
+        [$cliente, $situacion, $sugeridos] = self::clienteDelComprador($laboratorio, $comprador, $impuestos);
 
         $nota = match ($situacion) {
             'sugerido' => 'Pedido de la tienda online. Por su NIF, email o nombre podría ser del cliente '.$sugeridos
@@ -165,8 +227,9 @@ class VeolabTienda
             'creado'   => 'Pedido de la tienda online. Cliente dado de alta automáticamente con los datos del comprador: revísalo.',
             default    => 'Pedido de la tienda online. El comprador no se ha podido identificar como cliente: complétalo con sus datos.',
         };
+        $nota = trim($nota.' '.($impuestos['nota'] ?? ''));
         $direccion = implode(', ', array_filter([$comprador['direccion'],
-            trim($comprador['codigo_postal'].' '.$comprador['poblacion']), $comprador['provincia']]));
+            trim($comprador['codigo_postal'].' '.$comprador['poblacion']), $comprador['provincia'], $comprador['pais'] === 'ES' ? '' : $comprador['pais']]));
 
         // E: la envía; R: recogida; L: la toma el laboratorio (análisis que lo exigen, SERBTOM)
         $toma = in_array($datos['envio'] ?? 'E', ['E', 'R', 'L'], true) ? $datos['envio'] : 'E';
@@ -183,10 +246,15 @@ class VeolabTienda
             'email'          => $comprador['email'],
             'telefono'       => $comprador['telefono'],
         ];
+        $revisar = ($impuestos['tratamiento'] ?? '') === VeolabTiendaImpuestos::REVISAR;
+        $cobro = ['impuestos' => $impuestos,
+            'forma'      => $revisar ? '' : (($datos['pago'] ?? '') === 'T' && VeolabTiendaPago::activo($laboratorio) ? 'T' : 'B')];
 
-        $resultado = VeolabWebSolicitudes::crearPedidoTienda($ctx, $cliente, $solicitud, $comprador, $nota, $idioma);
+        $resultado = VeolabWebSolicitudes::crearPedidoTienda($ctx, $cliente, $solicitud, $comprador, $nota, $idioma, $cobro);
+        $instrucciones = self::opciones($laboratorio)['instrucciones'];
 
-        return $resultado + ['email' => $comprador['email']];
+        return $resultado + ['email' => $comprador['email']]
+            + ($cobro['forma'] === 'B' && $instrucciones !== '' ? ['instrucciones' => $instrucciones] : []);
     }
 
     /** Datos del comprador recortados a lo que cabe en Veolab. */
@@ -204,6 +272,9 @@ class VeolabTienda
             'codigo_postal' => $texto('codigo_postal', 10),
             'poblacion'     => $texto('poblacion', 100),
             'provincia'     => $texto('provincia', 100),
+            'pais'          => mb_strtoupper($texto('pais', 2)) ?: 'ES',
+            'es_empresa'    => (bool) ($c['es_empresa'] ?? false),
+            'sin_vies'      => $texto('sin_vies', 1),
         ];
     }
 
@@ -219,7 +290,7 @@ class VeolabTienda
      *
      * @return array{0: array{0: string, 1: string}, 1: string, 2: string}
      */
-    private static function clienteDelComprador(User $laboratorio, array $comprador): array
+    private static function clienteDelComprador(User $laboratorio, array $comprador, ?array $impuestos): array
     {
         $tienda = self::clienteTienda($laboratorio);
         $candidatos = self::clientesParecidos($comprador);
@@ -237,7 +308,7 @@ class VeolabTienda
         }
         RateLimiter::hit($altas, 86400);
 
-        return [self::crearCliente($laboratorio, $comprador), 'creado', ''];
+        return [self::crearCliente($laboratorio, $comprador, $impuestos), 'creado', ''];
     }
 
     /** Clientes activos cuyo NIF, alguno de sus emails o su nombre coinciden con los del comprador. */
@@ -272,14 +343,27 @@ class VeolabTienda
     }
 
     /** Alta del cliente del comprador, con la tarifa del cliente de la tienda (sus mismos precios). */
-    private static function crearCliente(User $laboratorio, array $comprador): array
+    private static function crearCliente(User $laboratorio, array $comprador, ?array $impuestos): array
     {
         $db = DB::connection('dynamic');
         $tienda = self::clienteTienda($laboratorio);
         $delegacion = $tienda[0];
         $tarifa = $db->table('SINCLI')->where('DEL3COD', $tienda[0])->where('CLI1COD', $tienda[1])->first(['TAR2DEL', 'TAR2COD']);
+        $fiscales = [];
+        if ($impuestos !== null) {
+            // Los impuestos que se le han aplicado; por revisar, en blanco para que los ponga el laboratorio
+            $impuesto = VeolabTiendaImpuestos::impuesto($laboratorio);
+            $fiscales = [
+                'CLICPA1' => VeolabTiendaImpuestos::paisVeolab($comprador['pais']),
+                'CLICTIP' => $comprador['es_empresa'] ? 'J' : 'F',
+                'CLICRES' => VeolabTiendaImpuestos::residencia($comprador['pais']),
+            ] + ($impuestos['tratamiento'] === VeolabTiendaImpuestos::REVISAR ? [] : [
+                'CLICTI1' => $impuesto['nombre'],
+                'CLICII1' => str_replace('.', ',', (string) $impuestos['porcentaje']).'%',
+            ]);
+        }
 
-        return $db->transaction(function () use ($db, $delegacion, $tarifa, $comprador) {
+        return $db->transaction(function () use ($db, $delegacion, $tarifa, $comprador, $fiscales) {
             $codigo = self::codigoLibre($delegacion);
             $nombre = $comprador['empresa'] !== '' ? $comprador['empresa'] : $comprador['nombre'];
             $db->table('SINCLI')->insert([
@@ -301,7 +385,7 @@ class VeolabTienda
                 'CLICOBS' => 'Alta automática desde la tienda online de Veolab Web',
                 'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
                 'TAR2COD' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (int) $tarifa->TAR2COD : null,
-            ]);
+            ] + $fiscales);
 
             return [$delegacion, $codigo];
         });

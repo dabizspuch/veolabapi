@@ -52,6 +52,8 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
     Route::match(['get', 'post'], '/pagos/{token}', [TiendaController::class, 'pago']);
     Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-pedido');
 });
+// Veolab registra la tienda de su laboratorio (Configurar tienda): se identifica con un código de un solo uso de su propia BD
+Route::post('tienda-configuracion', [TiendaController::class, 'configuracion'])->middleware('throttle:tienda-configuracion');
 // Aviso de Redsys: llega de sus servidores (todos los laboratorios desde las mismas direcciones)
 Route::post('tienda/{tienda}/redsys', [TiendaController::class, 'redsys'])->middleware('throttle:600,1');
 

@@ -49,8 +49,8 @@ return [
     | caducidad de los enlaces de acceso por email. Los dominios desde los que
     | se abre sesión van en SANCTUM_STATEFUL_DOMAINS.
     |
-    | El servicio contratado (Veolab Web en la aplicación de licencias de
-    | SPUCH) se consulta en getversion.php y se guarda unos minutos.
+    | Los servicios contratados (Veolab Web y la tienda, en la aplicación de
+    | licencias de SPUCH) se consultan en getversion.php y se guardan unos minutos.
     |
     */
 
@@ -59,6 +59,8 @@ return [
         'enlace_minutos'   => 15,
         'servicio_url'     => env('VEOLAB_SERVICIO_URL', 'https://www.spuch.com/private/getversion.php'),
         'servicio_minutos' => 10,
+        // Comprobación del NIF-IVA de las empresas de la UE que compran en la tienda
+        'vies_url'         => env('VEOLAB_VIES_URL', 'https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number'),
 
         // Versión vigente de las condiciones de uso (la misma que publica la web). Al cambiarla,
         // todas las cuentas tienen que aceptarlas de nuevo en su siguiente acceso.

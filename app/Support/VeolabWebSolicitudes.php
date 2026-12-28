@@ -991,9 +991,12 @@ class VeolabWebSolicitudes
         return max(0.0, self::totalLinea(self::totalLinea($precio, $descuento, $bono['cantidad']), $bono['descuento'], 1));
     }
 
-    /** Meses que dura un bono desde que se compra (LABCON.CONNBCA); 0: no caduca. */
+    /** Meses que dura un bono desde que se compra (LABTIE.TIENCAD o, antes de la 3.2, LABCON.CONNBCA); 0: no caduca. */
     public static function mesesBono(): int
     {
+        if (VeolabEsquema::tieneTabla('LABTIE')) {
+            return max(0, (int) DB::connection('dynamic')->table('LABTIE')->where('TIE1COD', 1)->value('TIENCAD'));
+        }
         if (! VeolabEsquema::tieneColumna('LABCON', 'CONNBCA')) {
             return 0;
         }
@@ -1304,13 +1307,14 @@ class VeolabWebSolicitudes
      *
      * @return array{id: string, pedido: string, importe: float, lineas: array}
      */
-    public static function crearPedidoTienda(array $ctx, array $cliente, array $datos, array $comprador, string $nota, int $idioma): array
+    public static function crearPedidoTienda(array $ctx, array $cliente, array $datos, array $comprador, string $nota, int $idioma,
+        array $cobro = []): array
     {
         $delegacion = $ctx['delegacion'];
         $preparado = self::preparar($ctx, $ctx['clientes'][0], $delegacion, $datos, $idioma, true);
         $db = DB::connection('dynamic');
 
-        return $db->transaction(function () use ($ctx, $cliente, $delegacion, $datos, $comprador, $nota, $preparado, $db) {
+        return $db->transaction(function () use ($ctx, $cliente, $delegacion, $datos, $comprador, $nota, $preparado, $db, $cobro) {
             $serie = self::serie($delegacion);
             do {
                 $codigo = VeolabCodes::next('LABSOL', $serie, $delegacion);
@@ -1340,7 +1344,21 @@ class VeolabWebSolicitudes
                     .' muestras de «'.$nombre.'» ('.number_format($b['importe'], 2, ',', '.').' cada uno).');
             }
 
-            $db->table('LABSOL')->insert(self::columnasCabecera($datos, $preparado) + [
+            // Con los impuestos configurados (3.2): el total que paga el comprador y cómo lo paga
+            $impuestos = $cobro['impuestos'] ?? null;
+            $revisar = $impuestos !== null && $impuestos['tratamiento'] === VeolabTiendaImpuestos::REVISAR;
+            $total = $impuestos === null || $revisar ? null : VeolabTiendaImpuestos::total($preparado['importe'], $impuestos['porcentaje']);
+            if ($total !== null) {
+                $nota = trim($nota.' Total: '.number_format($total, 2, ',', '.').' €'.($impuestos['porcentaje'] > 0
+                    ? ' con '.$impuestos['nombre'].' '.rtrim(rtrim(number_format($impuestos['porcentaje'], 2, ',', ''), '0'), ',').'%' : ' sin impuestos')
+                    .', '.(($cobro['forma'] ?? '') === 'T' ? 'con tarjeta' : 'por transferencia').'.');
+            }
+            $cobrado = VeolabEsquema::tieneColumna('LABSOL', 'SOLNTOT') ? [
+                'SOLCFPA' => ($cobro['forma'] ?? '') ?: null,
+                'SOLNTOT' => $total,
+                'SOLCVIE' => ($impuestos['vies'] ?? '') ?: null,
+            ] : [];
+            $db->table('LABSOL')->insert(self::columnasCabecera($datos, $preparado) + $cobrado + [
                 'DEL3COD' => $delegacion,
                 'SOL1SER' => $serie,
                 'SOL1COD' => $codigo,
@@ -1361,7 +1379,8 @@ class VeolabWebSolicitudes
             self::guardarBonos($delegacion, $pedido, $cliente, $tarifa, $preparado['bonos']);
             self::notificarNueva($clave, $cliente, (string) ($datos['descripcion'] ?? ''), ['', '']);
 
-            return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas];
+            return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas]
+                + ($impuestos === null ? [] : ['total' => $total, 'tratamiento' => $impuestos['tratamiento'], 'porcentaje' => $impuestos['porcentaje']]);
         });
     }
 
@@ -1565,7 +1584,8 @@ class VeolabWebSolicitudes
         $db->transaction(function () use ($db, $clave, $pedido, $nota) {
             $donde = fn () => $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
             $actual = trim((string) ($donde()->lockForUpdate()->value('SOLCNOI') ?? ''));
-            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)] + self::sinVer());
+            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)] + self::sinVer()
+                + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => now()->format('Y-m-d H:i:s')] : []));
             if (VeolabEsquema::tieneTabla('LABBON')) {
                 $meses = self::mesesBono();
                 $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update([

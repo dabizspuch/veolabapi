@@ -7,8 +7,10 @@ use App\Models\User;
 use App\Support\ServerError;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabTienda;
+use App\Support\VeolabTiendaImpuestos;
 use App\Support\VeolabTiendaPago;
 use App\Support\VeolabTiendaPedido;
+use App\Support\VeolabTiendaRegistro;
 use App\Support\VeolabWebInformes;
 use App\Support\VeolabWebSolicitudes;
 use App\Support\VeolabWebUser;
@@ -37,7 +39,9 @@ class TiendaController extends Controller
             // Meses que dura un bono desde la compra (0: no caduca)
             'bonos_meses' => VeolabWebSolicitudes::mesesBono(),
             // Formas de pago: con tarjeta, si el laboratorio tiene su TPV virtual configurado
-            'pago'        => ['tarjeta' => VeolabTiendaPago::activo($laboratorio)],
+            'pago'        => ['tarjeta' => VeolabTiendaPago::activo($laboratorio), 'transferencia' => VeolabTienda::opciones($laboratorio)['transferencia']],
+            // Impuesto que se añade a los precios (null: se enseñan sin impuestos)
+            'impuesto'    => VeolabTiendaImpuestos::impuesto($laboratorio),
         ]);
     }
 
@@ -89,6 +93,9 @@ class TiendaController extends Controller
     public function pedido(Request $request, string $tienda)
     {
         $laboratorio = $this->abrir($tienda);
+        $conImpuestos = VeolabTiendaImpuestos::impuesto($laboratorio) !== null;
+        $opciones = VeolabTienda::opciones($laboratorio);
+        $empresa = $conImpuestos && $request->boolean('comprador.es_empresa');
         $datos = $request->validate([
             'uuid'                     => 'required|uuid',
             'web'                      => 'nullable|string|max:0',
@@ -98,11 +105,17 @@ class TiendaController extends Controller
             'comprador.email'          => 'required|email|max:255',
             // Cifras, espacios y signos habituales, con seis cifras al menos (lo mismo que comprueba la tienda)
             'comprador.telefono'       => ['required', 'string', 'max:40', 'regex:/^\+?[\d\s().\/-]+$/', 'regex:/^(?:\D*\d){6}/'],
-            'comprador.nif'            => 'nullable|string|max:30',
-            'comprador.empresa'        => 'nullable|string|max:255',
+            // Condiciones de venta del laboratorio, si las ha indicado
+            'acepto_condiciones'       => $opciones['condiciones_url'] === null ? 'nullable' : 'accepted',
+            // País y si compra como empresa: de ahí depende el IVA (VeolabTiendaImpuestos)
+            'comprador.pais'           => ['nullable', 'string', 'size:2', fn ($a, $v, $fallo) => VeolabTiendaImpuestos::paisValido(strtoupper((string) $v)) ?: $fallo('El país no es válido')],
+            'comprador.es_empresa'     => 'nullable|boolean',
+            'comprador.sin_vies'       => 'nullable|in:N,R',
+            'comprador.nif'            => ($empresa ? 'required' : 'nullable').'|string|max:30',
+            'comprador.empresa'        => ($empresa ? 'required' : 'nullable').'|string|max:255',
             // Si el laboratorio recoge o toma las muestras, necesita saber dónde
             'comprador.direccion'      => 'nullable|required_if:envio,R,L|string|max:255',
-            'comprador.codigo_postal'  => 'nullable|string|max:10',
+            'comprador.codigo_postal'  => ($empresa ? 'required' : 'nullable').'|string|max:10',
             'comprador.poblacion'      => 'nullable|required_if:envio,R,L|string|max:100',
             'comprador.provincia'      => 'nullable|string|max:100',
             'lineas'                   => 'required|array|min:1|max:'.VeolabTienda::MAXIMO_LINEAS,
@@ -117,6 +130,9 @@ class TiendaController extends Controller
             // T: con tarjeta ahora (si el laboratorio la admite); si no, se lo indica el laboratorio
             'pago'                     => 'nullable|in:T,B',
         ]);
+        if (($datos['pago'] ?? 'B') === 'B' && ! $opciones['transferencia'] && VeolabTiendaPago::activo($laboratorio)) {
+            return response()->json(['message' => 'La tienda solo admite el pago con tarjeta', 'codigo' => 'soloTarjeta', 'datos' => (object) []], 422);
+        }
 
         $clave = 'tienda.pedido.'.$laboratorio->id.'.'.$datos['uuid'];
         try {
@@ -128,7 +144,8 @@ class TiendaController extends Controller
                 $nuevo = VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request));
                 // El enlace del pedido: con él vuelve el comprador a dar los datos de sus muestras
                 $nuevo['acceso'] = VeolabTiendaPedido::acceso($laboratorio, (string) $nuevo['pedido'], VeolabWebInformes::claveDe((string) $nuevo['id'], 3));
-                if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)) {
+                if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)
+                    && ($nuevo['tratamiento'] ?? '') !== VeolabTiendaImpuestos::REVISAR) {
                     $nuevo['pago'] = VeolabTiendaPago::iniciar($laboratorio, $nuevo);
                 }
                 Cache::put($clave, $nuevo, now()->addDay());
@@ -215,6 +232,28 @@ class TiendaController extends Controller
             (string) $request->input('Ds_Signature', ''));
 
         return response($reconocido ? 'OK' : 'KO', $reconocido ? 200 : 400)->header('Content-Type', 'text/plain');
+    }
+
+    /**
+     * POST /api/tienda-configuracion: Veolab registra (o comprueba, con `comprobar`) el identificador
+     * de la tienda y los datos de Redsys del laboratorio. Responde siempre texto: «OK» o «ERROR
+     * código», que Veolab traduce.
+     */
+    public function configuracion(Request $request)
+    {
+        $datos = $request->validate([
+            'bd'            => 'required|string|max:100',
+            'codigo'        => 'required|string|max:100',
+            'identificador' => 'required|string|max:100',
+            'comercio'      => 'nullable|string|max:30',
+            'terminal'      => 'nullable|string|max:10',
+            'real'          => 'nullable|boolean',
+            'clave'         => 'nullable|string|max:200',
+            'comprobar'     => 'nullable|boolean',
+        ]);
+        $error = VeolabTiendaRegistro::registrar($datos);
+
+        return response($error === '' ? 'OK' : 'ERROR '.$error)->header('Content-Type', 'text/plain');
     }
 
     /** El laboratorio de la tienda, con su BD conectada; 404 si la tienda no está disponible. */

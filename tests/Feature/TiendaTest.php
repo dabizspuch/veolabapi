@@ -593,4 +593,186 @@ class TiendaTest extends TestCase
         $this->artisan('veolab:web-tienda', ['bd' => 'pruebas', '--cliente' => 'C00002'])->assertSuccessful();
         $this->assertSame('C00002', $this->laboratorio->refresh()->tienda_cliente_codigo);
     }
+
+    /** Base de la 3.2: configuración en LABTIE con el módulo TIE, e IVA del 21 % en el cliente de la tienda. */
+    private function conModuloTienda(array $cambios = []): void
+    {
+        $esquema = Schema::connection('dynamic');
+        $esquema->create('LABTIE', function (Blueprint $t) {
+            $t->integer('TIE1COD');
+            foreach (['TIEBACT', 'TIECIDE', 'DEL2COD', 'CLI2DEL', 'CLI2COD', 'TIECCON', 'TIEBTRA', 'TIECTRA', 'TIECCDG'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->dateTime('TIETCDG')->nullable();
+            $t->integer('TIENCAD')->nullable();
+        });
+        $esquema->table('LABSOL', function (Blueprint $t) {
+            foreach (['SOLCFPA', 'SOLCVIE'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->decimal('SOLNTOT', 18, 5)->nullable();
+            $t->dateTime('SOLTPAG')->nullable();
+        });
+        $esquema->table('SINCLI', function (Blueprint $t) {
+            foreach (['CLICTI1', 'CLICII1', 'CLICPA1', 'CLICTIP', 'CLICRES'] as $c) {
+                $t->string($c)->nullable();
+            }
+        });
+        $esquema->table('ACCDEL', function (Blueprint $t) {
+            $t->string('DELCPAI')->nullable();
+            $t->string('DELCNIF')->nullable();
+        });
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $db->table('ACCMOD')->insert(['MOD1COD' => 'TIE', 'MODBACT' => 'T']);
+        $db->table('SINCLI')->where('CLI1COD', 'C00002')->update(['CLICTI1' => 'IVA', 'CLICII1' => '21%']);
+        $db->table('LABTIE')->insert($cambios + ['TIE1COD' => 1, 'TIEBACT' => 'T', 'TIECIDE' => 'pruebas', 'DEL2COD' => '', 'CLI2DEL' => '',
+            'CLI2COD' => 'C00002', 'TIEBTRA' => 'T', 'TIECTRA' => 'Transferencia a ES00']);
+        // En la central ya no hay cliente: manda LABTIE
+        $this->laboratorio->forceFill(['tienda_cliente_codigo' => null])->save();
+    }
+
+    private function empresa(string $pais, array $cambios = []): array
+    {
+        return $cambios + ['es_empresa' => true, 'empresa' => 'Acme '.$pais, 'pais' => $pais, 'nif' => 'X1234567', 'codigo_postal' => '1000'];
+    }
+
+    public function test_con_el_modulo_la_tienda_se_abre_y_se_cierra_desde_veolab(): void
+    {
+        $this->conModuloTienda(['TIECCON' => 'https://lab.es/condiciones', 'TIENCAD' => 18]);
+        $db = DB::connection('dynamic');
+        $this->getJson('/api/tienda/pruebas')->assertOk()->assertJsonPath('impuesto.nombre', 'IVA')->assertJsonPath('impuesto.porcentaje', 21)
+            ->assertJsonPath('laboratorio.condiciones_url', 'https://lab.es/condiciones')->assertJsonPath('pago.transferencia', true)
+            ->assertJsonPath('laboratorio.pais', 'ES')->assertJsonPath('bonos_meses', 18);
+        // Con condiciones de venta hay que aceptarlas
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertUnprocessable()->assertJsonValidationErrors('acepto_condiciones');
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['acepto_condiciones' => true]))->assertCreated()
+            ->assertJsonPath('instrucciones', 'Transferencia a ES00');
+
+        $db->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $this->getJson('/api/tienda/pruebas')->assertNotFound();
+        $db->table('LABTIE')->update(['TIEBACT' => 'T']);
+        $db->table('ACCMOD')->where('MOD1COD', 'TIE')->update(['MODBACT' => 'F']);
+        $this->getJson('/api/tienda/pruebas')->assertNotFound();
+    }
+
+    public function test_se_cobra_con_iva_y_el_cliente_nuevo_queda_con_sus_datos_fiscales(): void
+    {
+        $this->conModuloTienda();
+        $this->conTarjeta();
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated()
+            ->assertJsonPath('importe', 300)->assertJsonPath('total', 363)->assertJsonPath('tratamiento', 'N');
+        $enviado = json_decode(base64_decode($r->json('pago.redsys.campos.Ds_MerchantParameters')), true);
+        $this->assertSame('36300', $enviado['DS_MERCHANT_AMOUNT']);
+        $s = $this->ultimaSolicitud();
+        $this->assertSame([300, 363, 'T'], [(int) $s->SOLNIMP, (int) $s->SOLNTOT, $s->SOLCFPA]);
+        $this->assertStringContainsString('Total: 363,00 € con IVA 21%, con tarjeta.', $s->SOLCNOI);
+        $c = DB::connection('dynamic')->table('SINCLI')->where('CLI1COD', $s->CLI2COD)->first();
+        $this->assertSame(['IVA', '21%', 'ESP', 'F', 'R'], [$c->CLICTI1, $c->CLICII1, $c->CLICPA1, $c->CLICTIP, $c->CLICRES]);
+        // Solo vale el aviso por el importe con IVA
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($enviado['DS_MERCHANT_ORDER'], '30000', '0000'))->assertStatus(400);
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($enviado['DS_MERCHANT_ORDER'], '36300', '0000'))->assertOk();
+        $this->assertSame('T', $this->ultimaSolicitud()->SOLBPAG);
+        $this->assertNotNull($this->ultimaSolicitud()->SOLTPAG);
+    }
+
+    public function test_el_iva_segun_el_comprador(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conModuloTienda();
+        $this->conTarjeta();
+        $vies = ['valid' => true, 'requestIdentifier' => 'WAPI123', 'name' => 'ACME BV'];
+        \Illuminate\Support\Facades\Http::fake(['ec.europa.eu/*' => function () use (&$vies) {
+            return $vies === null ? \Illuminate\Support\Facades\Http::response('', 503) : \Illuminate\Support\Facades\Http::response($vies);
+        }]);
+        $n = 0;
+        $comprar = function (array $comprador) use (&$n) {
+            $n++;
+
+            return $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($comprador + ['email' => "c{$n}@ejemplo.com", 'nombre' => "Persona {$n}"],
+                ['uuid' => sprintf('00000000-2222-4333-8444-%012d', $n), 'pago' => 'T']));
+        };
+        // Particulares: IVA español, estén donde estén
+        foreach (['ES', 'FR', 'US'] as $pais) {
+            $comprar(['pais' => $pais])->assertCreated()->assertJsonPath('total', 363);
+        }
+        $comprar(['pais' => 'ES', 'codigo_postal' => '35001'])->assertCreated()->assertJsonPath('total', 363);
+        // Empresa de la península: con IVA
+        $comprar($this->empresa('ES', ['codigo_postal' => '15001', 'empresa' => 'Local', 'nif' => 'B99999999']))->assertCreated()->assertJsonPath('total', 363);
+
+        // Empresa de la UE con NIF-IVA válido: sin IVA, y queda la comprobación
+        $comprar($this->empresa('NL'))->assertCreated()->assertJsonPath('tratamiento', 'I')->assertJsonPath('total', 300)->assertJsonStructure(['pago' => ['token']]);
+        $s = $this->ultimaSolicitud();
+        $this->assertStringContainsString('WAPI123', $s->SOLCVIE);
+        $this->assertStringContainsString('ACME BV', $s->SOLCNOI);
+        $this->assertStringContainsString('Total: 300,00 € sin impuestos, con tarjeta.', $s->SOLCNOI);
+        $c = DB::connection('dynamic')->table('SINCLI')->where('CLI1COD', $s->CLI2COD)->first();
+        $this->assertSame(['IVA', '0%', 'NLD', 'J', 'U'], [$c->CLICTI1, $c->CLICII1, $c->CLICPA1, $c->CLICTIP, $c->CLICRES]);
+
+        // No consta, o VIES no responde: el comprador elige
+        foreach ([[['valid' => false], 'nifIvaNoValido'], [null, 'viesNoResponde']] as $i => [$respuesta, $codigo]) {
+            $vies = $respuesta;
+            $comprar($this->empresa('DE', ['empresa' => "Alfa {$i}"]))->assertUnprocessable()->assertJsonPath('codigo', $codigo);
+            $comprar($this->empresa('DE', ['empresa' => "Beta {$i}", 'sin_vies' => 'N']))->assertCreated()->assertJsonPath('total', 363);
+            $comprar($this->empresa('DE', ['empresa' => "Gama {$i}", 'sin_vies' => 'R']))->assertCreated()->assertJsonPath('tratamiento', 'R')->assertJsonPath('total', null);
+        }
+
+        // Fuera de la UE, Canarias, Ceuta y Melilla: sin cobrar hasta que lo revise el laboratorio
+        foreach ([['US', '10001'], ['GB', 'SW1'], ['ES', '38001'], ['ES', '51001']] as [$pais, $cp]) {
+            $comprar($this->empresa($pais, ['codigo_postal' => $cp, 'empresa' => "Lejos {$pais}{$cp}"]))->assertCreated()
+                ->assertJsonPath('tratamiento', 'R')->assertJsonMissingPath('pago')->assertJsonMissingPath('instrucciones');
+            $this->assertStringContainsString('Impuestos por revisar', $this->ultimaSolicitud()->SOLCNOI);
+        }
+        // Una empresa tiene que dar su NIF, su nombre y su código postal; y el país tiene que existir
+        $comprar(['es_empresa' => true, 'pais' => 'ZZ'])->assertUnprocessable()
+            ->assertJsonValidationErrors(['comprador.nif', 'comprador.empresa', 'comprador.codigo_postal', 'comprador.pais']);
+    }
+
+    public function test_veolab_registra_la_tienda_con_un_codigo_de_un_solo_uso(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conModuloTienda();
+        $db = DB::connection('dynamic');
+        $codigo = str_repeat('a1', 20);
+        $ahora = $db->selectOne('SELECT CURRENT_TIMESTAMP AS A')->A;
+        $registrar = function (array $datos, ?string $hora = null) use ($db, $codigo, $ahora) {
+            $db->table('LABTIE')->update(['TIECCDG' => $codigo, 'TIETCDG' => $hora ?? $ahora]);
+
+            return $this->post('/api/tienda-configuracion', $datos + ['bd' => 'pruebas', 'codigo' => $codigo, 'identificador' => 'mi-tienda'])->assertOk()->getContent();
+        };
+        $otro = \App\Models\User::forceCreate(['name' => 'otro', 'email' => 'otro@spuch.com', 'password' => 'x', 'tienda' => 'ocupada']);
+
+        $this->assertSame('ERROR noAutorizado', $registrar(['codigo' => str_repeat('b', 40)]));
+        $this->assertSame('ERROR noAutorizado', $registrar(['bd' => 'no-existe']));
+        $this->assertSame('ERROR noAutorizado', $registrar([], date('Y-m-d H:i:s', strtotime($ahora) - 300)));
+        $this->assertSame('ERROR identificadorOcupado', $registrar(['identificador' => 'ocupada']));
+        $this->assertSame('ERROR identificadorNoValido', $registrar(['identificador' => 'Mi tienda']));
+        $this->assertSame('OK', $registrar(['comprobar' => 1]));
+        $this->assertSame('pruebas', $this->laboratorio->refresh()->tienda);
+
+        $this->assertSame('OK', $registrar([]));
+        $this->assertSame('mi-tienda', $this->laboratorio->refresh()->tienda);
+        $this->getJson('/api/tienda/mi-tienda')->assertOk();
+        // El código no sirve dos veces
+        $this->assertSame('ERROR noAutorizado', $this->post('/api/tienda-configuracion', ['bd' => 'pruebas', 'codigo' => $codigo, 'identificador' => 'mia'])->getContent());
+
+        // Redsys: la clave va con su comercio, terminal y entorno
+        $tpv = ['comercio' => '999008881', 'terminal' => '1', 'real' => 0];
+        $this->assertSame('ERROR claveNecesaria', $registrar($tpv));
+        $this->assertSame('ERROR claveNoValida', $registrar($tpv + ['clave' => 'corta']));
+        $this->assertSame('OK', $registrar($tpv + ['clave' => self::CLAVE_REDSYS]));
+        $this->assertSame('OK', $registrar($tpv));
+        $this->assertSame('ERROR claveNecesaria', $registrar(['real' => 1] + $tpv));
+        $this->assertSame(self::CLAVE_REDSYS, $this->laboratorio->refresh()->tienda_redsys_clave);
+        $this->assertSame('OK', $registrar([]));
+        $this->assertNull($this->laboratorio->refresh()->tienda_redsys_comercio);
+        $this->contratado = false;
+        $this->assertSame('ERROR sinServicio', $registrar([]));
+        $this->contratado = true;
+        $this->tiendaContratada = false;
+        $this->assertSame('ERROR sinTienda', $registrar([]));
+        $this->getJson('/api/tienda/mi-tienda')->assertNotFound();
+        $this->tiendaContratada = true;
+        $this->getJson('/api/tienda/mi-tienda')->assertOk();
+    }
 }

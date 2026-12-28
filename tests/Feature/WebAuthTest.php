@@ -664,6 +664,20 @@ class WebAuthTest extends TestCase
         Http::assertSent(fn ($r) => $r['servicio'] === 'web' && $r['cliente'] === '123');
     }
 
+    public function test_la_tienda_contratada_se_consulta_y_se_recuerda_aparte(): void
+    {
+        config(['veolab.web.servicio_url' => 'https://spuch.test/getversion.php']);
+        Http::fake(['spuch.test/*' => Http::sequence()->push('web=1')->push('tienda=0')->push('web=1')->push('tienda=1')->push('', 500)]);
+
+        $this->assertTrue(VeolabServicioWeb::segunCliente('pruebas', '123'));
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', '123', VeolabServicioWeb::TIENDA));
+        // La respuesta de otro servicio no vale: sigue el último valor de la tienda
+        $this->assertFalse(VeolabServicioWeb::segunCliente('pruebas', '123', VeolabServicioWeb::TIENDA));
+        $this->assertTrue(VeolabServicioWeb::segunCliente('pruebas', '123', VeolabServicioWeb::TIENDA));
+        $this->assertTrue(VeolabServicioWeb::segunCliente('pruebas', '123', VeolabServicioWeb::TIENDA));
+        Http::assertSent(fn ($r) => $r['servicio'] === 'tienda' && $r['cliente'] === '123');
+    }
+
     public function test_servicio_sin_patrones_de_licencia_no_hay_servicio_ni_consulta(): void
     {
         VeolabServicioWeb::$comprobador = null;

@@ -30,6 +30,9 @@ trait LaboratorioWeb
     /** Servicio Veolab Web contratado (lo que respondería spuch.com). */
     private bool $contratado = true;
 
+    /** Tienda online contratada, además de Veolab Web. */
+    private bool $tiendaContratada = true;
+
     protected function prepararLaboratorioWeb(): void
     {
         config([
@@ -41,7 +44,8 @@ trait LaboratorioWeb
         VeolabWebUser::reiniciar();
         VeolabAudit::reset();
         VeolabConnections::$licencias = fn (string $bd) => 2;
-        VeolabServicioWeb::$comprobador = fn (string $bd) => $this->contratado;
+        VeolabServicioWeb::$comprobador = fn (string $bd, string $servicio) => $this->contratado
+            && ($servicio !== VeolabServicioWeb::TIENDA || $this->tiendaContratada);
         $this->crearBaseLaboratorio();
 
         $this->laboratorio = User::forceCreate([
