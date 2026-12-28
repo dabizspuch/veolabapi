@@ -6,6 +6,7 @@ use App\Exceptions\BusinessRuleException;
 use App\Models\User;
 use App\Support\ServerError;
 use App\Support\VeolabLanguage;
+use App\Support\VeolabPlantillasMuestras;
 use App\Support\VeolabTienda;
 use App\Support\VeolabTiendaImpuestos;
 use App\Support\VeolabTiendaPago;
@@ -202,10 +203,18 @@ class TiendaController extends Controller
     {
         $laboratorio = $this->abrir($tienda);
         $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
-        $pedido = $clave === null ? null : VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request));
+        $pedido = $clave === null ? null : VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request), null, $this->enlace($laboratorio));
         abort_if($pedido === null, 404, 'No existe ese pedido');
 
         return response()->json($pedido);
+    }
+
+    /** GET /api/tienda/{tienda}/pedidos/{token}/plantillas/{plantilla}: PDF de una plantilla de las hojas de ese pedido. */
+    public function plantilla(string $tienda, string $token, string $plantilla)
+    {
+        $clave = VeolabTiendaPedido::solicitud($this->abrir($tienda), $token);
+
+        return ($clave === null ? null : VeolabWebSolicitudes::plantillaPedido($clave, (int) $plantilla)) ?? abort(404, 'No existe esa plantilla');
     }
 
     /** PUT /api/tienda/{tienda}/pedidos/{token}/muestras: guarda los datos de las muestras del pedido. */
@@ -221,7 +230,40 @@ class TiendaController extends Controller
         }
         abort_unless($guardado, 404, 'No existe ese pedido');
 
-        return response()->json(VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request)));
+        return response()->json(VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request), null, $this->enlace($laboratorio)));
+    }
+
+    /**
+     * POST /api/tienda/{tienda}/pedidos/{token}/bonos/{bono}: envío de muestras con cargo a un bono de
+     * ese pedido. Devuelve su número y el enlace para cambiarlas. Con el mismo `uuid` no se envía dos veces.
+     */
+    public function gastarBono(Request $request, string $tienda, string $token, string $bono)
+    {
+        $laboratorio = $this->abrir($tienda);
+        $datos = $request->validate(VeolabWebSolicitudes::reglasEnvioBono());
+        $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
+        $fila = $clave === null ? null : VeolabWebSolicitudes::bonoDePedido($clave, $bono);
+        abort_if($fila === null, 404, 'No existe ese bono');
+
+        $claveUuid = 'tienda.bono.'.$laboratorio->id.'.'.$datos['uuid'];
+        try {
+            $envio = Cache::lock($claveUuid.'.bloqueo', 30)->block(10, fn () => Cache::get($claveUuid) ?? tap(
+                VeolabWebSolicitudes::enviarConBono($fila, $datos, VeolabLanguage::fromRequest($request)),
+                fn ($nuevo) => Cache::put($claveUuid, $nuevo, now()->addDay())
+            ));
+        } catch (BusinessRuleException $e) {
+            return response()->json($e->cuerpo(), 422);
+        } catch (LockTimeoutException) {
+            return response()->json(['message' => 'El envío se está registrando; espera un momento', 'codigo' => 'enviando', 'datos' => (object) []], 409);
+        }
+
+        return response()->json(['pedido' => $envio['pedido'], 'acceso' => $this->enlace($laboratorio)($envio['pedido'], $envio['clave'])], 201);
+    }
+
+    /** Enlace (token) de cada solicitud de la tienda de ese laboratorio. */
+    private function enlace(User $laboratorio): callable
+    {
+        return fn (string $pedido, array $clave) => VeolabTiendaPedido::acceso($laboratorio, $pedido, $clave);
     }
 
     /** POST /api/tienda/{tienda}/redsys: aviso de Redsys con el resultado de un pago (firmado). */
@@ -254,6 +296,35 @@ class TiendaController extends Controller
         $error = VeolabTiendaRegistro::registrar($datos);
 
         return response($error === '' ? 'OK' : 'ERROR '.$error)->header('Content-Type', 'text/plain');
+    }
+
+    /**
+     * POST /api/tienda-plantilla: Veolab pide el enlace de «Ver ejemplo» de una plantilla de muestras. Responde
+     * «OK token» o «ERROR código», como configuracion().
+     */
+    public function enlacePlantilla(Request $request)
+    {
+        $datos = $request->validate([
+            'bd'        => 'required|string|max:100',
+            'codigo'    => 'required|string|max:100',
+            'plantilla' => 'required|integer|min:1',
+        ]);
+        $laboratorio = VeolabTiendaRegistro::identificar($datos);
+        $token = $laboratorio instanceof User ? VeolabPlantillasMuestras::enlaceEjemplo($laboratorio->name, (int) $datos['plantilla']) : null;
+
+        return response($token !== null ? 'OK '.$token : 'ERROR '.(is_string($laboratorio) ? $laboratorio : 'noExiste'))->header('Content-Type', 'text/plain');
+    }
+
+    /** GET /api/tienda-plantilla/{token}: el PDF de ese enlace, mientras no caduque. */
+    public function ejemploPlantilla(string $token)
+    {
+        try {
+            $pdf = VeolabPlantillasMuestras::ejemplo($token);
+        } catch (Throwable $e) {
+            abort(ServerError::response('tienda plantilla', $e, 'No se ha podido abrir la plantilla'));
+        }
+
+        return $pdf ?? abort(404, 'El enlace ha caducado');
     }
 
     /** El laboratorio de la tienda, con su BD conectada; 404 si la tienda no está disponible. */

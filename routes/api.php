@@ -48,12 +48,17 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
     Route::get('/logo', [TiendaController::class, 'logo']);
     Route::post('/pedidos', [TiendaController::class, 'pedido'])->middleware('throttle:tienda-pedido');
     Route::get('/pedidos/{token}', [TiendaController::class, 'muestras']);
+    Route::get('/pedidos/{token}/plantillas/{plantilla}', [TiendaController::class, 'plantilla'])->whereNumber('plantilla');
     Route::put('/pedidos/{token}/muestras', [TiendaController::class, 'guardarMuestras'])->middleware('throttle:tienda-pedido');
+    Route::post('/pedidos/{token}/bonos/{bono}', [TiendaController::class, 'gastarBono'])->middleware('throttle:tienda-pedido');
     Route::match(['get', 'post'], '/pagos/{token}', [TiendaController::class, 'pago']);
     Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-pedido');
 });
 // Veolab registra la tienda de su laboratorio (Configurar tienda): se identifica con un código de un solo uso de su propia BD
 Route::post('tienda-configuracion', [TiendaController::class, 'configuracion'])->middleware('throttle:tienda-configuracion');
+// «Ver ejemplo» de una plantilla de muestras (Configurar tienda), con el mismo tipo de código; el enlace caduca
+Route::post('tienda-plantilla', [TiendaController::class, 'enlacePlantilla'])->middleware('throttle:tienda-configuracion');
+Route::get('tienda-plantilla/{token}', [TiendaController::class, 'ejemploPlantilla'])->middleware('throttle:tienda');
 // Aviso de Redsys: llega de sus servidores (todos los laboratorios desde las mismas direcciones)
 Route::post('tienda/{tienda}/redsys', [TiendaController::class, 'redsys'])->middleware('throttle:600,1');
 
@@ -99,9 +104,12 @@ Route::prefix('web')->group(function () {
         Route::get('/solicitudes/catalogo', [WebSolicitudController::class, 'catalogo']);
         Route::get('/solicitudes/servicios', [WebSolicitudController::class, 'servicios']);
         Route::post('/solicitudes', [WebSolicitudController::class, 'store'])->middleware('throttle:web-solicitudes');
+        Route::get('/solicitudes/bonos', [WebSolicitudController::class, 'bonos']);
+        Route::post('/solicitudes/bonos/{bono}', [WebSolicitudController::class, 'gastarBono'])->middleware('throttle:web-solicitudes');
         Route::get('/solicitudes/{id}', [WebSolicitudController::class, 'show']);
         Route::put('/solicitudes/{id}', [WebSolicitudController::class, 'update'])->middleware('throttle:web-solicitudes');
         Route::get('/solicitudes/{id}/muestras', [WebSolicitudController::class, 'muestras']);
+        Route::get('/solicitudes/{id}/plantillas/{plantilla}', [WebSolicitudController::class, 'plantilla'])->whereNumber('plantilla');
         Route::put('/solicitudes/{id}/muestras', [WebSolicitudController::class, 'guardarMuestras'])->middleware('throttle:web-solicitudes');
         Route::post('/solicitudes/{id}/cancelar', [WebSolicitudController::class, 'cancelar'])->middleware('throttle:web-solicitudes');
 

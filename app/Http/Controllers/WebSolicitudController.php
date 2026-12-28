@@ -137,6 +137,15 @@ class WebSolicitudController extends Controller
         return response()->json($pedido);
     }
 
+    /** GET /api/web/solicitudes/{id}/plantillas/{plantilla}: PDF de una plantilla de las hojas de ese pedido. */
+    public function plantilla(Request $request, string $id, string $plantilla)
+    {
+        $clave = VeolabWebInformes::claveDe($id, 3);
+        $pdf = $clave === null ? null : VeolabWebSolicitudes::plantillaPedido($clave, (int) $plantilla, $this->contexto($request));
+
+        return $pdf ?? abort(404, 'No existe esa plantilla');
+    }
+
     /** PUT /api/web/solicitudes/{id}/muestras: guarda los datos de las muestras de un pedido de la tienda. */
     public function guardarMuestras(Request $request, string $id)
     {
@@ -150,6 +159,33 @@ class WebSolicitudController extends Controller
                 404, 'Solicitud no encontrada');
 
             return response()->json(VeolabWebSolicitudes::muestrasPedido($clave, $idioma, $ctx));
+        });
+    }
+
+    /** GET /api/web/solicitudes/bonos: bonos de muestras del cliente, con lo que les queda y sus envíos. */
+    public function bonos(Request $request)
+    {
+        return response()->json(VeolabWebSolicitudes::bonos($this->contexto($request), VeolabLanguage::fromRequest($request)));
+    }
+
+    /** POST /api/web/solicitudes/bonos/{bono}: envío de muestras con cargo a un bono (una vez por `uuid`). */
+    public function gastarBono(Request $request, string $bono)
+    {
+        $ctx = $this->contexto($request);
+        abort_unless($ctx['escritura'], 403, 'No puedes pedir análisis');
+        $datos = $request->validate(VeolabWebSolicitudes::reglasEnvioBono());
+        $fila = VeolabWebSolicitudes::bonoDeCuenta($ctx, $bono);
+        abort_if($fila === null, 404, 'No existe ese bono');
+
+        $claveUuid = 'web.bono.'.$request->attributes->get('web_cuenta')->id.'.'.$datos['uuid'];
+
+        return $this->conReglas(function () use ($claveUuid, $request, $ctx, $fila, $datos) {
+            $envio = Cache::lock($claveUuid.'.bloqueo', 30)->block(10, fn () => Cache::get($claveUuid) ?? tap(
+                VeolabWebSolicitudes::enviarConBono($fila, $datos, VeolabLanguage::fromRequest($request), $ctx, $request),
+                fn ($nuevo) => Cache::put($claveUuid, $nuevo, now()->addDay())
+            ));
+
+            return response()->json(['id' => VeolabWebInformes::id($envio['clave']), 'pedido' => $envio['pedido']], 201);
         });
     }
 

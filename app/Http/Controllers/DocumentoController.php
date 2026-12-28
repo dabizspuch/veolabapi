@@ -8,6 +8,7 @@ use App\Support\VeolabAudit;
 use App\Support\VeolabDocumentControl;
 use App\Support\VeolabFormat;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabPlantillasMuestras;
 use App\Support\VeolabVersion;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -979,6 +980,9 @@ class DocumentoController extends BaseController
 
         if ($db->table('PLAPLA')->where('DEL3COD', $delegation)->where('FAT2COD', $code)->exists()) {
             return response()->json(['message' => 'El documento es la plantilla de alguna exportación'], 422);
+        }
+        if (VeolabPlantillasMuestras::disponibles() && $db->table('LABPTM')->where('FAT2DEL', $delegation)->where('FAT2COD', $code)->exists()) {
+            return response()->json(['message' => 'El documento es una plantilla de muestras de la tienda'], 422);
         }
 
         $final = $request->query('definitivo') === 'T' || (int) $row->DIR2COD === 0;

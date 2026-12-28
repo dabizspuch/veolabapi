@@ -25,19 +25,9 @@ class VeolabTiendaRegistro
      */
     public static function registrar(array $datos): string
     {
-        $laboratorio = User::where('name', $datos['bd'])->first();
-        if (! $laboratorio) {
-            return 'noAutorizado';
-        }
-        try {
-            VeolabTenant::conectar($laboratorio->name);
-            if (! self::autorizado((string) $datos['codigo'])) {
-                return 'noAutorizado';
-            }
-        } catch (\Throwable $e) {
-            ServerError::log('tienda configuracion '.$laboratorio->name, $e);
-
-            return 'sinConexion';
+        $laboratorio = self::identificar($datos);
+        if (is_string($laboratorio)) {
+            return $laboratorio;
         }
 
         $identificador = mb_strtolower(trim((string) $datos['identificador']));
@@ -68,6 +58,24 @@ class VeolabTiendaRegistro
         }
 
         return '';
+    }
+
+    /** El laboratorio que dice ser (`bd`), con su base conectada y su `codigo` comprobado; si no, el código del error. */
+    public static function identificar(array $datos): User|string
+    {
+        $laboratorio = User::where('name', $datos['bd'])->first();
+        if (! $laboratorio) {
+            return 'noAutorizado';
+        }
+        try {
+            VeolabTenant::conectar($laboratorio->name);
+
+            return self::autorizado((string) $datos['codigo']) ? $laboratorio : 'noAutorizado';
+        } catch (\Throwable $e) {
+            ServerError::log('tienda configuracion '.$laboratorio->name, $e);
+
+            return 'sinConexion';
+        }
     }
 
     /** El código es el de la base del laboratorio y es reciente. Al usarlo se borra. */

@@ -10,6 +10,7 @@ use App\Support\VeolabAudit;
 use App\Support\VeolabBillingLines;
 use App\Support\VeolabCodes;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabFacturaPedido;
 use App\Support\VeolabFollowUp;
 use App\Support\VeolabInvoiceLines;
 use App\Support\VeolabLicense;
@@ -982,6 +983,7 @@ class FacturaController extends BaseController
                 $operations['OPEDARC'] = self::archiveDate();   // como FAC_EmitirFactura (24-12-2026)
             }
             $db->table('LABOPE')->where('FAC2DEL', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)->update($operations);
+            VeolabFacturaPedido::emitida([(string) $del, (string) $ser, (int) $cod], (string) $newSer, (int) $newCod);   // Pedido de la tienda y sus bonos
             $db->table('DOCFAT')->where('DEL3COD', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)
                 ->update(['FAC2SER' => $newSer, 'FAC2COD' => $newCod]);
             $db->table('ACCINH')->where('FAC2DEL', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)
@@ -1104,6 +1106,7 @@ class FacturaController extends BaseController
         foreach ($operations as [$opDel, $opSer, $opCod]) {
             $db->table('LABOPE')->where('DEL3COD', $opDel)->where('OPE1SER', $opSer)->where('OPE1COD', $opCod)->update($link);
         }
+        VeolabFacturaPedido::retenerOperaciones([(string) $del, (string) $ser, (int) $cod]);   // Lo cobrado en la tienda no se vuelve a facturar
     }
 
     /** Operaciones archivadas por la factura: vuelven a validadas (5) o enviadas (6). */
@@ -1208,6 +1211,7 @@ class FacturaController extends BaseController
         $this->unarchiveOperations($invoice);
         $db->table('LABOPE')->where('FAC2DEL', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)
             ->update(['FAC2DEL' => '', 'FAC2SER' => '', 'FAC2COD' => 0, 'OPEBFAC' => 'F', 'OPEBPRE' => 'F']);
+        VeolabFacturaPedido::borrada($invoice);
         $db->table('DOCFAT')->where('DEL3COD', $del)->where('FAC2SER', $ser)->where('FAC2COD', $cod)
             ->update(VeolabDocuments::trashUpdate($del));
     }

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Support\Redsys;
 use App\Support\VeolabEsquema;
+use App\Support\VeolabFacturaPedido;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -221,6 +222,10 @@ class TiendaTest extends TestCase
             $t->string('SERCOPT')->nullable();
         });
         $esquema->table('LABCON', fn (Blueprint $t) => $t->integer('CONNBCA')->nullable());
+        $esquema->table('LABSOL', function (Blueprint $t) {
+            $t->string('BON2DEL')->nullable();
+            $t->integer('BON2COD')->nullable();
+        });
         $esquema->create('LABSYB', function (Blueprint $t) {
             $t->string('SER3DEL')->nullable();
             $t->string('SER3COD')->nullable();
@@ -315,6 +320,187 @@ class TiendaTest extends TestCase
             'lineas' => [['servicio' => $s8, 'cantidad' => 21, 'bono' => 10]]]))
             ->assertUnprocessable()->assertJsonPath('codigo', 'maximoBonos')->assertJsonPath('datos.maximo', 20);
         $this->assertSame(2, DB::connection('dynamic')->table('LABBON')->count());
+    }
+
+    /** Compra un bono de 10 (ya pagado) y devuelve el enlace de su pedido. */
+    private function comprarBono(bool $pagado = true): string
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->crearVariantesYBonos();
+        $acceso = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([],
+            ['lineas' => [['servicio' => $this->id(['', 'S8']), 'cantidad' => 1, 'bono' => 10]]]))->assertCreated()->json('acceso');
+        DB::connection('dynamic')->table('LABBON')->update(['BONBPAG' => $pagado ? 'T' : 'F']);
+
+        return $acceso;
+    }
+
+    private function envio(int $muestras, int $n, array $cambios = []): array
+    {
+        return array_replace(['uuid' => sprintf('aaaaaaaa-0000-4000-8000-%012d', $n), 'envio' => 'E',
+            'muestras' => array_map(fn ($i) => ['identificacion' => 'Anilla '.$i], range(1, $muestras))], $cambios);
+    }
+
+    public function test_el_comprador_gasta_su_bono_desde_el_enlace_del_pedido(): void
+    {
+        $acceso = $this->comprarBono();
+        $db = DB::connection('dynamic');
+        $ruta = "/api/tienda/pruebas/pedidos/{$acceso}";
+        $bono = $this->getJson($ruta)->assertOk()->assertJsonCount(1, 'bonos')->assertJsonPath('bono', null)->json('bonos.0');
+        $this->assertSame([1, 10, 0, 10, 'activo', [], 'Sexado de aves – Estándar'],
+            [$bono['codigo'], $bono['muestras'], $bono['usadas'], $bono['quedan'], $bono['estado'], $bono['envios'], $bono['nombre']]);
+        $gastar = "{$ruta}/bonos/{$bono['id']}";
+
+        $envio = $this->postJson($gastar, $this->envio(4, 1))->assertCreated()->json();
+        // Repetido con el mismo uuid (doble clic): el mismo envío
+        $this->postJson($gastar, $this->envio(4, 1))->assertCreated()->assertExactJson($envio);
+        $s = $this->ultimaSolicitud();
+        $this->assertSame(['P', 'T', 1, $envio['pedido'], 'Marta Ruiz', 'marta@ejemplo.com', 0],
+            [$s->SOLCEST, $s->SOLBPAG, (int) $s->BON2COD, $s->SOLCPED, $s->SOLCCON, $s->SOLCEMA, (int) $s->SOLNIMP]);
+        $this->assertStringContainsString('Con cargo al bono 1 del pedido', $s->SOLCNOI);
+        $linea = $db->table('LABLSO')->where('SOL3SER', $s->SOL1SER)->where('SOL3COD', $s->SOL1COD)->first();
+        $this->assertSame(['S8', 4, 0], [$linea->SER2COD, (int) $linea->LSONCAN, (int) $linea->LSONPRE]);
+        $this->assertSame([4, 'A'], [(int) $db->table('LABBON')->value('BONNCON'), $db->table('LABBON')->value('BONCEST')]);
+
+        // Se ve en el pedido, con su propio enlace, desde el que se cambian sus muestras
+        $this->getJson($ruta)->assertJsonPath('bonos.0.quedan', 6)->assertJsonPath('bonos.0.envios.0.acceso', $envio['acceso'])
+            ->assertJsonPath('bonos.0.envios.0.muestras', 4);
+        $this->getJson("/api/tienda/pruebas/pedidos/{$envio['acceso']}")->assertOk()->assertJsonPath('editable', true)
+            ->assertJsonPath('bonos', [])->assertJsonPath('bono.quedan', 6)->assertJsonCount(4, 'muestras');
+        $this->putJson("/api/tienda/pruebas/pedidos/{$envio['acceso']}/muestras",
+            ['muestras' => array_map(fn ($i) => ['linea' => 1, 'identificacion' => 'Nueva '.$i], range(1, 4))])->assertOk();
+
+        // Más de lo que queda, no; lo justo lo agota
+        $this->postJson($gastar, $this->envio(7, 2))->assertUnprocessable()->assertJsonPath('codigo', 'bonoSinSaldo')->assertJsonPath('datos.quedan', 6);
+        $this->postJson($gastar, $this->envio(6, 3))->assertCreated();
+        $this->assertSame([10, 'G'], [(int) $db->table('LABBON')->value('BONNCON'), $db->table('LABBON')->value('BONCEST')]);
+        $this->postJson($gastar, $this->envio(1, 4))->assertUnprocessable()->assertJsonPath('codigo', 'bonoAgotado');
+
+        // Las muestras descartadas y las solicitudes rechazadas vuelven al bono
+        $db->table('LABSOM')->where('SOL3COD', $s->SOL1COD)->where('SOM1COD', 1)->where('SOL3SER', $s->SOL1SER)->update(['SOMBDES' => 'T']);
+        $db->table('LABSOL')->where('SOL1COD', $this->ultimaSolicitud()->SOL1COD)->where('SOLCORI', 'T')->update(['SOLCEST' => 'R']);
+        \App\Support\VeolabBonos::recalcular('', 1);
+        $this->assertSame([3, 'A'], [(int) $db->table('LABBON')->value('BONNCON'), $db->table('LABBON')->value('BONCEST')]);
+    }
+
+    public function test_un_bono_sin_pagar_caducado_anulado_o_de_otro_pedido_no_se_gasta(): void
+    {
+        $acceso = $this->comprarBono(false);
+        $db = DB::connection('dynamic');
+        $gastar = "/api/tienda/pruebas/pedidos/{$acceso}/bonos/".$this->id(['', 1]);
+        $this->postJson($gastar, $this->envio(1, 1))->assertUnprocessable()->assertJsonPath('codigo', 'bonoSinPagar');
+        $db->table('LABBON')->update(['BONBPAG' => 'T', 'BONDCAD' => now()->subDay()->format('Y-m-d 00:00:00')]);
+        $this->postJson($gastar, $this->envio(1, 1))->assertUnprocessable()->assertJsonPath('codigo', 'bonoCaducado');
+        $db->table('LABBON')->update(['BONDCAD' => now()->format('Y-m-d 00:00:00'), 'BONCEST' => 'N']);
+        $this->postJson($gastar, $this->envio(1, 1))->assertUnprocessable()->assertJsonPath('codigo', 'bonoNoDisponible');
+        $db->table('LABBON')->update(['BONCEST' => 'A']);
+        // Recogida: hace falta saber cuándo y dónde
+        $this->postJson($gastar, $this->envio(1, 1, ['envio' => 'R']))->assertUnprocessable()->assertJsonValidationErrors(['fecha_recogida', 'direccion']);
+        // Análisis cuya muestra toma el laboratorio: no se puede enviar
+        $db->table('LABSER')->where('SER1COD', 'S8')->update(['SERBTOM' => 'F']);
+        $this->postJson($gastar, $this->envio(1, 1))->assertUnprocessable()->assertJsonPath('codigo', 'tomaLaboratorio');
+        $db->table('LABSER')->where('SER1COD', 'S8')->update(['SERBTOM' => null]);
+        // El último día aún vale
+        $this->postJson($gastar, $this->envio(1, 1, ['envio' => 'R', 'fecha_recogida' => now()->addDay()->format('Y-m-d'), 'direccion' => 'Granja 3']))->assertCreated();
+        $this->assertSame(['R', 'Granja 3'], [$this->ultimaSolicitud()->SOLCTOM, $this->ultimaSolicitud()->SOLCDIR]);
+
+        // Un bono de otro pedido, o que no existe
+        $db->table('LABBON')->update(['BONCPED' => 'otro']);
+        $this->postJson($gastar, $this->envio(1, 2))->assertNotFound();
+        $this->postJson("/api/tienda/pruebas/pedidos/{$acceso}/bonos/".$this->id(['', 99]), $this->envio(1, 2))->assertNotFound();
+        $this->postJson("/api/tienda/pruebas/pedidos/{$acceso}/bonos/nada", $this->envio(1, 2))->assertNotFound();
+        $this->assertSame(1, $db->table('LABSOL')->whereNotNull('BON2COD')->count());
+    }
+
+    public function test_los_bonos_de_la_cuenta_solo_salen_con_el_modulo_tienda_activo(): void
+    {
+        $this->comprarBono();
+        $db = DB::connection('dynamic');
+        $db->table('LABBON')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $this->conModuloTienda();
+        $this->entrar()->assertOk();
+        $gastar = '/api/web/solicitudes/bonos/'.$this->id(['', 1]);
+
+        // Cerrar la tienda no quita los bonos ya pagados; desactivar el módulo, sí
+        $db->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertOk()->assertJsonCount(1, 'data');
+        $db->table('ACCMOD')->where('MOD1COD', 'TIE')->update(['MODBACT' => 'F']);
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertOk()->assertJsonCount(0, 'data');
+        $this->web()->postJson($gastar, $this->envio(1, 1))->assertNotFound();
+        $db->table('ACCMOD')->where('MOD1COD', 'TIE')->update(['MODBACT' => 'T']);
+        $this->web()->postJson($gastar, $this->envio(1, 1))->assertCreated();
+    }
+
+    public function test_el_cliente_gasta_sus_bonos_desde_la_aplicacion_y_al_cancelar_vuelven(): void
+    {
+        $this->comprarBono();
+        $db = DB::connection('dynamic');
+        $compra = $this->ultimaSolicitud();
+        $idCompra = $this->id([(string) $compra->DEL3COD, (string) $compra->SOL1SER, (int) $compra->SOL1COD]);
+        $this->entrar()->assertOk();
+        // Todavía es de otro cliente
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertOk()->assertJsonCount(0, 'data');
+        $gastar = '/api/web/solicitudes/bonos/'.$this->id(['', 1]);
+        $this->web()->postJson($gastar, $this->envio(3, 1))->assertNotFound();
+
+        $db->table('LABBON')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertOk()->assertJsonPath('data.0.quedan', 10)->assertJsonPath('puede.pedir', true);
+        $id = $this->web()->postJson($gastar, $this->envio(3, 1))->assertCreated()->json('id');
+        $this->web()->getJson("/api/web/solicitudes/{$id}")->assertOk()->assertJsonPath('bono.codigo', 1)->assertJsonPath('bono.quedan', 7)
+            ->assertJsonPath('puede.editar', false)->assertJsonPath('puede.muestras', true)->assertJsonPath('puede.cancelar', true);
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertJsonPath('data.0.envios.0.id', $id)->assertJsonPath('data.0.usadas', 3);
+
+        // Con muestras enviadas, el pedido del bono no se cancela; cancelado el envío, sí, y anula el bono
+        $this->web()->postJson("/api/web/solicitudes/{$idCompra}/cancelar")->assertUnprocessable()->assertJsonPath('codigo', 'bonosUsados');
+        $this->web()->postJson("/api/web/solicitudes/{$id}/cancelar")->assertNoContent();
+        $this->assertSame([0, 'A'], [(int) $db->table('LABBON')->value('BONNCON'), $db->table('LABBON')->value('BONCEST')]);
+        $this->web()->postJson("/api/web/solicitudes/{$idCompra}/cancelar")->assertNoContent();
+        $this->web()->getJson('/api/web/solicitudes/bonos')->assertJsonPath('data.0.estado', 'anulado');
+        $this->web()->postJson($gastar, $this->envio(1, 2))->assertUnprocessable()->assertJsonPath('codigo', 'bonoNoDisponible');
+    }
+
+    public function test_el_pedido_con_factura_no_se_cancela_y_sigue_a_su_factura(): void
+    {
+        $this->comprarBono();
+        $esquema = Schema::connection('dynamic');
+        foreach (['LABSOL', 'LABBON', 'LABOPE'] as $tabla) {
+            $esquema->table($tabla, function (Blueprint $t) use ($tabla) {
+                foreach (array_merge(['FAC2DEL', 'FAC2SER'], $tabla === 'LABOPE' ? ['SOL2DEL', 'SOL2SER', 'OPEBPRE', 'OPEBFAC'] : []) as $c) {
+                    $t->string($c)->nullable();
+                }
+                foreach (array_merge(['FAC2COD'], $tabla === 'LABOPE' ? ['SOL2COD'] : []) as $c) {
+                    $t->integer($c)->nullable();
+                }
+            });
+        }
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $enlace = ['FAC2DEL' => '', 'FAC2SER' => 'BOR', 'FAC2COD' => 5];
+        $db->table('LABBON')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001', 'BONBPAG' => 'T'] + $enlace);
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001'] + $enlace);
+        $compra = $this->ultimaSolicitud();
+        $id = $this->id([(string) $compra->DEL3COD, (string) $compra->SOL1SER, (int) $compra->SOL1COD]);
+        $this->entrar()->assertOk();
+        $this->web()->getJson("/api/web/solicitudes/{$id}")->assertOk()->assertJsonPath('puede.cancelar', false);
+        $this->web()->postJson("/api/web/solicitudes/{$id}/cancelar")->assertUnprocessable()->assertJsonPath('codigo', 'yaNoCancelable');
+
+        // Al emitirla, el pedido y su bono citan la definitiva
+        VeolabFacturaPedido::emitida(['', 'BOR', 5], 'A', 9);
+        foreach (['LABSOL', 'LABBON'] as $tabla) {
+            $this->assertSame(1, $db->table($tabla)->where('FAC2SER', 'A')->where('FAC2COD', 9)->count());
+        }
+
+        // Al borrarla se puede volver a facturar, y las operaciones sueltas (del pedido y del bono) quedan prefacturadas
+        $this->web()->postJson('/api/web/solicitudes/bonos/'.$this->id(['', 1]), $this->envio(1, 1))->assertCreated();
+        $envio = $db->table('LABSOL')->where('BON2COD', 1)->first();
+        $operacion = fn (int $cod, int $solicitud) => ['DEL3COD' => '', 'OPE1SER' => 'T', 'OPE1COD' => $cod, 'SOL2DEL' => '',
+            'SOL2SER' => (string) $compra->SOL1SER, 'SOL2COD' => $solicitud, 'OPEBPRE' => 'F', 'OPEBFAC' => 'F', 'FAC2COD' => 0];
+        $db->table('LABOPE')->insert([$operacion(1, (int) $compra->SOL1COD), $operacion(2, (int) $envio->SOL1COD), $operacion(3, 99)]);
+        VeolabFacturaPedido::borrada(['', 'A', 9]);
+        $this->assertSame(['T', 'T', 'F'], $db->table('LABOPE')->where('OPE1SER', 'T')->orderBy('OPE1COD')->pluck('OPEBPRE')->all());
+        $this->assertSame(0, $db->table('LABSOL')->whereNotNull('FAC2COD')->count() + $db->table('LABBON')->whereNotNull('FAC2COD')->count());
+        $this->web()->postJson("/api/web/solicitudes/{$this->id([(string) $envio->DEL3COD, (string) $envio->SOL1SER, (int) $envio->SOL1COD])}/cancelar")->assertNoContent();
+        $this->web()->postJson("/api/web/solicitudes/{$id}/cancelar")->assertNoContent();
     }
 
     /** Clave de firma del comercio de pruebas público de Redsys. */
@@ -774,5 +960,125 @@ class TiendaTest extends TestCase
         $this->getJson('/api/tienda/mi-tienda')->assertNotFound();
         $this->tiendaContratada = true;
         $this->getJson('/api/tienda/mi-tienda')->assertOk();
+    }
+
+    /** Plantillas de muestras: la 1 (predeterminada) y la 2, cada una con su PDF guardado en Documentos. */
+    private function conPlantillas(): void
+    {
+        $this->conModuloTienda();
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('LABTIE', fn (Blueprint $t) => $t->string('TIEBUNA', 1)->nullable());
+        $esquema->table('LABSER', fn (Blueprint $t) => $t->integer('PTM2COD')->nullable());
+        $esquema->create('LABPTM', function (Blueprint $t) {
+            $t->integer('PTM1COD');
+            foreach (['PTMCNOM', 'PTMBPRE', 'FAT2DEL'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('FAT2COD')->nullable();
+        });
+        foreach (['DOCFAT' => ['DEL3COD', 'FAT1COD', 'FATCNOM', 'FATCNOC', 'FATCTIP', 'FATBZIP', 'VER2COD'], 'DOCBLO' => ['DEL3COD', 'BLO1COD', 'FAT3COD', 'VER3COD', 'BLONTAM', 'BLOLCON']] as $tabla => $columnas) {
+            $esquema->dropIfExists($tabla);
+            $esquema->create($tabla, function (Blueprint $t) use ($columnas) {
+                foreach ($columnas as $c) {
+                    preg_match('/COD$|NTAM$/', $c) && $c !== 'DEL3COD' ? $t->integer($c)->nullable() : $t->string($c)->nullable();
+                }
+            });
+        }
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        foreach ([1 => 'T', 2 => 'F'] as $n => $predeterminada) {
+            $db->table('LABPTM')->insert(['PTM1COD' => $n, 'PTMCNOM' => 'Hoja '.$n, 'PTMBPRE' => $predeterminada, 'FAT2DEL' => '', 'FAT2COD' => 70 + $n]);
+            $db->table('DOCFAT')->insert(['DEL3COD' => '', 'FAT1COD' => 70 + $n, 'FATCNOM' => 'hoja', 'FATCTIP' => 'pdf', 'FATBZIP' => 'F', 'VER2COD' => 1]);
+            $db->table('DOCBLO')->insert(['DEL3COD' => '', 'BLO1COD' => $n, 'FAT3COD' => 70 + $n, 'VER3COD' => 1, 'BLONTAM' => 9, 'BLOLCON' => '%PDF-1.'.$n.'!']);
+        }
+    }
+
+    public function test_el_pedido_dice_que_plantilla_lleva_cada_analisis_y_la_entrega(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conPlantillas();
+        $db = DB::connection('dynamic');
+        $ruta = '/api/tienda/pruebas/pedidos/'.$this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated()->json('acceso');
+
+        // Sin elegir en el servicio, la predeterminada
+        $this->getJson($ruta)->assertOk()->assertJsonPath('hojas.cliente', 'Marta Ruiz')->assertJsonPath('hojas.una_por_identificacion', false)
+            ->assertJsonPath('hojas.plantillas.1', ['codigo' => 1, 'version' => 71]);
+        $pdf = $this->get($ruta.'/plantillas/1')->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->assertSame('%PDF-1.1!', $pdf->streamedContent());
+        // La otra existe, pero no la usa ningún análisis del pedido
+        $this->get($ruta.'/plantillas/2')->assertNotFound();
+
+        $elegir = fn (?int $n) => $db->table('LABSER')->where('SER1COD', 'S1')->update(['PTM2COD' => $n]);
+        $elegir(2);
+        $db->table('LABTIE')->update(['TIEBUNA' => 'T']);
+        $this->getJson($ruta)->assertJsonPath('hojas.plantillas.1.codigo', 2)->assertJsonPath('hojas.una_por_identificacion', true);
+        $this->assertSame('%PDF-1.2!', $this->get($ruta.'/plantillas/2')->assertOk()->streamedContent());
+        // 0: sin plantilla (etiquetas); una borrada, como sin elegir
+        $elegir(0);
+        $this->assertSame([], $this->getJson($ruta)->json('hojas.plantillas'));
+        $this->get($ruta.'/plantillas/1')->assertNotFound();
+        $elegir(9);
+        $this->getJson($ruta)->assertJsonPath('hojas.plantillas.1.codigo', 1);
+
+        // Ya tramitado se puede volver a imprimir; cancelado o si las toma el laboratorio, no hay nada que enviar
+        $cambiar = fn (array $datos) => $db->table('LABSOL')->where('SOLCORI', 'T')->update($datos);
+        $cambiar(['SOLCEST' => 'A']);
+        $this->getJson($ruta)->assertJsonPath('editable', false)->assertJsonPath('hojas.plantillas.1.codigo', 1);
+        $cambiar(['SOLCEST' => 'C']);
+        $this->getJson($ruta)->assertJsonPath('hojas', null);
+        $this->get($ruta.'/plantillas/1')->assertNotFound();
+        $cambiar(['SOLCEST' => 'P', 'SOLCTOM' => 'L']);
+        $this->getJson($ruta)->assertJsonPath('hojas', null);
+    }
+
+    public function test_sin_la_tabla_de_plantillas_el_pedido_va_con_etiquetas(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $acceso = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->json('acceso');
+        $hojas = $this->getJson('/api/tienda/pruebas/pedidos/'.$acceso)->assertOk()->json('hojas');
+        $this->assertSame([[], false], [$hojas['plantillas'], $hojas['una_por_identificacion']]);
+        $this->get("/api/tienda/pruebas/pedidos/{$acceso}/plantillas/1")->assertNotFound();
+    }
+
+    public function test_el_cliente_imprime_las_hojas_desde_la_aplicacion(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conPlantillas();
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'T', 'CLI2DEL' => '', 'CLI2COD' => 'C00001']);
+        $s = $this->ultimaSolicitud();
+        $ruta = '/api/web/solicitudes/'.$this->id([(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD]);
+        $this->entrar()->assertOk();
+        $this->web()->getJson($ruta)->assertJsonPath('puede.hojas', false);
+        $campos = $this->camposDelPedido($ruta.'/muestras', true);
+        $this->web()->putJson($ruta.'/muestras', ['muestras' => array_map(fn ($n) => ['linea' => 1, 'identificacion' => 'A'.$n, 'campos' => $campos], [1, 2, 3])])->assertOk();
+        $this->web()->getJson($ruta)->assertJsonPath('puede.hojas', true);
+        $this->web()->get($ruta.'/plantillas/1')->assertOk();
+        // El pedido de otro cliente no es suyo
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['CLI2COD' => 'C00002']);
+        $this->web()->get($ruta.'/plantillas/1')->assertNotFound();
+    }
+
+    public function test_veolab_ve_el_ejemplo_de_una_plantilla_con_la_tienda_cerrada(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conPlantillas();
+        $db = DB::connection('dynamic');
+        $db->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $codigo = str_repeat('a1', 20);
+        $pedir = function (int $plantilla) use ($db, $codigo) {
+            $db->table('LABTIE')->update(['TIECCDG' => $codigo, 'TIETCDG' => $db->selectOne('SELECT CURRENT_TIMESTAMP AS A')->A]);
+
+            return $this->post('/api/tienda-plantilla', ['bd' => 'pruebas', 'codigo' => $codigo, 'plantilla' => $plantilla])->assertOk()->getContent();
+        };
+        $this->assertSame('ERROR noExiste', $pedir(9));
+        $this->assertSame('ERROR noAutorizado', $this->post('/api/tienda-plantilla', ['bd' => 'pruebas', 'codigo' => $codigo, 'plantilla' => 2])->getContent());
+        $respuesta = $pedir(2);
+        $this->assertMatchesRegularExpression('/^OK [A-Za-z0-9]{48}$/', $respuesta);
+        $this->assertSame('%PDF-1.2!', $this->get('/api/tienda-plantilla/'.substr($respuesta, 3))->assertOk()->streamedContent());
+        $this->get('/api/tienda-plantilla/'.str_repeat('z', 48))->assertNotFound();
+        $this->travel(31)->minutes();
+        $this->get('/api/tienda-plantilla/'.substr($respuesta, 3))->assertNotFound();
     }
 }

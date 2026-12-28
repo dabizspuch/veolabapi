@@ -6,6 +6,7 @@ use App\Exceptions\BusinessRuleException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Solicitudes de clientes en Veolab Web (LABSOL, LABLSO, LABSOM, LABSMA), con
@@ -516,6 +517,8 @@ class VeolabWebSolicitudes
                 'email'         => (string) ($s->SOLCEMA ?? ''),
                 'telefono'      => (string) ($s->SOLCTEL ?? ''),
             ],
+            // Con cargo a qué bono va ({codigo, muestras, quedan}), o null
+            'bono'          => self::bonoDe($s),
             'lineas'        => $listaLineas,
             'muestras_detalle' => $listaMuestras,
             'campos'        => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
@@ -525,6 +528,8 @@ class VeolabWebSolicitudes
                 'repetir'  => (bool) $ctx['escritura'],
                 // Pedido de la tienda: sus análisis no cambian; solo se dan los datos de sus muestras
                 'muestras' => ($s->SOLCORI ?? '') === 'T' && self::motivoSinMuestras($s, $ctx) === '' && self::lineasPedido($clave) !== [],
+                // Y, cuando los tenga dados, imprimir las hojas para enviarlas
+                'hojas'    => ($s->SOLCORI ?? '') === 'T' && $listaMuestras !== [] && VeolabPlantillasMuestras::conHojas($s),
             ],
         ];
     }
@@ -541,11 +546,11 @@ class VeolabWebSolicitudes
         ];
     }
 
-    /** ¿Puede el usuario editar o cancelar la solicitud? Pendiente, sin operaciones y cliente suyo. */
+    /** ¿Puede el usuario editar o cancelar la solicitud? Pendiente, sin operaciones ni factura (tienda) y cliente suyo. */
     private static function editable(array $ctx, object $s): bool
     {
         return $ctx['escritura'] && ($s->SOLCEST ?? 'P') === 'P' && (int) $s->CON_OPERACION === 0
-            && in_array([(string) $s->CLI2DEL, (string) $s->CLI2COD], $ctx['clientes'] ?? [], true);
+            && (int) ($s->FAC2COD ?? 0) === 0 && in_array([(string) $s->CLI2DEL, (string) $s->CLI2COD], $ctx['clientes'] ?? [], true);
     }
 
     /**
@@ -555,7 +560,8 @@ class VeolabWebSolicitudes
      */
     private static function sinAjustes(array $ctx, object $s): bool
     {
-        if (($s->SOLCORI ?? '') !== 'W') {
+        // Con cargo a un bono no se cambian los análisis: están comprados
+        if (($s->SOLCORI ?? '') !== 'W' || (int) ($s->BON2COD ?? 0) > 0) {
             return false;
         }
         $db = DB::connection('dynamic');
@@ -1467,9 +1473,10 @@ class VeolabWebSolicitudes
     /**
      * Lo necesario para dar los datos de las muestras de un pedido de la tienda: sus análisis con
      * cuántas muestras lleva cada uno y qué campos se piden (los mismos de Solicitudes), las
-     * muestras ya dadas y si se pueden cambiar. Null si no existe (o, con $ctx, no la ve).
+     * muestras ya dadas y si se pueden cambiar. También los bonos comprados en él, con lo que les queda.
+     * Null si no existe (o, con $ctx, no la ve). $acceso: ver bonosParaWeb.
      */
-    public static function muestrasPedido(array $clave, int $idioma, ?array $ctx = null): ?array
+    public static function muestrasPedido(array $clave, int $idioma, ?array $ctx = null, ?callable $acceso = null): ?array
     {
         $s = self::pedidoTienda($clave, $ctx);
         if (! $s) {
@@ -1497,9 +1504,10 @@ class VeolabWebSolicitudes
             ];
         }
         $motivo = self::motivoSinMuestras($s, $ctx);
+        $pedido = trim((string) ($s->SOLCPED ?? ''));
 
         return [
-            'pedido'      => trim((string) ($s->SOLCPED ?? '')) ?: VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]),
+            'pedido'      => $pedido ?: VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]),
             'pagado'      => ($s->SOLBPAG ?? '') === 'T' || (float) ($s->SOLNIMP ?? 0) <= 0,
             'editable'    => $motivo === '' && $lineas !== [],
             'motivo'      => $motivo,
@@ -1514,7 +1522,240 @@ class VeolabWebSolicitudes
             'campos'      => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
             // A dónde llevar o enviar las muestras
             'laboratorio' => self::datosLaboratorio($clave[0]),
+            // Bonos comprados en este pedido y, si es un envío con cargo a uno, cuál y cuánto le queda
+            'bonos'       => self::bonosParaWeb(VeolabBonos::delPedido($clave[0], $pedido), $campos, $acceso),
+            'bono'        => self::bonoDe($s),
+            // Hojas o etiquetas para enviar las muestras (null: no hay nada que enviar)
+            'hojas'       => VeolabPlantillasMuestras::hojas($s, $lineas, $campos),
         ];
+    }
+
+    /** PDF de una plantilla de las hojas del pedido, o null si no existe, no la usa o (con $ctx) no lo ve. */
+    public static function plantillaPedido(array $clave, int $plantilla, ?array $ctx = null): ?StreamedResponse
+    {
+        $s = self::pedidoTienda($clave, $ctx);
+
+        return $s && VeolabPlantillasMuestras::conHojas($s)
+            ? VeolabPlantillasMuestras::descargar(self::lineasPedido([(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD]), $plantilla) : null;
+    }
+
+    // ------------------------------------------------------------------
+    // Bonos de muestras (VeolabBonos)
+
+    /** Bono al que va cargada la solicitud ({codigo, muestras, quedan}), o null. */
+    private static function bonoDe(object $s): ?array
+    {
+        $bono = (int) ($s->BON2COD ?? 0) > 0 ? VeolabBonos::leer((string) $s->BON2DEL, (int) $s->BON2COD) : null;
+
+        return $bono === null ? null
+            : ['codigo' => (int) $bono->BON1COD, 'muestras' => (int) round((float) $bono->BONNCAN), 'quedan' => VeolabBonos::quedan($bono)];
+    }
+
+    /** Servicio del bono aunque ya no esté a la venta: está comprado. */
+    private static function servicioBono(object $bono): ?object
+    {
+        return DB::connection('dynamic')->table('LABSER')->where('DEL3COD', (string) $bono->SER2DEL)->where('SER1COD', (string) $bono->SER2COD)
+            ->first(self::columnasServicio());
+    }
+
+    /**
+     * Bonos con lo que les queda, su estado y sus envíos. Con $acceso (la tienda, que no conoce los ids
+     * de las solicitudes), cada envío lleva el enlace que devuelve $acceso(número, clave); sin él, su id.
+     */
+    private static function bonosParaWeb(array $bonos, array $campos, ?callable $acceso): array
+    {
+        $envios = VeolabBonos::envios($bonos);
+        $servicios = [];
+
+        return array_map(function ($b) use ($envios, $campos, $acceso, &$servicios) {
+            $servicio = $servicios[$b->SER2DEL."\x1B".$b->SER2COD] ??= self::servicioBono($b);
+
+            return [
+                'id'               => VeolabWebInformes::id([(string) $b->DEL3COD, (int) $b->BON1COD]),
+                'codigo'           => (int) $b->BON1COD,
+                'pedido'           => (string) ($b->BONCPED ?? ''),
+                'nombre'           => $servicio ? self::nombreServicio($servicio) : (string) $b->SER2COD,
+                'muestras'         => (int) round((float) $b->BONNCAN),
+                'usadas'           => (int) round((float) $b->BONNCON),
+                'quedan'           => VeolabBonos::quedan($b),
+                'caduca'           => $b->BONDCAD === null ? null : substr((string) $b->BONDCAD, 0, 10),
+                'estado'           => VeolabBonos::estado($b),
+                'toma_laboratorio' => ($servicio->SERBTOM ?? '') === 'F',
+                'campos'           => array_keys(array_filter($campos, fn ($c) => self::campoAplicable($c, (string) $b->SER2DEL, (string) $b->SER2COD))),
+                'envios'           => array_map(function ($s) use ($acceso) {
+                    $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+                    $codigo = VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]);
+
+                    return [
+                        'pedido'   => $codigo,
+                        'fecha'    => self::fechaHora($s->SOLTFEC),
+                        'estado'   => (string) ($s->SOLCEST ?? 'P'),
+                        'muestras' => (int) $s->MUESTRAS,
+                    ] + ($acceso === null ? ['id' => VeolabWebInformes::id($clave)]
+                        // Las que apunta el laboratorio a mano no son de la tienda: sin enlace
+                        : ['acceso' => ($s->SOLCORI ?? '') === 'T' ? $acceso($codigo, $clave) : null]);
+                }, $envios[$b->DEL3COD."\x1B".(int) $b->BON1COD] ?? []),
+            ];
+        }, $bonos);
+    }
+
+    /** Bonos del cliente de la cuenta y sus subclientes, con los campos que se piden en sus muestras. Vacío para el personal. */
+    public static function bonos(array $ctx, int $idioma): array
+    {
+        $bonos = VeolabBonos::deClientes($ctx['clientes'] ?? []);
+        $campos = $bonos === [] ? [] : self::campos($ctx['delegacion'], $idioma);
+
+        return [
+            'data'        => self::bonosParaWeb($bonos, $campos, null),
+            'campos'      => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
+            'laboratorio' => $bonos === [] ? null : self::datosLaboratorio($ctx['delegacion']),
+            'puede'       => ['pedir' => (bool) $ctx['escritura']],
+        ];
+    }
+
+    /** El bono de ese id si es del cliente de la cuenta (o de sus subclientes); si no, null. */
+    public static function bonoDeCuenta(array $ctx, string $id): ?object
+    {
+        $bono = VeolabBonos::activos() ? self::bonoDeId($id) : null;
+
+        return $bono !== null && in_array([(string) $bono->CLI2DEL, (string) $bono->CLI2COD], $ctx['clientes'] ?? [], true) ? $bono : null;
+    }
+
+    /** El bono de ese id si se compró en ese pedido de la tienda; si no, null. */
+    public static function bonoDePedido(array $clave, string $id): ?object
+    {
+        $s = self::pedidoTienda($clave, null);
+        $bono = $s ? self::bonoDeId($id) : null;
+        $pedido = trim((string) ($s->SOLCPED ?? ''));
+
+        return $bono !== null && $pedido !== '' && ($bono->BONCORI ?? '') === 'T' && (string) $bono->BONCPED === $pedido
+            && (string) $bono->DEL3COD === (string) $s->DEL3COD ? $bono : null;
+    }
+
+    private static function bonoDeId(string $id): ?object
+    {
+        $clave = VeolabWebInformes::claveDe($id, 2);
+
+        return $clave !== null && is_int($clave[1]) ? VeolabBonos::leer((string) $clave[0], $clave[1]) : null;
+    }
+
+    /** Validación de un envío de muestras con cargo a un bono (la tienda y la aplicación). */
+    public static function reglasEnvioBono(): array
+    {
+        return array_diff_key(self::reglasMuestras(), ['muestras.*.linea' => true]) + [
+            'uuid'           => 'required|uuid',
+            // Un bono es de un solo análisis: el número de línea no hace falta
+            'muestras.*.linea' => 'nullable|integer',
+            'envio'          => 'required|in:E,R,L',
+            'fecha_recogida' => 'nullable|required_if:envio,R,L|date_format:Y-m-d|after_or_equal:today',
+            'franja'         => 'nullable|string|max:255',
+            'direccion'      => 'nullable|required_if:envio,R,L|string|max:200',
+            'observaciones'  => 'nullable|string|max:2000',
+        ];
+    }
+
+    /**
+     * Envío de muestras con cargo a un bono: solicitud pendiente, pagada y a precio 0, del cliente y
+     * el análisis del bono, con sus muestras. Con el bono bloqueado: dos envíos a la vez no gastan
+     * más de lo que queda. $ctx y $request: el usuario de la aplicación; sin ellos, el enlace del pedido.
+     *
+     * @return array{pedido: string, clave: array}
+     */
+    public static function enviarConBono(object $bono, array $datos, int $idioma, ?array $ctx = null, ?Request $request = null): array
+    {
+        if ($ctx !== null && ! $ctx['escritura']) {
+            throw new BusinessRuleException('No puedes pedir análisis', 'sinPermiso');
+        }
+        $delegacion = (string) $bono->DEL3COD;
+        $numero = (int) $bono->BON1COD;
+        $cantidad = count($datos['muestras']);
+        self::exigirBono($bono, $cantidad);
+        $servicio = self::servicioBono($bono) ?? throw new BusinessRuleException('El análisis del bono ya no existe', 'bonoNoDisponible');
+        $toma = (string) $datos['envio'];
+        if (($servicio->SERBTOM ?? '') === 'F' && $toma === 'E') {
+            throw new BusinessRuleException('Alguno de los análisis exige que la muestra la tome el laboratorio', 'tomaLaboratorio');
+        }
+        $lineas = [['servicio' => $servicio, 'cantidad' => $cantidad, 'precio' => 0.0, 'descuento' => '']];
+        $preparado = [
+            'lineas'   => $lineas,
+            'muestras' => self::prepararMuestras($lineas, [array_values($datos['muestras'])], self::campos($delegacion, $idioma), fn () => null),
+            'punto'    => null,
+            'importe'  => 0.0,
+        ];
+
+        $db = DB::connection('dynamic');
+        $cliente = [(string) $bono->CLI2DEL, (string) $bono->CLI2COD];
+        $pedidoBono = trim((string) ($bono->BONCPED ?? ''));
+        $compra = $pedidoBono === '' ? null : $db->table('LABSOL')->where('DEL3COD', $delegacion)->where('SOLCPED', $pedidoBono)
+            ->where('SOLCORI', 'T')->whereNull('BON2COD')->first(['SOLCCON', 'SOLCEMA', 'SOLCTEL', 'SOLCDIR']);
+        $contacto = $compra ? ['contacto' => $compra->SOLCCON, 'email' => $compra->SOLCEMA, 'telefono' => $compra->SOLCTEL, 'direccion' => $compra->SOLCDIR]
+            : self::contactoCliente($cliente);
+        $conVisita = $toma !== 'E';
+        $cabecera = self::columnasCabecera([
+            'descripcion'   => 'Muestras con cargo a un bono',
+            'observaciones' => $datos['observaciones'] ?? null,
+            'toma'          => $toma,
+            'fecha_deseada' => $conVisita ? $datos['fecha_recogida'] : null,
+            'franja'        => $conVisita ? ($datos['franja'] ?? null) : null,
+            'direccion'     => $conVisita ? $datos['direccion'] : $contacto['direccion'],
+        ] + $contacto, $preparado);
+
+        return $db->transaction(function () use ($db, $delegacion, $numero, $cantidad, $cabecera, $cliente, $preparado, $pedidoBono, $ctx, $request) {
+            $bono = VeolabBonos::leer($delegacion, $numero, true)
+                ?? throw new BusinessRuleException('El bono ya no existe', 'bonoNoDisponible');
+            self::exigirBono($bono, $cantidad);
+            $serie = self::serie($delegacion);
+            do {
+                $codigo = VeolabCodes::next('LABSOL', $serie, $delegacion);
+            } while ($db->table('LABSOL')->where('DEL3COD', $delegacion)->where('SOL1SER', $serie)->where('SOL1COD', $codigo)->exists());
+            $clave = [$delegacion, $serie, $codigo];
+            $pedido = VeolabCodes::format('LABSOL', (string) $codigo, $delegacion, $serie);
+            $db->table('LABSOL')->insert($cabecera + [
+                'DEL3COD' => $delegacion,
+                'SOL1SER' => $serie,
+                'SOL1COD' => $codigo,
+                'SOLTFEC' => now()->format('Y-m-d H:i:s'),
+                'SOLCORI' => 'T',
+                'SOLCEST' => 'P',
+                'SOLCPED' => mb_substr($pedido, 0, 50),
+                'SOLBPAG' => 'T',
+                'SOLCNOI' => 'Con cargo al bono '.$numero.($pedidoBono === '' ? '' : ' del pedido '.$pedidoBono).'.',
+                'BON2DEL' => $delegacion,
+                'BON2COD' => $numero,
+                'CLI2DEL' => $cliente[0],
+                'CLI2COD' => $cliente[1],
+                'TAR2DEL' => (int) ($bono->TAR2COD ?? 0) > 0 ? (string) $bono->TAR2DEL : null,
+                'TAR2COD' => (int) ($bono->TAR2COD ?? 0) > 0 ? (int) $bono->TAR2COD : null,
+                'USU2DEL' => $ctx['usuario'][0] ?? null,
+                'USU2COD' => $ctx['usuario'][1] ?? null,
+            ]);
+            self::guardarDetalle($clave, $preparado);
+            VeolabBonos::recalcular($delegacion, $numero);
+            if ($request !== null) {
+                VeolabWebRegistro::suceso($request, VeolabAudit::INSERCION, 'LABSOL', $pedido);
+            }
+            self::notificarNueva($clave, $cliente, (string) $cabecera['SOLCDES'], $ctx['usuario'] ?? ['', '']);
+
+            return ['pedido' => $pedido, 'clave' => $clave];
+        });
+    }
+
+    /** Regla incumplida si del bono no se pueden gastar esas muestras. */
+    private static function exigirBono(object $bono, int $muestras): void
+    {
+        $estado = VeolabBonos::estado($bono);
+        if ($estado !== 'activo') {
+            throw match ($estado) {
+                'sinPagar' => new BusinessRuleException('El bono aún no está pagado', 'bonoSinPagar'),
+                'agotado'  => new BusinessRuleException('Al bono no le quedan muestras', 'bonoAgotado'),
+                'caducado' => new BusinessRuleException('El bono ha caducado', 'bonoCaducado'),
+                default    => new BusinessRuleException('El bono está anulado', 'bonoNoDisponible'),
+            };
+        }
+        $quedan = VeolabBonos::quedan($bono);
+        if ($muestras > $quedan) {
+            throw new BusinessRuleException('Al bono solo le quedan '.$quedan.' muestras', 'bonoSinSaldo', ['quedan' => $quedan]);
+        }
     }
 
     /**
@@ -1731,8 +1972,13 @@ class VeolabWebSolicitudes
                 ->lockForUpdate()->first();
             $conOperacion = $db->table('LABSOM')->where('SOL3DEL', $clave[0])->where('SOL3SER', $clave[1])->where('SOL3COD', $clave[2])
                 ->whereNotNull('OPE2COD')->exists();
-            if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion) {
+            if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion || (int) ($actual->FAC2COD ?? 0) > 0) {
                 throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar', 'yaNoCancelable');
+            }
+            // Un pedido de la tienda con bonos: sin gastar, se anulan con él; si ya se han usado, no se cancela
+            $pedido = ($actual->SOLCORI ?? '') === 'T' ? trim((string) ($actual->SOLCPED ?? '')) : '';
+            if (VeolabBonos::pedidoGastado($clave[0], $pedido)) {
+                throw new BusinessRuleException('No se puede cancelar: ya se han enviado muestras con los bonos de este pedido', 'bonosUsados');
             }
             $motivo = mb_substr(trim($motivo), 0, 255);
             $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2])->update([
@@ -1742,6 +1988,10 @@ class VeolabWebSolicitudes
                 'USR2DEL' => $ctx['usuario'][0],
                 'USR2COD' => $ctx['usuario'][1],
             ]);
+            VeolabBonos::anularPedido($clave[0], $pedido);
+            if ((int) ($actual->BON2COD ?? 0) > 0) {
+                VeolabBonos::recalcular((string) $actual->BON2DEL, (int) $actual->BON2COD);    // Sus muestras vuelven al bono
+            }
 
             $fila = VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]);
             VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_FILA, 'LABSOL', $fila);
