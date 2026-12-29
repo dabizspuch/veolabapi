@@ -946,7 +946,7 @@ class TiendaTest extends TestCase
 
         // Redsys: la clave va con su comercio, terminal y entorno
         $tpv = ['comercio' => '999008881', 'terminal' => '1', 'real' => 0];
-        $this->assertSame('ERROR claveNecesaria', $registrar($tpv));
+        $this->assertSame('ERROR claveNecesaria', $registrar(['comercio' => '123456789'] + $tpv));
         $this->assertSame('ERROR claveNoValida', $registrar($tpv + ['clave' => 'corta']));
         $this->assertSame('OK', $registrar($tpv + ['clave' => self::CLAVE_REDSYS]));
         $this->assertSame('OK', $registrar($tpv));
@@ -954,6 +954,11 @@ class TiendaTest extends TestCase
         $this->assertSame(self::CLAVE_REDSYS, $this->laboratorio->refresh()->tienda_redsys_clave);
         $this->assertSame('OK', $registrar([]));
         $this->assertNull($this->laboratorio->refresh()->tienda_redsys_comercio);
+        // El comercio de pruebas de Redsys no necesita clave, salvo en el entorno real
+        $this->assertSame('ERROR claveNecesaria', $registrar(['real' => 1] + $tpv));
+        $this->assertSame('OK', $registrar($tpv));
+        $this->assertSame(self::CLAVE_REDSYS, $this->laboratorio->refresh()->tienda_redsys_clave);
+        $this->assertSame('OK', $registrar([]));
         $this->contratado = false;
         $this->assertSame('ERROR sinServicio', $registrar([]));
         $this->contratado = true;
@@ -1038,6 +1043,43 @@ class TiendaTest extends TestCase
         $this->assertStringContainsString('Total: €300.00', $revisar);
         $this->assertStringContainsString('how much and how to pay', $revisar);
         $this->assertStringNotContainsString('ES00', $revisar);
+    }
+
+    public function test_veolab_avisa_al_comprador_de_que_su_transferencia_consta_como_pagada(): void
+    {
+        Mail::fake();
+        $this->conModuloTienda();
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]), ['Accept-Language' => 'gl'])->assertCreated();
+        $db = DB::connection('dynamic');
+        $s = $this->ultimaSolicitud();
+        $codigo = str_repeat('c3', 20);
+        $avisar = function (array $cambios = [], bool $preparado = true) use ($db, $codigo, $s) {
+            if ($preparado) {
+                $db->table('LABTIE')->update(['TIECCDG' => $codigo, 'TIETCDG' => $db->selectOne('SELECT CURRENT_TIMESTAMP AS A')->A]);
+            }
+
+            return $this->post('/api/tienda-pagado', $cambios + ['bd' => 'pruebas', 'codigo' => $codigo, 'delegacion' => $s->DEL3COD, 'serie' => $s->SOL1SER,
+                'solicitud' => $s->SOL1COD])->assertOk()->getContent();
+        };
+        // Solo si consta como pagado, y solo pedidos de la tienda
+        $this->assertSame('ERROR noExiste', $avisar());
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'T']);
+        $this->assertSame('ERROR noExiste', $avisar(['solicitud' => 999]));
+        Mail::assertSent(TiendaPedidoMail::class, 1);
+
+        $this->assertSame('OK', $avisar());
+        // El código vale una vez
+        $this->assertSame('ERROR noAutorizado', $avisar([], false));
+        Mail::assertSent(TiendaPedidoMail::class, 2);
+        $texto = $this->correos()[1];
+        $this->assertStringContainsString((require lang_path('gl/tienda.php'))['muestras_ya'], $texto);
+        $this->assertStringContainsString($r->json('acceso'), $texto);
+        // Una transferencia no pasa por Redsys: no se habla de su entorno de pruebas ni de cómo pagar
+        $this->assertStringNotContainsString((require lang_path('gl/tienda.php'))['pruebas'], $texto);
+        $this->assertStringNotContainsString('ES00', $texto);
+
+        $db->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $this->assertSame('ERROR tiendaCerrada', $avisar());
     }
 
     public function test_un_fallo_del_correo_no_impide_el_pedido(): void

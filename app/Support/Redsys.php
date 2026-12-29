@@ -18,6 +18,11 @@ class Redsys
 
     public const VERSION = 'HMAC_SHA256_V1';
 
+    /** Comercio de pruebas de la documentación de Redsys y su clave, que es pública: no cobra nada */
+    public const COMERCIO_PRUEBAS = '999008881';
+
+    public const CLAVE_PRUEBAS = 'sq7HjrUOBfKmC576ILgskD5srU870gJ7';
+
     /** ¿Es una clave de comercio válida? (24 bytes en base64, la de 3DES) */
     public static function claveValida(string $clave): bool
     {

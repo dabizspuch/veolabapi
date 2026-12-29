@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\TiendaController;
+use App\Http\Controllers\VerificacionController;
 use App\Http\Controllers\WebAuthController;
 use App\Http\Controllers\WebInformeController;
 use App\Http\Controllers\WebPresupuestoController;
@@ -56,11 +57,17 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
 });
 // Veolab registra la tienda de su laboratorio (Configurar tienda): se identifica con un código de un solo uso de su propia BD
 Route::post('tienda-configuracion', [TiendaController::class, 'configuracion'])->middleware('throttle:tienda-configuracion');
+// Veolab avisa al comprador de que su pedido ya consta como pagado, con el mismo tipo de código
+Route::post('tienda-pagado', [TiendaController::class, 'pagado'])->middleware('throttle:tienda-configuracion');
 // «Ver ejemplo» de una plantilla de muestras (Configurar tienda), con el mismo tipo de código; el enlace caduca
 Route::post('tienda-plantilla', [TiendaController::class, 'enlacePlantilla'])->middleware('throttle:tienda-configuracion');
 Route::get('tienda-plantilla/{token}', [TiendaController::class, 'ejemploPlantilla'])->middleware('throttle:tienda');
 // Aviso de Redsys: llega de sus servidores (todos los laboratorios desde las mismas direcciones)
 Route::post('tienda/{tienda}/redsys', [TiendaController::class, 'redsys'])->middleware('throttle:600,1');
+
+// Verificación de informes por QR (página /v): pública. Veolab pide antes la dirección que llevan los suyos
+Route::get('verificar/{laboratorio}/{codigo}', [VerificacionController::class, 'show'])->middleware('throttle:verificar');
+Route::post('verificacion-configuracion', [VerificacionController::class, 'configuracion'])->middleware('throttle:tienda-configuracion');
 
 Route::prefix('web')->group(function () {
     Route::post('/login', [WebAuthController::class, 'login'])->middleware('throttle:web-login');

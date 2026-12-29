@@ -121,7 +121,7 @@ class VeolabTiendaPago
                 .($autorizacion === '' ? '' : ', autorización '.$autorizacion).').';
             $solicitud = [(string) $pago->solicitud_delegacion, (string) $pago->solicitud_serie, (int) $pago->solicitud_codigo];
             VeolabWebSolicitudes::marcarPagada($solicitud, (string) $pago->pedido, $nota);
-            VeolabTiendaCorreo::enviar($laboratorio, $solicitud, true);
+            VeolabTiendaCorreo::enviar($laboratorio, $solicitud, true, true);
         }
 
         return true;

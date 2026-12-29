@@ -60,8 +60,11 @@ class VeolabTiendaRegistro
         return '';
     }
 
-    /** El laboratorio que dice ser (`bd`), con su base conectada y su `codigo` comprobado; si no, el código del error. */
-    public static function identificar(array $datos): User|string
+    /**
+     * El laboratorio que dice ser (`bd`), con su base conectada y su `codigo` comprobado; si no, el código del error.
+     * $donde: tabla, clave y columnas en las que Veolab deja el código (la verificación de informes usa LABCON).
+     */
+    public static function identificar(array $datos, array $donde = ['LABTIE', 'TIE1COD', 'TIECCDG', 'TIETCDG']): User|string
     {
         $laboratorio = User::where('name', $datos['bd'])->first();
         if (! $laboratorio) {
@@ -70,7 +73,7 @@ class VeolabTiendaRegistro
         try {
             VeolabTenant::conectar($laboratorio->name);
 
-            return self::autorizado((string) $datos['codigo']) ? $laboratorio : 'noAutorizado';
+            return self::autorizado((string) $datos['codigo'], $donde) ? $laboratorio : 'noAutorizado';
         } catch (\Throwable $e) {
             ServerError::log('tienda configuracion '.$laboratorio->name, $e);
 
@@ -79,19 +82,20 @@ class VeolabTiendaRegistro
     }
 
     /** El código es el de la base del laboratorio y es reciente. Al usarlo se borra. */
-    private static function autorizado(string $codigo): bool
+    private static function autorizado(string $codigo, array $donde): bool
     {
         $db = DB::connection('dynamic');
-        if (strlen($codigo) < 32 || ! VeolabTienda::conModulo()) {
+        [$tabla, $clave, $columna, $hora] = $donde;
+        if (strlen($codigo) < 32 || ! VeolabEsquema::tieneColumna($tabla, $columna)) {
             return false;
         }
         // Las dos horas son del servidor de la base: no influyen el reloj del PC ni la zona de la API
-        $fila = $db->table('LABTIE')->where('TIE1COD', 1)->selectRaw('TIECCDG, TIETCDG, CURRENT_TIMESTAMP AS AHORA')->first();
-        if (! $fila || ! hash_equals((string) $fila->TIECCDG, $codigo) || (string) $fila->TIETCDG === '') {
+        $fila = $db->table($tabla)->where($clave, 1)->selectRaw("{$columna} AS CODIGO, {$hora} AS HORA, CURRENT_TIMESTAMP AS AHORA")->first();
+        if (! $fila || ! hash_equals((string) $fila->CODIGO, $codigo) || (string) $fila->HORA === '') {
             return false;
         }
-        $edad = strtotime((string) $fila->AHORA) - strtotime((string) $fila->TIETCDG);
-        $borrado = $db->table('LABTIE')->where('TIE1COD', 1)->where('TIECCDG', $codigo)->update(['TIECCDG' => null, 'TIETCDG' => null]);
+        $edad = strtotime((string) $fila->AHORA) - strtotime((string) $fila->HORA);
+        $borrado = $db->table($tabla)->where($clave, 1)->where($columna, $codigo)->update([$columna => null, $hora => null]);
 
         return $borrado === 1 && $edad >= -5 && $edad <= self::SEGUNDOS;
     }
@@ -114,7 +118,14 @@ class VeolabTiendaRegistro
             $misma = (string) $laboratorio->tienda_redsys_clave !== '' && $comercio === (string) $laboratorio->tienda_redsys_comercio
                 && $terminal === (string) $laboratorio->tienda_redsys_terminal && $real === (bool) $laboratorio->tienda_redsys_real;
 
-            return $misma ? [] : 'claveNecesaria';
+            if ($misma) {
+                return [];
+            }
+            // El comercio de los datos de prueba de Veolab funciona sin escribir su clave, solo en el entorno de pruebas
+            if ($comercio !== Redsys::COMERCIO_PRUEBAS || $real) {
+                return 'claveNecesaria';
+            }
+            $clave = Redsys::CLAVE_PRUEBAS;
         }
         if (! Redsys::claveValida($clave)) {
             return 'claveNoValida';

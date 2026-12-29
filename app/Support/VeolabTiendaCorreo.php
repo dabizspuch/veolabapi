@@ -13,8 +13,8 @@ use function Illuminate\Support\defer;
 
 /**
  * Correo al comprador de un pedido de la tienda: resumen, cómo pagarlo y el enlace para volver a él.
- * Se envía uno por pedido: al hacerlo si se paga por transferencia (o lo indica el laboratorio), y
- * al confirmarse el cobro si se paga con tarjeta.
+ * Si se paga por transferencia (o lo indica el laboratorio), uno al hacerlo y otro cuando el laboratorio
+ * lo marca como pagado en Veolab y acepta avisar; con tarjeta, uno al confirmarse el cobro.
  *
  * Requiere 'dynamic' en la BD del laboratorio (VeolabTienda::abrir).
  */
@@ -38,9 +38,10 @@ class VeolabTiendaCorreo
 
     /**
      * Prepara el correo y lo envía después de responder. Un fallo se registra, pero nunca impide el
-     * pedido ni el cobro. $solicitud: [delegación, serie, código]. Devuelve si queda por enviar.
+     * pedido ni el cobro. $solicitud: [delegación, serie, código]. $tarjeta: pagado por Redsys, que puede ser el
+     * de pruebas. Devuelve si queda por enviar.
      */
-    public static function enviar(User $laboratorio, array $solicitud, bool $pagado): bool
+    public static function enviar(User $laboratorio, array $solicitud, bool $pagado, bool $tarjeta = false): bool
     {
         try {
             $s = (array) DB::connection('dynamic')->table('LABSOL')->where('DEL3COD', $solicitud[0])
@@ -51,7 +52,7 @@ class VeolabTiendaCorreo
                 return false;
             }
             $idioma = in_array($guardado['idioma'] ?? '', self::IDIOMAS, true) ? $guardado['idioma'] : 'es';
-            $correo = new TiendaPedidoMail(self::datos($laboratorio, $solicitud, $s, $guardado, $idioma, $pagado), $idioma);
+            $correo = new TiendaPedidoMail(self::datos($laboratorio, $solicitud, $s, $guardado, $idioma, $pagado, $tarjeta), $idioma);
         } catch (Throwable $e) {
             ServerError::log('tienda correo', $e);
 
@@ -69,7 +70,7 @@ class VeolabTiendaCorreo
     }
 
     /** Lo que necesita la vista emails.tienda-pedido. */
-    private static function datos(User $laboratorio, array $solicitud, array $s, array $guardado, string $idioma, bool $pagado): array
+    private static function datos(User $laboratorio, array $solicitud, array $s, array $guardado, string $idioma, bool $pagado, bool $tarjeta): array
     {
         $lab = VeolabTienda::datos($laboratorio);
         $pedido = trim((string) ($s['SOLCPED'] ?? ''));
@@ -101,13 +102,14 @@ class VeolabTiendaCorreo
             'pedido'            => $pedido,
             'pagado'            => $pagado,
             // En el entorno de pruebas de Redsys no se cobra
-            'pruebas'           => $pagado && ! $laboratorio->tienda_redsys_real,
+            'pruebas'           => $pagado && $tarjeta && ! $laboratorio->tienda_redsys_real,
             'lineas'            => array_map(fn ($l) => $l['cantidad'].' × '.(($l['bono'] ?? 0)
                 ? trans_choice('tienda.bono', (int) $l['bono'], ['analisis' => $l['nombre']], $idioma) : $l['nombre']).': '.$moneda((float) $l['importe']), $lineas),
             'importes'          => $importes,
             'nota_impuestos'    => match (true) {
                 ($impuestos['tratamiento'] ?? '') === VeolabTiendaImpuestos::INTRACOMUNITARIA => 'inversion',
-                $revisar        => 'por_revisar',
+                // Si ya lo ha dado por pagado, los impuestos están revisados
+                $revisar        => $pagado ? null : 'por_revisar',
                 $total === null => 'sin_impuestos',
                 default         => null,
             },

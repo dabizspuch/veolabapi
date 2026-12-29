@@ -19,6 +19,7 @@ use App\Support\VeolabWebUser;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -320,6 +321,45 @@ class TiendaController extends Controller
         $token = $laboratorio instanceof User ? VeolabPlantillasMuestras::enlaceEjemplo($laboratorio->name, (int) $datos['plantilla']) : null;
 
         return response($token !== null ? 'OK '.$token : 'ERROR '.(is_string($laboratorio) ? $laboratorio : 'noExiste'))->header('Content-Type', 'text/plain');
+    }
+
+    /**
+     * POST /api/tienda-pagado: el laboratorio ha marcado como pagado un pedido en Veolab y avisa al comprador. Responde
+     * «OK» o «ERROR código», como configuracion().
+     */
+    public function pagado(Request $request)
+    {
+        $datos = $request->validate([
+            'bd'         => 'required|string|max:100',
+            'codigo'     => 'required|string|max:100',
+            'delegacion' => 'nullable|string|max:10',
+            'serie'      => 'nullable|string|max:10',
+            'solicitud'  => 'required|integer|min:1',
+        ]);
+        $laboratorio = VeolabTiendaRegistro::identificar($datos);
+        $error = is_string($laboratorio) ? $laboratorio
+            : self::avisarPagado($laboratorio, [(string) ($datos['delegacion'] ?? ''), (string) ($datos['serie'] ?? ''), (int) $datos['solicitud']]);
+
+        return response($error === '' ? 'OK' : 'ERROR '.$error)->header('Content-Type', 'text/plain');
+    }
+
+    private static function avisarPagado(User $laboratorio, array $solicitud): string
+    {
+        try {
+            // El correo lleva el enlace del pedido, que con la tienda cerrada no funciona
+            $tienda = (string) $laboratorio->tienda === '' ? null : VeolabTienda::abrir((string) $laboratorio->tienda);
+            if (! $tienda) {
+                return 'tiendaCerrada';
+            }
+            $pagado = DB::connection('dynamic')->table('LABSOL')->where('DEL3COD', $solicitud[0])->where('SOL1SER', $solicitud[1])
+                ->where('SOL1COD', $solicitud[2])->where('SOLCORI', 'T')->where('SOLBPAG', 'T')->exists();
+
+            return ! $pagado ? 'noExiste' : (VeolabTiendaCorreo::enviar($tienda, $solicitud, true) ? '' : 'sinCorreo');
+        } catch (Throwable $e) {
+            ServerError::log('tienda pagado', $e);
+
+            return 'sinConexion';
+        }
     }
 
     /** GET /api/tienda-plantilla/{token}: el PDF de ese enlace, mientras no caduque. */

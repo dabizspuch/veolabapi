@@ -92,6 +92,11 @@ class AppServiceProvider extends ServiceProvider
             return $binaria !== false && strlen($binaria) === 16 ? bin2hex(substr($binaria, 0, 8)).'::/64' : $ip;
         };
         RateLimiter::for('tienda', fn (Request $request) => Limit::perMinute(120)->by('tienda|'.$red($request)));
+        // Verificar informes: quien compra varios animales lee varios QR seguidos; nadie necesita cientos
+        RateLimiter::for('verificar', fn (Request $request) => [
+            Limit::perMinute(30)->by('verificar|'.$red($request)),
+            Limit::perDay(500)->by('verificar-dia|'.$red($request)),
+        ]);
         RateLimiter::for('tienda-configuracion', fn (Request $request) => Limit::perMinutes(10, 30)->by('tienda-configuracion|'.$red($request)));
         RateLimiter::for('tienda-pedido', fn (Request $request) => [
             Limit::perMinutes(10, 5)->by('tienda-pedido|'.$red($request)),
