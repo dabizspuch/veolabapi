@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Mail\TiendaPedidoMail;
 use App\Support\Redsys;
 use App\Support\VeolabEsquema;
 use App\Support\VeolabFacturaPedido;
@@ -9,6 +10,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -963,6 +965,96 @@ class TiendaTest extends TestCase
     }
 
     /** Plantillas de muestras: la 1 (predeterminada) y la 2, cada una con su PDF guardado en Documentos. */
+    /** El texto de los correos de la tienda enviados. */
+    private function correos(): array
+    {
+        return Mail::sent(TiendaPedidoMail::class)->map(fn ($m) => $m->render())->all();
+    }
+
+    public function test_por_transferencia_el_comprador_recibe_un_correo_con_las_instrucciones_y_su_enlace(): void
+    {
+        Mail::fake();
+        $this->conModuloTienda();
+        Schema::connection('dynamic')->table('ACCDEL', fn (Blueprint $t) => $t->string('DELCEMA')->nullable());
+        DB::connection('dynamic')->table('ACCDEL')->update(['DELCEMA' => 'lab@pruebas.es; otro@pruebas.es']);
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['nombre' => 'Gana dinero http://malo.es']), ['Accept-Language' => 'es'])->assertCreated()
+            ->assertJsonPath('correo', true);
+        // El mismo pedido reenviado no manda otro correo
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['nombre' => 'Gana dinero http://malo.es']), ['Accept-Language' => 'es'])->assertCreated();
+
+        $pedido = $r->json('pedido');
+        Mail::assertSent(TiendaPedidoMail::class, 1);
+        Mail::assertSent(TiendaPedidoMail::class, fn ($m) => $m->hasTo('marta@ejemplo.com') && $m->hasReplyTo('lab@pruebas.es')
+            && $m->envelope()->from->name === 'Laboratorio de Pruebas' && $m->envelope()->subject === "Pedido {$pedido} recibido - Laboratorio de Pruebas");
+        [$texto] = $this->correos();
+        foreach (['Base imponible: 300,00 €', 'IVA 21 %: 63,00 €', 'Total: 363,00 €', "número de pedido {$pedido} en el concepto", 'Transferencia a ES00',
+            '/tienda/pruebas/muestras/'.$r->json('acceso'), 'Cuando el pago esté confirmado'] as $trozo) {
+            $this->assertStringContainsString($trozo, $texto);
+        }
+        // Lo que escribe el comprador no va en el correo: el email podría ser de otra persona
+        $this->assertStringNotContainsString('malo.es', $texto);
+    }
+
+    public function test_con_tarjeta_el_correo_sale_una_vez_al_cobrarse_y_en_el_idioma_del_comprador(): void
+    {
+        Mail::fake();
+        $this->conModuloTienda();
+        $this->conTarjeta();
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']), ['Accept-Language' => 'fr-FR,fr;q=0.9'])
+            ->assertCreated()->assertJsonMissingPath('correo');
+        $orden = json_decode(base64_decode($r->json('pago.redsys.campos.Ds_MerchantParameters')), true)['DS_MERCHANT_ORDER'];
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '36300', '0190'))->assertOk();
+        Mail::assertNothingSent();
+
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '36300', '0000'))->assertOk();
+        $this->postJson('/api/tienda/pruebas/pagos/'.$r->json('pago.token'), $this->avisoRedsys($orden, '36300', '0000'))->assertOk();
+        Mail::assertSent(TiendaPedidoMail::class, 1);
+        [$texto] = $this->correos();
+        $this->assertStringContainsString('Nous avons reçu le paiement', $texto);
+        $this->assertStringContainsString('rien n’a été débité', $texto);
+        $this->assertStringContainsString($r->json('acceso'), $texto);
+        $this->assertStringNotContainsString('Transferencia a ES00', $texto);
+    }
+
+    public function test_el_correo_de_un_bono_y_el_de_impuestos_por_revisar(): void
+    {
+        Mail::fake();
+        $this->crearVariantesYBonos();
+        $this->conModuloTienda();
+        $bono = ['lineas' => [['servicio' => $this->id(['', 'S8']), 'cantidad' => 1, 'bono' => 10]]];
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], $bono), ['Accept-Language' => 'es'])->assertCreated();
+        // Fuera de la UE: el laboratorio revisa los impuestos antes de cobrar
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($this->empresa('US'), ['uuid' => '8d1f2a4c-0b3e-4f6a-9c8d-1e2f3a4b5c6d']), ['Accept-Language' => 'en'])
+            ->assertCreated()->assertJsonPath('tratamiento', 'R');
+        // Empresa de la UE con NIF-IVA válido: sin IVA, y el correo dice por qué
+        \Illuminate\Support\Facades\Http::fake(['ec.europa.eu/*' => \Illuminate\Support\Facades\Http::response(['valid' => true, 'name' => 'ACME FR', 'requestIdentifier' => 'WAPI1'])]);
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($this->empresa('FR'), ['uuid' => '9d1f2a4c-0b3e-4f6a-9c8d-1e2f3a4b5c6d']), ['Accept-Language' => 'es'])
+            ->assertCreated()->assertJsonPath('tratamiento', 'I');
+        [$deBono, $revisar, $intracomunitario] = $this->correos();
+        $this->assertStringContainsString("Total: 300,00 €\nSin IVA: operación con inversión del sujeto pasivo.", $intracomunitario);
+        $this->assertStringNotContainsString('Base imponible', $intracomunitario);
+        $this->assertStringContainsString('1 × Bono de 10 muestras de', $deBono);
+        $this->assertStringContainsString('podrás usar tu bono', $deBono);
+        $this->assertStringContainsString('Total: €300.00', $revisar);
+        $this->assertStringContainsString('how much and how to pay', $revisar);
+        $this->assertStringNotContainsString('ES00', $revisar);
+    }
+
+    public function test_un_fallo_del_correo_no_impide_el_pedido(): void
+    {
+        Mail::shouldReceive('to')->once()->andThrow(new \RuntimeException('Sin servidor de correo'));
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
+        $this->assertSame('P', $this->ultimaSolicitud()->SOLCEST);
+    }
+
+    public function test_los_textos_del_correo_estan_en_los_cinco_idiomas(): void
+    {
+        $claves = array_keys(require lang_path('es/tienda.php'));
+        foreach (['ca', 'en', 'fr', 'gl'] as $idioma) {
+            $this->assertSame($claves, array_keys(require lang_path($idioma.'/tienda.php')), $idioma);
+        }
+    }
+
     private function conPlantillas(): void
     {
         $this->conModuloTienda();

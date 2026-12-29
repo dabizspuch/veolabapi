@@ -247,7 +247,7 @@ class VeolabTienda
             'telefono'       => $comprador['telefono'],
         ];
         $revisar = ($impuestos['tratamiento'] ?? '') === VeolabTiendaImpuestos::REVISAR;
-        $cobro = ['impuestos' => $impuestos,
+        $cobro = ['impuestos' => $impuestos, 'idioma' => (string) ($datos['idioma'] ?? ''),
             'forma'      => $revisar ? '' : (($datos['pago'] ?? '') === 'T' && VeolabTiendaPago::activo($laboratorio) ? 'T' : 'B')];
 
         $resultado = VeolabWebSolicitudes::crearPedidoTienda($ctx, $cliente, $solicitud, $comprador, $nota, $idioma, $cobro);

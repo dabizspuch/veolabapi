@@ -119,8 +119,9 @@ class VeolabTiendaPago
             // En el entorno de pruebas de Redsys no se cobra: que el laboratorio no lo tome por un cobro
             $nota = ($laboratorio->tienda_redsys_real ? '' : 'PRUEBAS, no cobrado: ').'Pagado con tarjeta en la tienda online el '.now()->format('d/m/Y H:i').' (operación '.$pago->orden
                 .($autorizacion === '' ? '' : ', autorización '.$autorizacion).').';
-            VeolabWebSolicitudes::marcarPagada(
-                [(string) $pago->solicitud_delegacion, (string) $pago->solicitud_serie, (int) $pago->solicitud_codigo], (string) $pago->pedido, $nota);
+            $solicitud = [(string) $pago->solicitud_delegacion, (string) $pago->solicitud_serie, (int) $pago->solicitud_codigo];
+            VeolabWebSolicitudes::marcarPagada($solicitud, (string) $pago->pedido, $nota);
+            VeolabTiendaCorreo::enviar($laboratorio, $solicitud, true);
         }
 
         return true;

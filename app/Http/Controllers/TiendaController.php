@@ -8,6 +8,7 @@ use App\Support\ServerError;
 use App\Support\VeolabLanguage;
 use App\Support\VeolabPlantillasMuestras;
 use App\Support\VeolabTienda;
+use App\Support\VeolabTiendaCorreo;
 use App\Support\VeolabTiendaImpuestos;
 use App\Support\VeolabTiendaPago;
 use App\Support\VeolabTiendaPedido;
@@ -142,12 +143,18 @@ class TiendaController extends Controller
                 if ($guardado) {
                     return $guardado;
                 }
+                // El idioma del comprador se guarda con el pedido: el aviso de cobro del banco no lo trae
+                $datos['idioma'] = VeolabTiendaCorreo::idioma($request);
                 $nuevo = VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request));
                 // El enlace del pedido: con él vuelve el comprador a dar los datos de sus muestras
-                $nuevo['acceso'] = VeolabTiendaPedido::acceso($laboratorio, (string) $nuevo['pedido'], VeolabWebInformes::claveDe((string) $nuevo['id'], 3));
+                $claveSolicitud = VeolabWebInformes::claveDe((string) $nuevo['id'], 3);
+                $nuevo['acceso'] = VeolabTiendaPedido::acceso($laboratorio, (string) $nuevo['pedido'], $claveSolicitud);
                 if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)
                     && ($nuevo['tratamiento'] ?? '') !== VeolabTiendaImpuestos::REVISAR) {
+                    // Con tarjeta, el correo sale cuando el banco confirma el cobro (VeolabTiendaPago::confirmar)
                     $nuevo['pago'] = VeolabTiendaPago::iniciar($laboratorio, $nuevo);
+                } else {
+                    $nuevo['correo'] = VeolabTiendaCorreo::enviar($laboratorio, $claveSolicitud, false);
                 }
                 Cache::put($clave, $nuevo, now()->addDay());
 

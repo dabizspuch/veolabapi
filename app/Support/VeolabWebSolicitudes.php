@@ -1374,7 +1374,11 @@ class VeolabWebSolicitudes
                 'SOLCPED' => mb_substr($pedido, 0, 50),
                 'SOLBPAG' => 'F',
                 'SOLCNOI' => $nota === '' ? null : $nota,
-                'SOLCJSO' => json_encode(['comprador' => $comprador, 'lineas' => $lineas], JSON_UNESCAPED_UNICODE),
+                'SOLCJSO' => json_encode(['comprador' => $comprador, 'lineas' => $lineas,
+                    // Para el correo al comprador (VeolabTiendaCorreo)
+                    'idioma' => $cobro['idioma'] ?? '', 'impuestos' => $impuestos === null ? null
+                        : ['nombre' => $impuestos['nombre'] ?? '', 'tratamiento' => $impuestos['tratamiento'], 'porcentaje' => $impuestos['porcentaje']],
+                ], JSON_UNESCAPED_UNICODE),
                 'CLI2DEL' => $cliente[0],
                 'CLI2COD' => $cliente[1],
                 'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
