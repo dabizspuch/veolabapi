@@ -14,6 +14,18 @@ use Illuminate\Support\Str;
  */
 class VeolabTiendaPedido
 {
+    /**
+     * Enlace de un pedido recién hecho. Si ese número ya tenía uno es que se restauró una copia de la base y se ha
+     * repetido: el enlace anterior, que tiene otra persona, deja de valer.
+     */
+    public static function nuevo(User $laboratorio, string $pedido, array $solicitud): string
+    {
+        DB::table('tienda_pedidos')->where('user_id', $laboratorio->id)->where('solicitud_delegacion', (string) $solicitud[0])
+            ->where('solicitud_serie', (string) $solicitud[1])->where('solicitud_codigo', (int) $solicitud[2])->delete();
+
+        return self::acceso($laboratorio, $pedido, $solicitud);
+    }
+
     /** Token del pedido de esa solicitud [delegación, serie, código]; lo crea si aún no tiene. */
     public static function acceso(User $laboratorio, string $pedido, array $solicitud): string
     {

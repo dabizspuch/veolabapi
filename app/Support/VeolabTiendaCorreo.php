@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 
 use function Illuminate\Support\defer;
@@ -23,6 +24,9 @@ class VeolabTiendaCorreo
     /** Idiomas de la web, con sus textos en lang/<idioma>/tienda.php. */
     private const IDIOMAS = ['es', 'ca', 'en', 'fr', 'gl'];
 
+    /** Correos de pedido a una misma dirección por día. */
+    private const MAXIMO_DIA = 10;
+
     /** Idioma en que compra: el de la web (Accept-Language), o español. */
     public static function idioma(Request $request): string
     {
@@ -38,10 +42,10 @@ class VeolabTiendaCorreo
 
     /**
      * Prepara el correo y lo envía después de responder. Un fallo se registra, pero nunca impide el
-     * pedido ni el cobro. $solicitud: [delegación, serie, código]. $tarjeta: pagado por Redsys, que puede ser el
-     * de pruebas. Devuelve si queda por enviar.
+     * pedido ni el cobro. $solicitud: [delegación, serie, código]. $tarjeta: pagado por Redsys; $pruebas: en su
+     * entorno de pruebas. Devuelve si queda por enviar.
      */
-    public static function enviar(User $laboratorio, array $solicitud, bool $pagado, bool $tarjeta = false): bool
+    public static function enviar(User $laboratorio, array $solicitud, bool $pagado, bool $tarjeta = false, bool $pruebas = false): bool
     {
         try {
             $s = (array) DB::connection('dynamic')->table('LABSOL')->where('DEL3COD', $solicitud[0])
@@ -52,7 +56,7 @@ class VeolabTiendaCorreo
                 return false;
             }
             $idioma = in_array($guardado['idioma'] ?? '', self::IDIOMAS, true) ? $guardado['idioma'] : 'es';
-            $correo = new TiendaPedidoMail(self::datos($laboratorio, $solicitud, $s, $guardado, $idioma, $pagado, $tarjeta), $idioma);
+            $correo = new TiendaPedidoMail(self::datos($laboratorio, $solicitud, $s, $guardado, $idioma, $pagado, $tarjeta && $pruebas), $idioma);
         } catch (Throwable $e) {
             ServerError::log('tienda correo', $e);
 
@@ -69,8 +73,39 @@ class VeolabTiendaCorreo
         return true;
     }
 
+    /**
+     * ¿Se puede mandar otro correo de pedido a esa dirección hoy? Cualquiera puede escribir la de otro: que no la
+     * inunden. No cuenta para los de pago recibido.
+     */
+    public static function cabe(string $email): bool
+    {
+        return RateLimiter::attempt('tienda-correo|'.sha1(mb_strtolower($email)), self::MAXIMO_DIA, fn () => true, 86400) !== false;
+    }
+
+    /** Aviso al laboratorio (a su email de contacto) de algo que tiene que resolver. Un fallo solo se registra. */
+    public static function avisarLaboratorio(User $laboratorio, string $asunto, string $texto): void
+    {
+        $emails = self::emails(VeolabTienda::datos($laboratorio)['email']);
+        if ($emails === []) {
+            return;
+        }
+        defer(function () use ($emails, $asunto, $texto) {
+            try {
+                Mail::raw($texto, fn ($m) => $m->to($emails[0])->subject($asunto));
+            } catch (Throwable $e) {
+                ServerError::log('tienda aviso al laboratorio', $e);
+            }
+        });
+    }
+
+    /** @return string[] */
+    private static function emails(string $texto): array
+    {
+        return array_values(array_filter(preg_split('/[;,\s]+/', $texto), fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL) !== false));
+    }
+
     /** Lo que necesita la vista emails.tienda-pedido. */
-    private static function datos(User $laboratorio, array $solicitud, array $s, array $guardado, string $idioma, bool $pagado, bool $tarjeta): array
+    private static function datos(User $laboratorio, array $solicitud, array $s, array $guardado, string $idioma, bool $pagado, bool $pruebas): array
     {
         $lab = VeolabTienda::datos($laboratorio);
         $pedido = trim((string) ($s['SOLCPED'] ?? ''));
@@ -94,15 +129,14 @@ class VeolabTiendaCorreo
         // Sin importe no hay pago que esperar: los datos de las muestras se pueden dar ya
         $listo = $pagado || $base <= 0;
         $web = rtrim((string) config('veolab.web.url'), '/');
-        $emails = array_filter(preg_split('/[;,\s]+/', $lab['email']), fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL) !== false);
 
         return [
             'laboratorio'       => $lab['nombre'],
-            'email_laboratorio' => array_values($emails)[0] ?? null,
+            'email_laboratorio' => self::emails($lab['email'])[0] ?? null,
             'pedido'            => $pedido,
             'pagado'            => $pagado,
             // En el entorno de pruebas de Redsys no se cobra
-            'pruebas'           => $pagado && $tarjeta && ! $laboratorio->tienda_redsys_real,
+            'pruebas'           => $pagado && $pruebas,
             'lineas'            => array_map(fn ($l) => $l['cantidad'].' × '.(($l['bono'] ?? 0)
                 ? trans_choice('tienda.bono', (int) $l['bono'], ['analisis' => $l['nombre']], $idioma) : $l['nombre']).': '.$moneda((float) $l['importe']), $lineas),
             'importes'          => $importes,

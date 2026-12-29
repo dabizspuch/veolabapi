@@ -36,10 +36,10 @@ class VeolabTienda
     /** Identificador público: minúsculas, números y guiones (para la URL). */
     public const PATRON_IDENTIFICADOR = '/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/';
 
-    /** Máximo de análisis distintos y de unidades por análisis en un pedido. */
     /** Observaciones del cliente genérico que crea veolab:web-tienda (así se reconoce). */
     public const OBS_GENERICO = 'Cliente genérico de la tienda online de Veolab Web: pedidos de compradores sin identificar';
 
+    /** Máximo de análisis distintos y de unidades por análisis en un pedido (y entre todos, VeolabWebSolicitudes::MAXIMO_MUESTRAS). */
     public const MAXIMO_LINEAS = 30;
     public const MAXIMO_CANTIDAD = 1000;
 
@@ -58,19 +58,8 @@ class VeolabTienda
      */
     public static function abrir(string $identificador): ?User
     {
-        $identificador = mb_strtolower(trim($identificador));
-        if (! preg_match(self::PATRON_IDENTIFICADOR, $identificador)) {
-            return null;
-        }
-        $laboratorio = User::where('tienda', $identificador)->where('tienda_activa', true)->first();
-        if (! $laboratorio) {
-            return null;
-        }
-        VeolabTenant::conectar($laboratorio->name);
-        if (self::conModulo() && ! self::aplicarConfiguracion($laboratorio)) {
-            return null;
-        }
-        if ((string) $laboratorio->tienda_cliente_codigo === '') {
+        $laboratorio = self::laboratorio($identificador);
+        if (! $laboratorio || ! $laboratorio->tienda_activa || ! self::conectar($laboratorio) || (string) $laboratorio->tienda_cliente_codigo === '') {
             return null;
         }
         $db = DB::connection('dynamic');
@@ -83,6 +72,41 @@ class VeolabTienda
             ->where(fn ($w) => $w->whereNull('CLIBBAJ')->orWhere('CLIBBAJ', '<>', 'T'))->exists();
 
         return $existe ? $laboratorio : null;
+    }
+
+    /**
+     * El laboratorio de la tienda para los pedidos ya hechos (su enlace, sus muestras y sus bonos): vale aunque la
+     * tienda esté cerrada, mientras tenga Veolab Web. Con 'dynamic' ya conectada a su BD.
+     */
+    public static function abrirPedidos(string $identificador): ?User
+    {
+        $laboratorio = self::laboratorio($identificador);
+        if (! $laboratorio) {
+            return null;
+        }
+        self::conectar($laboratorio);
+
+        return VeolabWebUser::moduloWeb() && VeolabServicioWeb::contratado($laboratorio->name) ? $laboratorio : null;
+    }
+
+    /** De quién es ese identificador (el de ahora o uno que tuvo antes), sin conectar con su base ni mirar si está abierta. */
+    public static function laboratorio(string $identificador): ?User
+    {
+        $identificador = mb_strtolower(trim($identificador));
+        if (! preg_match(self::PATRON_IDENTIFICADOR, $identificador)) {
+            return null;
+        }
+
+        return User::where('tienda', $identificador)->first()
+            ?? User::find(DB::table('tienda_identificadores')->where('identificador', $identificador)->value('user_id'));
+    }
+
+    /** Conecta 'dynamic' con la base del laboratorio y le pone lo configurado en LABTIE. False si la tienda está cerrada allí. */
+    public static function conectar(User $laboratorio): bool
+    {
+        VeolabTenant::conectar($laboratorio->name);
+
+        return ! self::conModulo() || self::aplicarConfiguracion($laboratorio);
     }
 
     /** ¿Configura el laboratorio la tienda desde Veolab (tabla LABTIE, desde la 3.2)? */
@@ -99,9 +123,10 @@ class VeolabTienda
     {
         $db = DB::connection('dynamic');
         $t = $db->table('LABTIE')->where('TIE1COD', 1)->first();
-        if (! $t || ($t->TIEBACT ?? '') !== 'T' || ! VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'TIE')) {
+        if (! $t) {
             return false;
         }
+        // También cerrada: los pedidos ya hechos siguen usando sus datos
         $laboratorio->forceFill([
             'tienda_cliente_delegacion' => (string) $t->CLI2DEL,
             'tienda_cliente_codigo'     => (string) $t->CLI2COD,
@@ -114,7 +139,7 @@ class VeolabTienda
             'instrucciones'   => trim((string) ($t->TIECTRA ?? '')),
         ];
 
-        return true;
+        return ($t->TIEBACT ?? '') === 'T' && VeolabLicense::moduleActive('dynamic', $db->getDatabaseName(), 'TIE');
     }
 
     /** Lo configurado en LABTIE que no está en users, por laboratorio (de la última vez que se abrió). */
@@ -208,6 +233,12 @@ class VeolabTienda
      */
     public static function pedido(User $laboratorio, array $datos, int $idioma): array
     {
+        // El mismo pedido otra vez (se perdió la respuesta, o falló algo después de crearlo): no se hace otro
+        $hecho = VeolabWebSolicitudes::pedidoConHuella((string) $datos['uuid'], $datos['lineas']);
+        if ($hecho !== null) {
+            return self::conPago($laboratorio, $hecho);
+        }
+
         // Antes de la transacción: VIES puede tardar unos segundos
         $comprador = self::comprador($datos['comprador'] ?? []);
         $impuestos = VeolabTiendaImpuestos::delComprador($laboratorio, $comprador);
@@ -248,13 +279,21 @@ class VeolabTienda
         ];
         $revisar = ($impuestos['tratamiento'] ?? '') === VeolabTiendaImpuestos::REVISAR;
         $cobro = ['impuestos' => $impuestos, 'idioma' => (string) ($datos['idioma'] ?? ''),
+            'huella'     => (string) ($datos['uuid'] ?? ''), 'total_visto' => $datos['total_visto'] ?? null,
             'forma'      => $revisar ? '' : (($datos['pago'] ?? '') === 'T' && VeolabTiendaPago::activo($laboratorio) ? 'T' : 'B')];
 
         $resultado = VeolabWebSolicitudes::crearPedidoTienda($ctx, $cliente, $solicitud, $comprador, $nota, $idioma, $cobro);
+
+        return self::conPago($laboratorio, $resultado + ['email' => $comprador['email'], 'forma' => $cobro['forma']]);
+    }
+
+    /** El pedido con las instrucciones de pago, si es por transferencia. */
+    private static function conPago(User $laboratorio, array $pedido): array
+    {
         $instrucciones = self::opciones($laboratorio)['instrucciones'];
 
-        return $resultado + ['email' => $comprador['email']]
-            + ($cobro['forma'] === 'B' && $instrucciones !== '' ? ['instrucciones' => $instrucciones] : []);
+        return array_diff_key($pedido, ['forma' => true])
+            + ($pedido['forma'] === 'B' && $instrucciones !== '' ? ['instrucciones' => $instrucciones] : []);
     }
 
     /** Datos del comprador recortados a lo que cabe en Veolab. */

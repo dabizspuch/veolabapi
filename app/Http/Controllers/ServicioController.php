@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabRegulations;
 use App\Support\VeolabVersion;
 use Illuminate\Http\Request;
@@ -214,6 +215,11 @@ class ServicioController extends BaseController
             ['FACLIC', 'está siendo referenciado en alguna línea de contrato'],
             ['FACLIP', 'está siendo referenciado en alguna línea de presupuesto'],
         ];
+        foreach (['LABLSO' => 'está siendo referenciado en alguna solicitud', 'LABBON' => 'tiene bonos de muestras'] as $tabla => $motivo) {
+            if (VeolabEsquema::tieneColumna($tabla, 'SER2COD')) {
+                $refs2[] = [$tabla, $motivo];
+            }
+        }
         foreach ($refs2 as [$table, $reason]) {
             $used = DB::connection('dynamic')->table($table)
                 ->where('SER2DEL', $delegation)->where('SER2COD', $code)->exists();

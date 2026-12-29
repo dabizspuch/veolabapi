@@ -9,6 +9,7 @@ use App\Support\VeolabLicense;
 use App\Support\VeolabServicioWeb;
 use App\Support\VeolabTenant;
 use App\Support\VeolabTienda;
+use App\Support\VeolabTiendaPago;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
@@ -203,6 +204,11 @@ Artisan::command('veolab:web-tienda-pago {bd : Nombre de la BD del laboratorio} 
         return 1;
     }
     $real = $this->option('real') ? true : ($this->option('pruebas') ? false : (bool) $laboratorio->tienda_redsys_real);
+    if ($real && ! $laboratorio->tienda_redsys_real) {
+        // Lo «pagado» en pruebas deja de estarlo
+        VeolabTenant::conectar($bd);
+        VeolabTiendaPago::anularPruebas($laboratorio);
+    }
     $laboratorio->forceFill([
         'tienda_redsys_comercio' => $comercio, 'tienda_redsys_terminal' => $terminal, 'tienda_redsys_clave' => $clave, 'tienda_redsys_real' => $real,
     ])->save();
@@ -211,6 +217,13 @@ Artisan::command('veolab:web-tienda-pago {bd : Nombre de la BD del laboratorio} 
         $this->line('En pruebas no se cobra de verdad. Cuando el banco dé el visto bueno, repite la orden con --real y la clave real.');
     }
 })->purpose('Configura el pago con tarjeta de la tienda de un laboratorio con su TPV virtual de Redsys, o lo quita');
+
+Artisan::command('veolab:web-tienda-cobros', function () {
+    $quedan = VeolabTiendaPago::aplicarPendientes();
+    $this->line($quedan === 0 ? 'No quedan cobros por aplicar' : "Quedan {$quedan} cobros sin aplicar: mira el registro");
+
+    return $quedan === 0 ? 0 : 1;
+})->purpose('Vuelve a intentar los cobros con tarjeta de la tienda que no llegaron a la base del laboratorio');
 
 Artisan::command('veolab:web-borrar {bd : Nombre de la BD del laboratorio} {email? : Cuenta que se borra; sin email, todas las del laboratorio (fin del servicio)}', function (string $bd, ?string $email = null) {
     $laboratorio = User::where('name', $bd)->first();
@@ -245,6 +258,9 @@ Artisan::command('veolab:web-borrar {bd : Nombre de la BD del laboratorio} {emai
 // el resumen diario por email
 Schedule::command('veolab:web-avisos')->everyFifteenMinutes()->withoutOverlapping(30);
 Schedule::command('veolab:web-avisos --resumen')->dailyAt('08:00')->timezone('Europe/Madrid')->withoutOverlapping(60);
+
+// Tienda: cobros confirmados por el banco que no se pudieron llevar a la base del laboratorio
+Schedule::command('veolab:web-tienda-cobros')->everyFiveMinutes()->withoutOverlapping(10);
 
 // Veolab Web: enlaces de acceso caducados hace más de un día
 Schedule::call(fn () => WebEnlace::where('caduca', '<', now()->subDay())->delete())->daily();

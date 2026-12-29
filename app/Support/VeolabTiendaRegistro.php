@@ -34,7 +34,9 @@ class VeolabTiendaRegistro
         if (! VeolabTienda::identificadorValido($identificador)) {
             return 'identificadorNoValido';
         }
-        if (User::where('tienda', $identificador)->where('id', '<>', $laboratorio->id)->exists()) {
+        // Ocupado también si lo tuvo antes otro laboratorio: sus enlaces siguen funcionando
+        if (User::where('tienda', $identificador)->where('id', '<>', $laboratorio->id)->exists()
+            || DB::table('tienda_identificadores')->where('identificador', $identificador)->where('user_id', '<>', $laboratorio->id)->exists()) {
             return 'identificadorOcupado';
         }
         if (! empty($datos['comprobar'])) {
@@ -50,11 +52,24 @@ class VeolabTiendaRegistro
         if (is_string($redsys)) {
             return $redsys;
         }
+        $anterior = (string) $laboratorio->tienda;
+        try {
+            if (($redsys['tienda_redsys_real'] ?? false) && ! $laboratorio->tienda_redsys_real) {
+                VeolabTiendaPago::anularPruebas($laboratorio);
+            }
+        } catch (\Throwable $e) {
+            ServerError::log('tienda anular pruebas '.$laboratorio->name, $e);
+
+            return 'sinConexion';
+        }
         try {
             // Abierta aquí: si acepta visitas lo decide el laboratorio en LABTIE.TIEBACT
             $laboratorio->forceFill(['tienda' => $identificador, 'tienda_activa' => true] + $redsys)->save();
         } catch (UniqueConstraintViolationException) {
             return 'identificadorOcupado';      // Otro laboratorio lo ha registrado a la vez
+        }
+        if ($anterior !== '' && $anterior !== $identificador) {
+            DB::table('tienda_identificadores')->insertOrIgnore(['identificador' => $anterior, 'user_id' => $laboratorio->id, 'created_at' => now()]);
         }
 
         return '';

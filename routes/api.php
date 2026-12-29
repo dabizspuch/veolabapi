@@ -50,10 +50,10 @@ Route::prefix('tienda/{tienda}')->middleware('throttle:tienda')->group(function 
     Route::post('/pedidos', [TiendaController::class, 'pedido'])->middleware('throttle:tienda-pedido');
     Route::get('/pedidos/{token}', [TiendaController::class, 'muestras']);
     Route::get('/pedidos/{token}/plantillas/{plantilla}', [TiendaController::class, 'plantilla'])->whereNumber('plantilla');
-    Route::put('/pedidos/{token}/muestras', [TiendaController::class, 'guardarMuestras'])->middleware('throttle:tienda-pedido');
-    Route::post('/pedidos/{token}/bonos/{bono}', [TiendaController::class, 'gastarBono'])->middleware('throttle:tienda-pedido');
+    Route::put('/pedidos/{token}/muestras', [TiendaController::class, 'guardarMuestras'])->middleware('throttle:tienda-comprador');
+    Route::post('/pedidos/{token}/bonos/{bono}', [TiendaController::class, 'gastarBono'])->middleware('throttle:tienda-comprador');
     Route::match(['get', 'post'], '/pagos/{token}', [TiendaController::class, 'pago']);
-    Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-pedido');
+    Route::post('/pagos/{token}/reintento', [TiendaController::class, 'reintento'])->middleware('throttle:tienda-comprador');
 });
 // Veolab registra la tienda de su laboratorio (Configurar tienda): se identifica con un código de un solo uso de su propia BD
 Route::post('tienda-configuracion', [TiendaController::class, 'configuracion'])->middleware('throttle:tienda-configuracion');

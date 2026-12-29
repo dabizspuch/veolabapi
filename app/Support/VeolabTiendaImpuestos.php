@@ -123,6 +123,10 @@ class VeolabTiendaImpuestos
         }
 
         $vies = self::vies($pais, $comprador['nif'], self::nifLaboratorio($laboratorio));
+        if ($vies['valido'] === true && ! self::mismaEmpresa($comprador['empresa'], $vies['nombre'])) {
+            // Los NIF-IVA son públicos: con el de otra empresa no se vende sin IVA
+            return $revisar('su NIF-IVA consta en VIES a nombre de «'.$vies['nombre'].'», no de «'.$comprador['empresa'].'»');
+        }
         if ($vies['valido'] === true) {
             return ['tratamiento' => self::INTRACOMUNITARIA, 'porcentaje' => 0.0, 'vies' => mb_substr(trim(now()->format('d/m/Y H:i').' '.$vies['consulta']), 0, 50),
                 'nota' => 'Empresa de la Unión Europea con NIF-IVA válido en VIES'.($vies['nombre'] === '' ? '' : ' a nombre de «'.$vies['nombre'].'»')
@@ -171,10 +175,45 @@ class VeolabTiendaImpuestos
             return false;
         }
         $provincia = substr($comprador['codigo_postal'], 0, 2);
+        if (mb_strtoupper($impuesto) === 'IPSI') {
+            // Ceuta y Melilla: cada ciudad tiene el suyo
+            $fila = DB::connection('dynamic')->table('ACCDEL')->where('DEL1COD', VeolabTienda::delegacionDatos($laboratorio))->first();
+            $ciudad = substr(trim((string) ($fila->DELCCOP ?? '')), 0, 2);
+
+            return in_array($ciudad, ['51', '52'], true) ? $provincia === $ciudad : in_array($provincia, ['51', '52'], true);
+        }
 
         return mb_strtoupper($impuesto) === 'IGIC'
             ? in_array($provincia, ['35', '38'], true)
             : ! in_array($provincia, ['35', '38', '51', '52'], true);
+    }
+
+    /**
+     * ¿Puede ser la misma empresa? Basta una palabra propia en común (sin la forma jurídica ni las muy cortas) o que
+     * se parezcan mucho. Sin nombre en VIES (hay países que no lo dan) o en otro alfabeto no se puede saber: sí.
+     */
+    private static function mismaEmpresa(string $escrita, string $vies): bool
+    {
+        $palabras = function (string $nombre): array {
+            $limpio = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', ' ', str_replace(['.', "'"], '', \Illuminate\Support\Str::ascii($nombre))));
+
+            return array_values(array_diff(array_filter(explode(' ', $limpio), fn ($p) => $p !== ''),
+                ['sl', 'slu', 'sa', 'sau', 'srl', 'srls', 'spa', 'sas', 'sarl', 'sasu', 'eurl', 'sc', 'gmbh', 'ag', 'kg', 'ohg', 'ug', 'bv', 'nv', 'ltd',
+                    'limited', 'lda', 'unipessoal', 'oy', 'ab', 'aps', 'as', 'doo', 'sro', 'kft', 'sp', 'zoo', 'the', 'and', 'und', 'et', 'de', 'da', 'do', 'di',
+                    'del', 'la', 'le', 'les', 'el', 'societe', 'societa', 'sociedade', 'sociedad', 'company', 'co', 'cie']));
+        };
+        [$a, $b] = [$palabras($escrita), $palabras($vies)];
+        if ($a === [] || $b === []) {
+            return true;
+        }
+        foreach ($a as $palabra) {
+            if (strlen($palabra) >= 3 && in_array($palabra, $b, true)) {
+                return true;
+            }
+        }
+        similar_text(implode('', $a), implode('', $b), $parecido);
+
+        return $parecido >= 70;
     }
 
     private static function nifLaboratorio(User $laboratorio): string

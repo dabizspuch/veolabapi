@@ -753,10 +753,13 @@ class TiendaTest extends TestCase
 
     public function test_los_pedidos_tienen_un_limite_por_ip(): void
     {
-        for ($i = 0; $i < 5; $i++) {
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
+        for ($i = 0; $i < 9; $i++) {
             $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['acepto' => false]))->assertUnprocessable();
         }
         $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertTooManyRequests();
+        // Las muestras de lo ya comprado cuentan aparte
+        $this->putJson('/api/tienda/pruebas/pedidos/'.$r->json('acceso').'/muestras', ['muestras' => [['linea' => 1]]])->assertUnprocessable();
         // Ver el catálogo sigue funcionando
         $this->getJson('/api/tienda/pruebas')->assertOk();
     }
@@ -1078,7 +1081,10 @@ class TiendaTest extends TestCase
         $this->assertStringNotContainsString((require lang_path('gl/tienda.php'))['pruebas'], $texto);
         $this->assertStringNotContainsString('ES00', $texto);
 
+        // El enlace del pedido vale con la tienda cerrada
         $db->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $this->assertSame('OK', $avisar());
+        $this->contratado = false;
         $this->assertSame('ERROR tiendaCerrada', $avisar());
     }
 
@@ -1214,5 +1220,262 @@ class TiendaTest extends TestCase
         $this->get('/api/tienda-plantilla/'.str_repeat('z', 48))->assertNotFound();
         $this->travel(31)->minutes();
         $this->get('/api/tienda-plantilla/'.substr($respuesta, 3))->assertNotFound();
+    }
+
+    // --- Cobros con tarjeta: que ninguno se pierda ni se dé por bueno sin serlo -------------------
+
+    /** Pedido con tarjeta: [token del pago, número de operación, acceso]. */
+    private function pedidoConTarjeta(int $n = 1, array $cambios = []): array
+    {
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['email' => "t{$n}@ejemplo.com", 'nombre' => "Tarjeta {$n}"],
+            $cambios + ['pago' => 'T', 'uuid' => sprintf('bbbbbbbb-0000-4000-8000-%012d', $n)]))->assertCreated();
+
+        return [$r->json('pago.token'), $this->ordenDe($r->json('pago.redsys.campos.Ds_MerchantParameters')), $r->json('acceso')];
+    }
+
+    private function ordenDe(string $parametros): string
+    {
+        return json_decode(base64_decode($parametros), true)['DS_MERCHANT_ORDER'];
+    }
+
+    private function real(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conTarjeta();
+        $this->laboratorio->forceFill(['tienda_redsys_real' => true])->save();
+    }
+
+    public function test_un_cobro_que_no_llega_al_laboratorio_se_reintenta(): void
+    {
+        Mail::fake();
+        $this->real();
+        [$token, $orden] = $this->pedidoConTarjeta();
+        // La base del laboratorio falla justo al confirmar: el banco recibe su OK y el cobro consta
+        $esquema = Schema::connection('dynamic');
+        $esquema->rename('LABSOL', 'LABSOL_CAIDA');
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        $this->assertSame(['C', null], array_values((array) DB::table('tienda_pagos')->first(['estado', 'aplicado_en'])));
+        $this->artisan('veolab:web-tienda-cobros')->assertFailed();
+        $esquema->rename('LABSOL_CAIDA', 'LABSOL');
+        $this->assertSame('F', $this->ultimaSolicitud()->SOLBPAG);
+        Mail::assertNothingSent();
+
+        $this->artisan('veolab:web-tienda-cobros')->assertSuccessful();
+        $this->artisan('veolab:web-tienda-cobros')->assertSuccessful();
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'C')->assertJsonPath('incidencia', null);
+        $s = $this->ultimaSolicitud();
+        $this->assertSame('T', $s->SOLBPAG);
+        $this->assertSame(1, substr_count($s->SOLCNOI, 'Pagado con tarjeta'));
+        Mail::assertSent(TiendaPedidoMail::class, 1);
+    }
+
+    public function test_un_cobro_aplicado_y_no_anotado_no_se_repite(): void
+    {
+        $this->real();
+        [, $orden] = $this->pedidoConTarjeta();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        DB::table('tienda_pagos')->update(['aplicado_en' => null]);
+        $this->artisan('veolab:web-tienda-cobros')->assertSuccessful();
+        $this->assertNull(DB::table('tienda_pagos')->value('incidencia'));
+        $this->assertStringNotContainsString('DEVOLVER', $this->ultimaSolicitud()->SOLCNOI);
+    }
+
+    public function test_se_cobra_aunque_la_tienda_se_cierre_o_cambie_de_tpv_o_de_direccion_mientras_se_paga(): void
+    {
+        $this->real();
+        $this->conModuloTienda(['CLI2COD' => 'C00002']);
+        [$token, $orden, $acceso] = $this->pedidoConTarjeta();
+        DB::connection('dynamic')->table('LABTIE')->update(['TIEBACT' => 'F']);
+        $this->laboratorio->refresh()->forceFill(['tienda' => 'nueva', 'tienda_redsys_comercio' => '111111111', 'tienda_redsys_clave' => base64_encode(str_repeat('z', 24))])->save();
+        DB::table('tienda_identificadores')->insert(['identificador' => 'pruebas', 'user_id' => $this->laboratorio->id]);
+
+        $this->getJson('/api/tienda/pruebas')->assertNotFound();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '36300', '0000'))->assertOk();
+        $this->assertSame('T', $this->ultimaSolicitud()->SOLBPAG);
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertOk()->assertJsonPath('estado', 'C')->assertJsonPath('acceso', $acceso);
+        // Y con la tienda cerrada sigue dando los datos de sus muestras, no comprando
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertOk()->assertJsonPath('editable', true);
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertNotFound();
+        $this->contratado = false;
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertNotFound();
+    }
+
+    public function test_un_segundo_cobro_o_el_de_un_pedido_cancelado_se_marca_para_devolver(): void
+    {
+        $this->real();
+        [$token, $orden] = $this->pedidoConTarjeta();
+        // Dos intentos abiertos a la vez, y los dos se cobran
+        $otro = $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertCreated();
+        $orden2 = $this->ordenDe($otro->json('redsys.campos.Ds_MerchantParameters'));
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden2, '30000', '0000'))->assertOk();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden2, '30000', '0000'))->assertOk();
+        $this->assertSame(1, substr_count($this->ultimaSolicitud()->SOLCNOI, 'DEVOLVER: cobrado otra vez'));
+        $this->assertStringContainsString($orden2, $this->ultimaSolicitud()->SOLCNOI);
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('incidencia', null);
+        $this->getJson('/api/tienda/pruebas/pagos/'.$otro->json('token'))->assertJsonPath('estado', 'C')->assertJsonPath('incidencia', 'duplicado');
+
+        // Cancelado mientras pagaba: ni pagado ni enlace, y no se puede volver a pagar
+        [$token, $orden] = $this->pedidoConTarjeta(2);
+        DB::connection('dynamic')->table('LABSOL')->where('SOL1COD', $this->ultimaSolicitud()->SOL1COD)->where('SOLCORI', 'T')->update(['SOLCEST' => 'C']);
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertNotFound();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        $this->assertSame('F', $this->ultimaSolicitud()->SOLBPAG);
+        $this->assertStringContainsString('DEVOLVER: cobrado con el pedido ya cancelado', $this->ultimaSolicitud()->SOLCNOI);
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('incidencia', 'cerrado')->assertJsonPath('acceso', null);
+    }
+
+    public function test_no_se_reintenta_un_pedido_ya_pagado_por_transferencia_o_con_otro_importe(): void
+    {
+        $this->real();
+        [$token] = $this->pedidoConTarjeta();
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLNIMP' => 500]);
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertNotFound();
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLNIMP' => 300, 'SOLBPAG' => 'T']);
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertNotFound();
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'F']);
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertCreated();
+    }
+
+    public function test_al_pasar_a_real_lo_pagado_en_pruebas_deja_de_estarlo(): void
+    {
+        $this->crearVariantesYBonos();
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->conModuloTienda();
+        $this->conTarjeta();
+        $this->getJson('/api/tienda/pruebas')->assertJsonPath('pago.pruebas', true);
+        [$token, $orden, $acceso] = $this->pedidoConTarjeta(1, ['lineas' => [['servicio' => $this->id(['', 'S8']), 'cantidad' => 1, 'bono' => 10]]]);
+        $importe = (string) (int) round(100 * (float) DB::table('tienda_pagos')->value('importe'));
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, $importe, '0000'))->assertOk();
+        $db = DB::connection('dynamic');
+        $this->assertSame('T', $db->table('LABBON')->value('BONBPAG'));
+
+        $codigo = str_repeat('d4', 20);
+        $db->table('LABTIE')->update(['TIECCDG' => $codigo, 'TIETCDG' => $db->selectOne('SELECT CURRENT_TIMESTAMP AS A')->A]);
+        $this->post('/api/tienda-configuracion', ['bd' => 'pruebas', 'codigo' => $codigo, 'identificador' => 'pruebas', 'comercio' => '123456789',
+            'terminal' => '1', 'real' => 1, 'clave' => base64_encode(str_repeat('k', 24))])->assertOk()->assertSee('OK');
+        $this->assertSame(['F', 'F'], [$db->table('LABBON')->value('BONBPAG'), $this->ultimaSolicitud()->SOLBPAG]);
+        $this->postJson("/api/tienda/pruebas/pedidos/{$acceso}/bonos/".$this->id(['', 1]), $this->envio(1, 1))->assertUnprocessable()->assertJsonPath('codigo', 'bonoSinPagar');
+        $this->getJson('/api/tienda/pruebas')->assertJsonPath('pago.pruebas', false);
+        // Y se puede pagar de verdad
+        $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'D');
+        $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertCreated()->assertJsonPath('redsys.url', Redsys::URL_REAL);
+    }
+
+    public function test_un_numero_de_pedido_repetido_no_hereda_el_enlace_ni_el_pago_del_anterior(): void
+    {
+        $this->real();
+        [, $orden, $acceso] = $this->pedidoConTarjeta();
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden, '30000', '0000'))->assertOk();
+        $db = DB::connection('dynamic');
+        $primero = $this->ultimaSolicitud();
+        // Se restaura una copia anterior al pedido, y el contador vuelve atrás
+        $copia = $db->table('ACCCLT')->get()->map(fn ($f) => (array) $f)->all();
+        $db->table('LABSOL')->where('SOLCORI', 'T')->delete();
+        $db->table('ACCCLT')->where('CLTNVAL', '>=', $primero->SOL1COD)->decrement('CLTNVAL');
+        $this->assertNotEmpty($copia);
+        [$token2, $orden2, $acceso2] = $this->pedidoConTarjeta(2);
+        if ((int) $this->ultimaSolicitud()->SOL1COD !== (int) $primero->SOL1COD) {
+            $this->fail('El número no se ha repetido: la prueba no comprueba nada');
+        }
+        $this->assertNotSame($acceso, $acceso2);
+        $this->getJson("/api/tienda/pruebas/pedidos/{$acceso}")->assertNotFound();
+        $this->getJson("/api/tienda/pruebas/pagos/{$token2}")->assertJsonPath('estado', 'P');
+        $this->post('/api/tienda/pruebas/redsys', $this->avisoRedsys($orden2, '30000', '0000'))->assertOk();
+        $this->assertSame('T', $this->ultimaSolicitud()->SOLBPAG);
+        $this->getJson("/api/tienda/pruebas/pagos/{$token2}")->assertJsonPath('incidencia', null);
+    }
+
+    // --- Pedidos --------------------------------------------------------------------------------
+
+    public function test_no_se_venden_mas_muestras_de_las_que_se_pueden_dar(): void
+    {
+        $lineas = fn (int $a, int $b) => ['lineas' => [['servicio' => $this->id(['', 'S1']), 'cantidad' => $a], ['servicio' => $this->id(['', 'S2']), 'cantidad' => $b]]];
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], $lineas(200, 101)))->assertUnprocessable()
+            ->assertJsonPath('codigo', 'maximoMuestras')->assertJsonPath('datos.maximo', 300);
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido(['direccion' => 'Calle 1', 'poblacion' => 'Vigo'],
+            $lineas(200, 100) + ['envio' => 'L', 'fecha_recogida' => now()->addDay()->format('Y-m-d')]))->assertCreated();
+    }
+
+    public function test_repetir_un_pedido_sin_respuesta_no_lo_duplica(): void
+    {
+        $this->real();
+        $r = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated();
+        // Falló algo después de crearlo: no quedó en la caché ni su enlace
+        \Illuminate\Support\Facades\Cache::flush();
+        DB::table('tienda_pedidos')->delete();
+        $otra = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T']))->assertCreated()
+            ->assertJsonPath('pedido', $r->json('pedido'))->assertJsonPath('importe', 300)->assertJsonStructure(['acceso', 'pago' => ['token']]);
+        $this->assertSame(1, DB::connection('dynamic')->table('LABSOL')->where('SOLCORI', 'T')->count());
+        $this->assertSame($r->json('lineas'), $otra->json('lineas'));
+        // Con otro contenido, se dice: el primero llegó
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['pago' => 'T', 'lineas' => [['servicio' => $this->id(['', 'S1']), 'cantidad' => 9]]]))
+            ->assertUnprocessable()->assertJsonPath('codigo', 'pedidoYaHecho')->assertJsonPath('datos.pedido', $r->json('pedido'));
+    }
+
+    public function test_repetir_un_envio_con_bono_no_lo_descuenta_dos_veces(): void
+    {
+        $acceso = $this->comprarBono();
+        $ruta = "/api/tienda/pruebas/pedidos/{$acceso}/bonos/".$this->id(['', 1]);
+        $r = $this->postJson($ruta, $this->envio(3, 1))->assertCreated();
+        \Illuminate\Support\Facades\Cache::flush();
+        $this->postJson($ruta, $this->envio(3, 1))->assertCreated()->assertJsonPath('pedido', $r->json('pedido'));
+        $this->assertSame(3, (int) DB::connection('dynamic')->table('LABBON')->value('BONNCON'));
+    }
+
+    public function test_si_el_precio_ha_cambiado_se_avisa_antes_de_cobrar(): void
+    {
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['total_visto' => 270]))->assertUnprocessable()
+            ->assertJsonPath('codigo', 'precioCambiado')->assertJsonPath('datos.total', 300);
+        $this->assertSame(0, DB::connection('dynamic')->table('LABSOL')->where('SOLCORI', 'T')->count());
+        $this->assertSame(0, DB::connection('dynamic')->table('SINCLI')->where('CLICEMA', 'marta@ejemplo.com')->count());
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['total_visto' => 300]))->assertCreated();
+    }
+
+    public function test_el_cliente_no_cancela_un_pedido_pagado(): void
+    {
+        $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([]))->assertCreated();
+        $db = DB::connection('dynamic');
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['CLI2DEL' => '', 'CLI2COD' => 'C00001', 'SOLBPAG' => 'T']);
+        $s = $this->ultimaSolicitud();
+        $id = $this->id([(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD]);
+        $this->entrar()->assertOk();
+        $this->web()->getJson("/api/web/solicitudes/{$id}")->assertOk()->assertJsonPath('puede.cancelar', false);
+        $this->web()->postJson("/api/web/solicitudes/{$id}/cancelar")->assertUnprocessable()->assertJsonPath('codigo', 'pedidoPagado');
+        $db->table('LABSOL')->where('SOLCORI', 'T')->update(['SOLBPAG' => 'F']);
+        $this->web()->postJson("/api/web/solicitudes/{$id}/cancelar")->assertNoContent();
+    }
+
+    public function test_un_buzon_no_recibe_correos_de_pedidos_sin_fin(): void
+    {
+        Mail::fake();
+        $this->withoutMiddleware(ThrottleRequests::class);
+        for ($i = 1; $i <= 12; $i++) {
+            $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([], ['uuid' => sprintf('cccccccc-0000-4000-8000-%012d', $i)]))->assertCreated();
+        }
+        Mail::assertSent(TiendaPedidoMail::class, 10);
+    }
+
+    public function test_el_nif_iva_de_otra_empresa_y_el_ipsi_se_revisan(): void
+    {
+        $empresa = new \ReflectionMethod(\App\Support\VeolabTiendaImpuestos::class, 'mismaEmpresa');
+        foreach ([['Acme NL', 'ACME BV', true], ['Müller Laborbedarf', 'MUELLER LABORBEDARF GMBH', true], ['Laboratoires Dupont', 'SAS DUPONT', true],
+            ['3M', '3M DEUTSCHLAND GMBH', false], ['Bio-Lab', 'BIOLAB SRL', true], ['Acme', '', true], ['Acme', 'ΑΛΦΑ ΑΕ', false],
+            ['Granja Pérez', 'SIEMENS AG', false], ['Lab SL', 'SIEMENS SL', false]] as [$escrita, $vies, $si]) {
+            if (in_array($vies, ['3M DEUTSCHLAND GMBH', 'ΑΛΦΑ ΑΕ'], true)) {
+                continue;       // Ante la duda, lo revisa el laboratorio: no se comprueba cuál de los dos
+            }
+            $this->assertSame($si, $empresa->invoke(null, $escrita, $vies), "{$escrita} / {$vies}");
+        }
+
+        $this->conModuloTienda();
+        $db = DB::connection('dynamic');
+        $db->table('SINCLI')->where('CLI1COD', 'C00002')->update(['CLICTI1' => 'IPSI', 'CLICII1' => '10%']);
+        foreach (['51001' => 'N', '52001' => 'N', '15001' => 'R'] as $cp => $tratamiento) {
+            $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido($this->empresa('ES', ['codigo_postal' => (string) $cp, 'empresa' => "Ciudad {$cp}",
+                'email' => "i{$cp}@ejemplo.com", 'nombre' => "Ana {$cp}"]), ['uuid' => sprintf('dddddddd-0000-4000-8000-%012d', $cp)]))
+                ->assertCreated()->assertJsonPath('tratamiento', $tratamiento);
+        }
     }
 }

@@ -20,7 +20,7 @@ class VerificacionController extends Controller
         }
 
         return $informe === null
-            ? response()->json(['message' => 'No consta ningún informe con este código'], 404)
+            ? response()->json(['message' => 'No consta ningún informe con este código', 'codigo' => 'noConsta'], 404)
             : response()->json($informe)->header('Cache-Control', 'no-store')->header('X-Robots-Tag', 'noindex');
     }
 

@@ -524,7 +524,7 @@ class VeolabWebSolicitudes
             'campos'        => array_values(array_map(fn ($c) => self::campoParaWeb($c), $campos)),
             'puede'         => [
                 'editar'   => $editable && self::sinAjustes($ctx, $s),
-                'cancelar' => $editable,
+                'cancelar' => $editable && ! self::cobrado($s),
                 'repetir'  => (bool) $ctx['escritura'],
                 // Pedido de la tienda: sus análisis no cambian; solo se dan los datos de sus muestras
                 'muestras' => ($s->SOLCORI ?? '') === 'T' && self::motivoSinMuestras($s, $ctx) === '' && self::lineasPedido($clave) !== [],
@@ -544,6 +544,12 @@ class VeolabWebSolicitudes
             'direccion' => VeolabWebUser::direccionDelegacion($fila),
             'telefono'  => trim((string) ($fila['DELCTEL'] ?? '')),
         ];
+    }
+
+    /** ¿Es un pedido de la tienda ya pagado? No lo cancela el cliente: hay dinero que devolver. Los envíos con bono no llevan importe. */
+    private static function cobrado(object $s): bool
+    {
+        return ($s->SOLCORI ?? '') === 'T' && ($s->SOLBPAG ?? '') === 'T' && (float) ($s->SOLNIMP ?? 0) > 0;
     }
 
     /** ¿Puede el usuario editar o cancelar la solicitud? Pendiente, sin operaciones ni factura (tienda) y cliente suyo. */
@@ -1359,6 +1365,12 @@ class VeolabWebSolicitudes
                     ? ' con '.$impuestos['nombre'].' '.rtrim(rtrim(number_format($impuestos['porcentaje'], 2, ',', ''), '0'), ',').'%' : ' sin impuestos')
                     .', '.(($cobro['forma'] ?? '') === 'T' ? 'con tarjeta' : 'por transferencia').'.');
             }
+            // La tarifa puede haber cambiado con el carrito abierto: que no se le cobre otra cosa sin saberlo
+            $visto = $cobro['total_visto'] ?? null;
+            if ($visto !== null && ($impuestos === null || $impuestos['tratamiento'] === VeolabTiendaImpuestos::NORMAL)
+                && abs((float) $visto - ($total ?? $preparado['importe'])) >= 0.005) {
+                throw new BusinessRuleException('Los precios han cambiado', 'precioCambiado', ['total' => $total ?? $preparado['importe']]);
+            }
             $cobrado = VeolabEsquema::tieneColumna('LABSOL', 'SOLNTOT') ? [
                 'SOLCFPA' => ($cobro['forma'] ?? '') ?: null,
                 'SOLNTOT' => $total,
@@ -1375,7 +1387,8 @@ class VeolabWebSolicitudes
                 'SOLBPAG' => 'F',
                 'SOLCNOI' => $nota === '' ? null : $nota,
                 'SOLCJSO' => json_encode(['comprador' => $comprador, 'lineas' => $lineas,
-                    // Para el correo al comprador (VeolabTiendaCorreo)
+                    // Para no hacerlo dos veces (pedidoConHuella) y para el correo al comprador (VeolabTiendaCorreo)
+                    'huella' => $cobro['huella'] ?? '', 'forma' => $cobro['forma'] ?? '',
                     'idioma' => $cobro['idioma'] ?? '', 'impuestos' => $impuestos === null ? null
                         : ['nombre' => $impuestos['nombre'] ?? '', 'tratamiento' => $impuestos['tratamiento'], 'porcentaje' => $impuestos['porcentaje']],
                 ], JSON_UNESCAPED_UNICODE),
@@ -1389,7 +1402,8 @@ class VeolabWebSolicitudes
             self::guardarBonos($delegacion, $pedido, $cliente, $tarifa, $preparado['bonos']);
             self::notificarNueva($clave, $cliente, (string) ($datos['descripcion'] ?? ''), ['', '']);
 
-            return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas]
+            return ['id' => VeolabWebInformes::id($clave), 'pedido' => $pedido, 'importe' => $preparado['importe'], 'lineas' => $lineas,
+                'uuid' => $cobro['huella'] ?? '']
                 + ($impuestos === null ? [] : ['total' => $total, 'tratamiento' => $impuestos['tratamiento'], 'porcentaje' => $impuestos['porcentaje']]);
         });
     }
@@ -1673,6 +1687,11 @@ class VeolabWebSolicitudes
         $delegacion = (string) $bono->DEL3COD;
         $numero = (int) $bono->BON1COD;
         $cantidad = count($datos['muestras']);
+        // El mismo envío otra vez (se perdió la respuesta): no se descuenta dos veces
+        $hecho = self::conHuella((string) ($datos['uuid'] ?? ''));
+        if ($hecho && (string) $hecho->BON2DEL === $delegacion && (int) $hecho->BON2COD === $numero) {
+            return ['pedido' => (string) $hecho->SOLCPED, 'clave' => [(string) $hecho->DEL3COD, (string) $hecho->SOL1SER, (int) $hecho->SOL1COD]];
+        }
         self::exigirBono($bono, $cantidad);
         $servicio = self::servicioBono($bono) ?? throw new BusinessRuleException('El análisis del bono ya no existe', 'bonoNoDisponible');
         $toma = (string) $datos['envio'];
@@ -1704,7 +1723,7 @@ class VeolabWebSolicitudes
             'direccion'     => $conVisita ? $datos['direccion'] : $contacto['direccion'],
         ] + $contacto, $preparado);
 
-        return $db->transaction(function () use ($db, $delegacion, $numero, $cantidad, $cabecera, $cliente, $preparado, $pedidoBono, $ctx, $request) {
+        return $db->transaction(function () use ($db, $delegacion, $numero, $cantidad, $cabecera, $cliente, $preparado, $pedidoBono, $ctx, $request, $datos) {
             $bono = VeolabBonos::leer($delegacion, $numero, true)
                 ?? throw new BusinessRuleException('El bono ya no existe', 'bonoNoDisponible');
             self::exigirBono($bono, $cantidad);
@@ -1723,6 +1742,7 @@ class VeolabWebSolicitudes
                 'SOLCEST' => 'P',
                 'SOLCPED' => mb_substr($pedido, 0, 50),
                 'SOLBPAG' => 'T',
+                'SOLCJSO' => json_encode(['huella' => (string) ($datos['uuid'] ?? '')]),
                 'SOLCNOI' => 'Con cargo al bono '.$numero.($pedidoBono === '' ? '' : ' del pedido '.$pedidoBono).'.',
                 'BON2DEL' => $delegacion,
                 'BON2COD' => $numero,
@@ -1820,25 +1840,127 @@ class VeolabWebSolicitudes
     }
 
     /**
-     * Un pedido de la tienda se ha cobrado (VeolabTiendaPago): la solicitud queda pagada, con la
-     * nota para el laboratorio, y sus bonos, pagados y con la caducidad contando desde ahora.
+     * Un pedido de la tienda se ha cobrado (VeolabTiendaPago): la solicitud queda pagada, con la nota para el
+     * laboratorio, y sus bonos, pagados y con la caducidad contando desde ahora. Si no se puede dar por bueno,
+     * solo queda la nota y devuelve por qué (VeolabTiendaPago::DUPLICADO, CERRADO o NO_EXISTE). Repetirlo con la
+     * misma operación no hace nada.
      */
-    public static function marcarPagada(array $clave, string $pedido, string $nota): void
+    public static function cobrarPedido(array $clave, string $pedido, string $huella, string $operacion, string $nota): string
     {
         $db = DB::connection('dynamic');
-        $db->transaction(function () use ($db, $clave, $pedido, $nota) {
-            $donde = fn () => $db->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
-            $actual = trim((string) ($donde()->lockForUpdate()->value('SOLCNOI') ?? ''));
-            $donde()->update(['SOLBPAG' => 'T', 'SOLCNOI' => trim($actual.' '.$nota)] + self::sinVer()
-                + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => now()->format('Y-m-d H:i:s')] : []));
-            if (VeolabEsquema::tieneTabla('LABBON')) {
+
+        return $db->transaction(function () use ($db, $clave, $pedido, $huella, $operacion, $nota) {
+            $s = self::filaPedido($clave, $huella, true);
+            if (! $s) {
+                return VeolabTiendaPago::NO_EXISTE;
+            }
+            $notas = trim((string) ($s->SOLCNOI ?? ''));
+            $resultado = match (true) {
+                ! in_array($s->SOLCEST ?? 'P', ['P', 'A', ''], true) => VeolabTiendaPago::CERRADO,
+                ($s->SOLBPAG ?? '') === 'T'                          => VeolabTiendaPago::DUPLICADO,
+                default                                              => '',
+            };
+            // Ya se aplicó y se cortó antes de anotarlo en la base central
+            if (str_contains($notas, $operacion)) {
+                return str_contains($notas, 'DEVOLVER: ') ? $resultado : '';
+            }
+            $nota = match ($resultado) {
+                VeolabTiendaPago::CERRADO   => 'DEVOLVER: cobrado con el pedido ya cancelado o rechazado. '.$nota,
+                VeolabTiendaPago::DUPLICADO => 'DEVOLVER: cobrado otra vez, el pedido ya estaba pagado. '.$nota,
+                default                     => $nota,
+            };
+            self::donde($clave)->update(['SOLCNOI' => trim($notas.' '.$nota)] + self::sinVer() + ($resultado !== '' ? []
+                : ['SOLBPAG' => 'T'] + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => now()->format('Y-m-d H:i:s')] : [])));
+            if ($resultado === '' && VeolabEsquema::tieneTabla('LABBON')) {
                 $meses = self::mesesBono();
                 $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update([
                     'BONBPAG' => 'T',
                     'BONDCAD' => $meses > 0 ? now()->addMonthsNoOverflow($meses)->format('Y-m-d') : null,
                 ]);
             }
+
+            return $resultado;
         });
+    }
+
+    /** Lo «pagado» en el entorno de pruebas de Redsys vuelve a quedar sin pagar, con sus bonos (VeolabTiendaPago::anularPruebas). */
+    public static function anularCobroPruebas(array $clave, string $pedido, string $huella, string $operacion): void
+    {
+        $db = DB::connection('dynamic');
+        $db->transaction(function () use ($db, $clave, $pedido, $huella, $operacion) {
+            $s = self::filaPedido($clave, $huella, true);
+            if (! $s || ! str_contains((string) ($s->SOLCNOI ?? ''), $operacion)) {
+                return;
+            }
+            self::donde($clave)->update(['SOLBPAG' => 'F', 'SOLCNOI' => trim($s->SOLCNOI.' El pago de pruebas se ha anulado al pasar al entorno real: sin pagar.')]
+                + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => null] : []));
+            if (VeolabEsquema::tieneTabla('LABBON')) {
+                $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update(['BONBPAG' => 'F']);
+            }
+        });
+    }
+
+    /** ¿Se puede pagar todavía ese pedido con tarjeta? Sin pagar, sin cancelar ni rechazar y por el mismo importe. */
+    public static function pedidoPagable(array $clave, string $huella, float $importe): bool
+    {
+        $s = self::filaPedido($clave, $huella);
+
+        return $s !== null && in_array($s->SOLCEST ?? 'P', ['P', 'A', ''], true) && ($s->SOLBPAG ?? '') !== 'T'
+            && abs((float) ($s->SOLNTOT ?? $s->SOLNIMP ?? 0) - $importe) < 0.005;
+    }
+
+    private static function donde(array $clave): Builder
+    {
+        return DB::connection('dynamic')->table('LABSOL')->where('DEL3COD', $clave[0])->where('SOL1SER', $clave[1])->where('SOL1COD', $clave[2]);
+    }
+
+    /**
+     * El pedido de la tienda con esa clave. Con $huella (su uuid), solo si es ese: el número puede ser de otro
+     * si se restauró una copia de la base.
+     */
+    private static function filaPedido(array $clave, string $huella, bool $bloquear = false): ?object
+    {
+        $s = self::donde($clave)->where('SOLCORI', 'T')->when($bloquear, fn ($q) => $q->lockForUpdate())->first();
+        $suya = $s ? (string) (json_decode((string) ($s->SOLCJSO ?? ''), true)['huella'] ?? '') : '';
+
+        return $huella !== '' && $suya !== '' && $huella !== $suya ? null : $s;
+    }
+
+    /** Solicitud de la tienda (de los últimos días) hecha con ese uuid, o null. */
+    private static function conHuella(string $huella): ?object
+    {
+        return $huella === '' ? null : DB::connection('dynamic')->table('LABSOL')->where('SOLCORI', 'T')
+            ->where('SOLTFEC', '>=', now()->subDays(2)->format('Y-m-d H:i:s'))
+            ->where('SOLCJSO', 'like', '%"huella":"'.addcslashes($huella, '%_\\').'"%')->first();
+    }
+
+    /**
+     * El pedido ya hecho con ese uuid, como lo devuelve crearPedidoTienda, o null. Si lo que se pide ahora es otra
+     * cosa, regla incumplida: que el comprador sepa que el primero llegó.
+     */
+    public static function pedidoConHuella(string $huella, array $pedidas): ?array
+    {
+        $s = self::conHuella($huella);
+        if (! $s) {
+            return null;
+        }
+        $json = json_decode((string) $s->SOLCJSO, true);
+        $resumen = function (array $lineas): array {
+            $claves = array_map(fn ($l) => $l['servicio'].'|'.(int) ($l['bono'] ?? 0).'|'.(int) $l['cantidad'], $lineas);
+            sort($claves);
+
+            return $claves;
+        };
+        if ($resumen($json['lineas']) !== $resumen($pedidas)) {
+            throw new BusinessRuleException('El pedido '.$s->SOLCPED.' ya se había recibido con otro contenido', 'pedidoYaHecho', ['pedido' => (string) $s->SOLCPED]);
+        }
+        $impuestos = $json['impuestos'] ?? null;
+
+        return ['id' => VeolabWebInformes::id([(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD]), 'pedido' => (string) $s->SOLCPED,
+            'importe' => (float) $s->SOLNIMP, 'lineas' => $json['lineas'], 'email' => (string) ($json['comprador']['email'] ?? ''),
+            'forma' => (string) ($json['forma'] ?? ''), 'uuid' => $huella]
+            + ($impuestos === null ? [] : ['total' => isset($s->SOLNTOT) ? (float) $s->SOLNTOT : null, 'tratamiento' => $impuestos['tratamiento'],
+                'porcentaje' => $impuestos['porcentaje']]);
     }
 
     /**
@@ -1965,6 +2087,9 @@ class VeolabWebSolicitudes
         if (! $s) {
             return false;
         }
+        if (self::cobrado($s)) {
+            throw new BusinessRuleException('El pedido ya está pagado: para cancelarlo, ponte en contacto con el laboratorio', 'pedidoPagado');
+        }
         if (! self::editable($ctx, $s)) {
             throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar', 'yaNoCancelable');
         }
@@ -1978,6 +2103,9 @@ class VeolabWebSolicitudes
                 ->whereNotNull('OPE2COD')->exists();
             if (! $actual || ($actual->SOLCEST ?? 'P') !== 'P' || $conOperacion || (int) ($actual->FAC2COD ?? 0) > 0) {
                 throw new BusinessRuleException('La solicitud ya no se puede cancelar: el laboratorio la ha empezado a tramitar', 'yaNoCancelable');
+            }
+            if (self::cobrado($actual)) {
+                throw new BusinessRuleException('El pedido ya está pagado: para cancelarlo, ponte en contacto con el laboratorio', 'pedidoPagado');
             }
             // Un pedido de la tienda con bonos: sin gastar, se anulan con él; si ya se han usado, no se cancela
             $pedido = ($actual->SOLCORI ?? '') === 'T' ? trim((string) ($actual->SOLCPED ?? '')) : '';
@@ -2064,6 +2192,11 @@ class VeolabWebSolicitudes
             $lineas[] = ['servicio' => $s, 'cantidad' => $cantidad, 'precio' => (float) $precio, 'descuento' => (string) $descuento];
             $total += self::totalLinea((float) $precio, (string) $descuento, $cantidad);
             $tomaLaboratorio = $tomaLaboratorio || ($s->SERBTOM ?? '') === 'F';
+        }
+
+        // Las muestras de un pedido se dan después, todas juntas: no se venden más de las que se pueden dar
+        if ($muestrasDespues && array_sum(array_column($lineas, 'cantidad')) > self::MAXIMO_MUESTRAS) {
+            throw new BusinessRuleException('Como mucho '.self::MAXIMO_MUESTRAS.' muestras por pedido', 'maximoMuestras', ['maximo' => self::MAXIMO_MUESTRAS]);
         }
 
         $toma = (string) ($datos['toma'] ?? '');

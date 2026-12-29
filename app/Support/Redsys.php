@@ -64,6 +64,15 @@ class Redsys
         ];
     }
 
+    /** Número de operación de unos parámetros, SIN comprobar su firma: solo para buscar con qué clave comprobarla. */
+    public static function orden(string $parametros): string
+    {
+        $datos = json_decode((string) base64_decode(strtr($parametros, '-_', '+/'), true), true);
+        $orden = is_array($datos) ? ($datos['Ds_Order'] ?? $datos['DS_ORDER'] ?? '') : '';
+
+        return is_scalar($orden) ? substr(urldecode((string) $orden), 0, 12) : '';
+    }
+
     /**
      * Lo que dice Redsys (en su aviso o en la vuelta del comprador), solo si la firma es suya:
      * los parámetros Ds_* decodificados. Null si no se entiende o la firma no coincide.

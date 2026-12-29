@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
 use App\Support\VeolabDocuments;
+use App\Support\VeolabEsquema;
 use App\Support\VeolabFollowUp;
 use App\Support\VeolabVersion;
 use Illuminate\Support\Facades\DB;
@@ -340,6 +341,13 @@ class ClienteController extends BaseController
         ];
         if (VeolabVersion::isV3()) {
             $references[] = ['LABSER', 'CLI2DEL', 'CLI2COD', 'tiene servicios exclusivos'];
+        }
+        // Según la versión de la base
+        foreach (['LABSOL' => 'está siendo referenciado en alguna solicitud', 'LABBON' => 'tiene bonos de muestras',
+            'LABTIE' => 'es el cliente de la tienda online'] as $tabla => $motivo) {
+            if (VeolabEsquema::tieneColumna($tabla, 'CLI2COD')) {
+                $references[] = [$tabla, 'CLI2DEL', 'CLI2COD', $motivo];
+            }
         }
 
         foreach ($references as [$table, $delCol, $codCol, $reason]) {

@@ -84,7 +84,8 @@ class AppServiceProvider extends ServiceProvider
 
         // Tienda online, sin sesión: por IP (las IPv6, por su red /64: cada equipo tiene millones de
         // direcciones). Consultar el catálogo es frecuente (búsqueda al escribir); los pedidos, pocos:
-        // 5 cada 10 minutos y 20 al día por IP, y un tope por tienda y día entre todos.
+        // 10 cada 10 minutos y 40 al día por IP, contando los que no pasan la validación. El tope por
+        // tienda y día cuenta solo los pedidos hechos (TiendaController::pedido).
         $red = function (Request $request): string {
             $ip = (string) $request->ip();
             $binaria = str_contains($ip, ':') ? @inet_pton($ip) : false;
@@ -99,9 +100,13 @@ class AppServiceProvider extends ServiceProvider
         ]);
         RateLimiter::for('tienda-configuracion', fn (Request $request) => Limit::perMinutes(10, 30)->by('tienda-configuracion|'.$red($request)));
         RateLimiter::for('tienda-pedido', fn (Request $request) => [
-            Limit::perMinutes(10, 5)->by('tienda-pedido|'.$red($request)),
-            Limit::perDay(20)->by('tienda-pedido-dia|'.$red($request)),
-            Limit::perDay(\App\Support\VeolabTienda::MAXIMO_PEDIDOS_DIA)->by('tienda-pedido-tienda|'.mb_strtolower((string) $request->route('tienda'))),
+            Limit::perMinutes(10, 10)->by('tienda-pedido|'.$red($request)),
+            Limit::perDay(40)->by('tienda-pedido-dia|'.$red($request)),
+        ]);
+        // Lo que hace quien ya ha comprado (sus muestras, sus bonos, volver a pagar): aparte de los pedidos
+        RateLimiter::for('tienda-comprador', fn (Request $request) => [
+            Limit::perMinutes(10, 40)->by('tienda-comprador|'.sha1((string) $request->route('token')).'|'.$red($request)),
+            Limit::perMinutes(10, 120)->by('tienda-comprador-red|'.$red($request)),
         ]);
 
         // Mensajes de validación con el nombre del campo tal como se envía.

@@ -131,6 +131,7 @@ class VeolabVerificacion
         }
 
         $estado = self::estado($informe);
+        $visible = ($informe->INFBVIS ?? '') === 'T';
         if ($muestra && $estado !== self::SUSTITUIDO && $estado !== self::NO_VALIDO && ($operaciones[0]->OPEBANU ?? '') === 'T') {
             $estado = self::ANULADA;
         }
@@ -140,12 +141,13 @@ class VeolabVerificacion
             'informe'     => VeolabCodes::format('LABINF', (string) $clave[2], $clave[0], $clave[1]),
             // De validación si la tiene; si no, la de creación
             'fecha'       => self::fecha($informe->INFDVAL ?? $informe->INFDCRE ?? null),
-            'sustituto'   => $estado === self::SUSTITUIDO ? self::sustituto($clave) : null,
+            'sustituto'   => $estado === self::SUSTITUIDO && $visible ? self::sustituto($clave) : null,
             'una_muestra' => $muestra !== null,
             'resultados'  => false,
             'muestras'    => [],
         ];
-        if ($estado === self::RESERVADO) {
+        // Nunca publicado: aunque se haya sustituido o rechazado, no enseña sus muestras
+        if (! $visible) {
             return $salida;
         }
         $detalle = in_array($estado, [self::VIGENTE, self::SIN_VALIDAR], true);
@@ -192,12 +194,15 @@ class VeolabVerificacion
             if (! $fila) {
                 break;
             }
-            $ultimo = $fila;
+            // Uno sin publicar o rechazado no se cita, pero puede que a él también lo sustituyeran
+            if (($fila->INFBVIS ?? '') === 'T' && ($fila->INFCVAL ?? '') !== 'R') {
+                $ultimo = $fila;
+            }
             $clave = [(string) $fila->DEL3COD, (string) $fila->INF1SER, (int) $fila->INF1COD];
         }
 
         return $ultimo === null ? null : [
-            'informe' => VeolabCodes::format('LABINF', (string) $clave[2], $clave[0], $clave[1]),
+            'informe' => VeolabCodes::format('LABINF', (string) (int) $ultimo->INF1COD, (string) $ultimo->DEL3COD, (string) $ultimo->INF1SER),
             'fecha'   => self::fecha($ultimo->INFDVAL ?? $ultimo->INFDCRE ?? null),
         ];
     }

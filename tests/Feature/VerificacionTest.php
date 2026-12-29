@@ -132,19 +132,32 @@ class VerificacionTest extends TestCase
         $ver()->assertJsonPath('estado', 'sin_validar')->assertJsonPath('fecha', '2026-11-09')->assertJsonPath('muestras.0.resultados.0.valores.0.valor', 'Hembra');
         $this->informe(['INFBVIS' => 'F']);
         $ver()->assertJsonPath('estado', 'reservado')->assertJsonPath('informe', '11')->assertJsonPath('muestras', []);
+        // Sin publicar no enseña sus muestras aunque se rechace, se sustituya o se anule la muestra
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 1)->update(['OPEBANU' => 'T']);
+        $ver()->assertJsonPath('muestras', []);
+        DB::connection('dynamic')->table('LABOPE')->where('OPE1COD', 1)->update(['OPEBANU' => 'F']);
         $this->informe(['INFCVAL' => 'R']);
+        $ver()->assertJsonPath('estado', 'no_valido')->assertJsonPath('muestras', []);
+        $this->informe(['INFBSUS' => 'T']);
+        $ver()->assertJsonPath('estado', 'sustituido')->assertJsonPath('muestras', [])->assertJsonPath('sustituto', null);
+        $this->informe(['INFBSUS' => 'F', 'INFBVIS' => 'T']);
         $ver()->assertJsonPath('estado', 'no_valido')->assertJsonPath('muestras.0.resultados', [])->assertJsonPath('muestras.0.campos', []);
 
         // Sustituido dos veces: se da el último
         $this->informe(['INFBSUS' => 'T']);
-        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 12)->update(['INF2DEL' => '', 'INF2SER' => '', 'INF2COD' => 11, 'INFBSUS' => 'T']);
-        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 15)->update(['INF2DEL' => '', 'INF2SER' => '', 'INF2COD' => 12, 'INFDVAL' => '2026-12-18 00:00:00']);
+        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 12)->update(['INF2DEL' => '', 'INF2SER' => '', 'INF2COD' => 11, 'INFBSUS' => 'T', 'INFBVIS' => 'T']);
+        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 15)->update(['INF2DEL' => '', 'INF2SER' => '', 'INF2COD' => 12, 'INFDVAL' => '2026-12-18 00:00:00', 'INFBVIS' => 'F']);
+        // El último aún no se ha publicado: no se cita
+        $ver()->assertJsonPath('sustituto.informe', '12');
+        DB::connection('dynamic')->table('LABINF')->where('INF1COD', 15)->update(['INFBVIS' => 'T', 'INFCVAL' => 'V']);
         $ver()->assertJsonPath('estado', 'sustituido')->assertJsonPath('sustituto', ['informe' => '15', 'fecha' => '2026-12-18'])->assertJsonPath('muestras.0.resultados', []);
     }
 
     public function test_lo_que_no_consta(): void
     {
         $db = DB::connection('dynamic');
+        // La página solo dice «no consta» con este código, no con cualquier 404
+        $this->getJson('/api/verificar/k7m2/ABCDEFGH2346')->assertNotFound()->assertJsonPath('codigo', 'noConsta');
         foreach (['k7m2/ABCDEFGH2346', 'zzzz/'.self::INFORME, 'k7m2/corto', 'k7m2/ABCDEFGH234%27', 'k7m2/ABCDEFGHO345'] as $ruta) {
             $this->getJson('/api/verificar/'.$ruta)->assertNotFound();
         }

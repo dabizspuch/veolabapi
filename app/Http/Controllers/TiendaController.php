@@ -20,6 +20,7 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 
 /**
@@ -41,8 +42,9 @@ class TiendaController extends Controller
             'matrices'    => $catalogo['matrices'],
             // Meses que dura un bono desde la compra (0: no caduca)
             'bonos_meses' => VeolabWebSolicitudes::mesesBono(),
-            // Formas de pago: con tarjeta, si el laboratorio tiene su TPV virtual configurado
-            'pago'        => ['tarjeta' => VeolabTiendaPago::activo($laboratorio), 'transferencia' => VeolabTienda::opciones($laboratorio)['transferencia']],
+            // Formas de pago: con tarjeta, si el laboratorio tiene su TPV virtual configurado (y si aún es el de pruebas)
+            'pago'        => ['tarjeta' => VeolabTiendaPago::activo($laboratorio), 'transferencia' => VeolabTienda::opciones($laboratorio)['transferencia'],
+                'pruebas' => VeolabTiendaPago::activo($laboratorio) && ! $laboratorio->tienda_redsys_real],
             // Impuesto que se añade a los precios (null: se enseñan sin impuestos)
             'impuesto'    => VeolabTiendaImpuestos::impuesto($laboratorio),
         ]);
@@ -132,16 +134,24 @@ class TiendaController extends Controller
             'observaciones'            => 'nullable|string|max:2000',
             // T: con tarjeta ahora (si el laboratorio la admite); si no, se lo indica el laboratorio
             'pago'                     => 'nullable|in:T,B',
+            // Total que ve el comprador: si ya no es ese, se le dice antes de cobrar
+            'total_visto'              => 'nullable|numeric|min:0',
         ]);
         if (($datos['pago'] ?? 'B') === 'B' && ! $opciones['transferencia'] && VeolabTiendaPago::activo($laboratorio)) {
             return response()->json(['message' => 'La tienda solo admite el pago con tarjeta', 'codigo' => 'soloTarjeta', 'datos' => (object) []], 422);
         }
 
+        // Tope de la tienda entre todos los compradores: cuentan los pedidos hechos, no los intentos
+        $deHoy = 'tienda-pedidos-hechos|'.$laboratorio->id.'|'.now()->format('Y-m-d');
+        abort_if(RateLimiter::tooManyAttempts($deHoy, VeolabTienda::MAXIMO_PEDIDOS_DIA), 429, 'La tienda no admite más pedidos por hoy');
+
         $clave = 'tienda.pedido.'.$laboratorio->id.'.'.$datos['uuid'];
         try {
-            $pedido = Cache::lock($clave.'.bloqueo', 30)->block(10, function () use ($clave, $laboratorio, $datos, $request) {
+            $pedido = Cache::lock($clave.'.bloqueo', 30)->block(10, function () use ($clave, $laboratorio, $datos, $request, $deHoy) {
                 $guardado = Cache::get($clave);
                 if ($guardado) {
+                    VeolabWebSolicitudes::pedidoConHuella($datos['uuid'], $datos['lineas']);     // Si ahora pide otra cosa, avisa
+
                     return $guardado;
                 }
                 // El idioma del comprador se guarda con el pedido: el aviso de cobro del banco no lo trae
@@ -149,13 +159,15 @@ class TiendaController extends Controller
                 $nuevo = VeolabTienda::pedido($laboratorio, $datos, VeolabLanguage::fromRequest($request));
                 // El enlace del pedido: con él vuelve el comprador a dar los datos de sus muestras
                 $claveSolicitud = VeolabWebInformes::claveDe((string) $nuevo['id'], 3);
-                $nuevo['acceso'] = VeolabTiendaPedido::acceso($laboratorio, (string) $nuevo['pedido'], $claveSolicitud);
+                RateLimiter::hit($deHoy, 86400);
+                $nuevo['acceso'] = VeolabTiendaPedido::nuevo($laboratorio, (string) $nuevo['pedido'], $claveSolicitud);
                 if (($datos['pago'] ?? '') === 'T' && $nuevo['importe'] > 0 && VeolabTiendaPago::activo($laboratorio)
                     && ($nuevo['tratamiento'] ?? '') !== VeolabTiendaImpuestos::REVISAR) {
                     // Con tarjeta, el correo sale cuando el banco confirma el cobro (VeolabTiendaPago::confirmar)
                     $nuevo['pago'] = VeolabTiendaPago::iniciar($laboratorio, $nuevo);
                 } else {
-                    $nuevo['correo'] = VeolabTiendaCorreo::enviar($laboratorio, $claveSolicitud, false);
+                    $nuevo['correo'] = VeolabTiendaCorreo::cabe((string) $nuevo['email'])
+                        && VeolabTiendaCorreo::enviar($laboratorio, $claveSolicitud, false);
                 }
                 Cache::put($clave, $nuevo, now()->addDay());
 
@@ -168,7 +180,7 @@ class TiendaController extends Controller
         }
 
         // El comprador no necesita el id interno de la solicitud
-        return response()->json(array_diff_key($pedido, ['id' => true]), 201);
+        return response()->json(array_diff_key($pedido, ['id' => true, 'uuid' => true]), 201);
     }
 
     /**
@@ -178,7 +190,7 @@ class TiendaController extends Controller
      */
     public function pago(Request $request, string $tienda, string $token)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->laboratorio($tienda);
         $vuelta = $request->validate([
             'Ds_MerchantParameters' => 'nullable|string|max:8000',
             'Ds_Signature'          => 'nullable|string|max:200',
@@ -195,7 +207,7 @@ class TiendaController extends Controller
     /** POST /api/tienda/{tienda}/pagos/{token}/reintento: otro intento de pago de ese pedido. */
     public function reintento(string $tienda, string $token)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->abrirPedidos($tienda);
         abort_unless(VeolabTiendaPago::activo($laboratorio), 404, 'La tienda no admite el pago con tarjeta');
         $pago = VeolabTiendaPago::reintentar($laboratorio, $token);
         abort_if($pago === null, 404, 'No existe ese pago o el pedido ya está pagado');
@@ -209,7 +221,7 @@ class TiendaController extends Controller
      */
     public function muestras(Request $request, string $tienda, string $token)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->abrirPedidos($tienda);
         $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
         $pedido = $clave === null ? null : VeolabWebSolicitudes::muestrasPedido($clave, VeolabLanguage::fromRequest($request), null, $this->enlace($laboratorio));
         abort_if($pedido === null, 404, 'No existe ese pedido');
@@ -220,7 +232,7 @@ class TiendaController extends Controller
     /** GET /api/tienda/{tienda}/pedidos/{token}/plantillas/{plantilla}: PDF de una plantilla de las hojas de ese pedido. */
     public function plantilla(string $tienda, string $token, string $plantilla)
     {
-        $clave = VeolabTiendaPedido::solicitud($this->abrir($tienda), $token);
+        $clave = VeolabTiendaPedido::solicitud($this->abrirPedidos($tienda), $token);
 
         return ($clave === null ? null : VeolabWebSolicitudes::plantillaPedido($clave, (int) $plantilla)) ?? abort(404, 'No existe esa plantilla');
     }
@@ -228,7 +240,7 @@ class TiendaController extends Controller
     /** PUT /api/tienda/{tienda}/pedidos/{token}/muestras: guarda los datos de las muestras del pedido. */
     public function guardarMuestras(Request $request, string $tienda, string $token)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->abrirPedidos($tienda);
         $datos = $request->validate(VeolabWebSolicitudes::reglasMuestras());
         $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
         try {
@@ -247,7 +259,7 @@ class TiendaController extends Controller
      */
     public function gastarBono(Request $request, string $tienda, string $token, string $bono)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->abrirPedidos($tienda);
         $datos = $request->validate(VeolabWebSolicitudes::reglasEnvioBono());
         $clave = VeolabTiendaPedido::solicitud($laboratorio, $token);
         $fila = $clave === null ? null : VeolabWebSolicitudes::bonoDePedido($clave, $bono);
@@ -257,7 +269,10 @@ class TiendaController extends Controller
         try {
             $envio = Cache::lock($claveUuid.'.bloqueo', 30)->block(10, fn () => Cache::get($claveUuid) ?? tap(
                 VeolabWebSolicitudes::enviarConBono($fila, $datos, VeolabLanguage::fromRequest($request)),
-                fn ($nuevo) => Cache::put($claveUuid, $nuevo, now()->addDay())
+                function ($nuevo) use ($claveUuid, $laboratorio) {
+                    VeolabTiendaPedido::nuevo($laboratorio, $nuevo['pedido'], $nuevo['clave']);
+                    Cache::put($claveUuid, $nuevo, now()->addDay());
+                }
             ));
         } catch (BusinessRuleException $e) {
             return response()->json($e->cuerpo(), 422);
@@ -274,10 +289,13 @@ class TiendaController extends Controller
         return fn (string $pedido, array $clave) => VeolabTiendaPedido::acceso($laboratorio, $pedido, $clave);
     }
 
-    /** POST /api/tienda/{tienda}/redsys: aviso de Redsys con el resultado de un pago (firmado). */
+    /**
+     * POST /api/tienda/{tienda}/redsys: aviso de Redsys con el resultado de un pago (firmado). Vale aunque la tienda se
+     * haya cerrado mientras tanto: el dinero ya está cobrado.
+     */
     public function redsys(Request $request, string $tienda)
     {
-        $laboratorio = $this->abrir($tienda);
+        $laboratorio = $this->laboratorio($tienda);
         $reconocido = VeolabTiendaPago::confirmar($laboratorio, (string) $request->input('Ds_MerchantParameters', ''),
             (string) $request->input('Ds_Signature', ''));
 
@@ -346,8 +364,8 @@ class TiendaController extends Controller
     private static function avisarPagado(User $laboratorio, array $solicitud): string
     {
         try {
-            // El correo lleva el enlace del pedido, que con la tienda cerrada no funciona
-            $tienda = (string) $laboratorio->tienda === '' ? null : VeolabTienda::abrir((string) $laboratorio->tienda);
+            // El correo lleva el enlace del pedido, que funciona aunque la tienda esté cerrada, pero no sin Veolab Web
+            $tienda = (string) $laboratorio->tienda === '' ? null : VeolabTienda::abrirPedidos((string) $laboratorio->tienda);
             if (! $tienda) {
                 return 'tiendaCerrada';
             }
@@ -377,8 +395,25 @@ class TiendaController extends Controller
     /** El laboratorio de la tienda, con su BD conectada; 404 si la tienda no está disponible. */
     private function abrir(string $tienda): User
     {
+        return $this->conectada($tienda, fn () => VeolabTienda::abrir($tienda));
+    }
+
+    /** Como abrir(), para los pedidos ya hechos: vale con la tienda cerrada. */
+    private function abrirPedidos(string $tienda): User
+    {
+        return $this->conectada($tienda, fn () => VeolabTienda::abrirPedidos($tienda));
+    }
+
+    /** El laboratorio sin conectar con su base: para los cobros, que no pueden depender de ella. */
+    private function laboratorio(string $tienda): User
+    {
+        return VeolabTienda::laboratorio($tienda) ?? abort(404, 'La tienda no está disponible');
+    }
+
+    private function conectada(string $tienda, callable $abrir): User
+    {
         try {
-            $laboratorio = VeolabTienda::abrir($tienda);
+            $laboratorio = $abrir();
         } catch (Throwable $e) {
             abort(ServerError::response('tienda '.$tienda, $e, 'No se ha podido abrir la tienda'));
         }
