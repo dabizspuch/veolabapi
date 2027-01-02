@@ -55,6 +55,56 @@ class VeolabFacturaPedido
         }
     }
 
+    /**
+     * Pagado un pedido que ya tiene factura (o anulado su pago), esta queda cobrada o pendiente, como TIE_PagoFactura en
+     * Veolab. Lo que ya esté así no se toca. $solicitud: delegación, serie y código. Dentro de la transacción.
+     */
+    public static function pago(array $solicitud, bool $pagado): void
+    {
+        if (! VeolabEsquema::tieneColumna('LABSOL', 'FAC2COD')) {
+            return;
+        }
+        $db = DB::connection('dynamic');
+        $s = $db->table('LABSOL')->where('DEL3COD', $solicitud[0])->where('SOL1SER', $solicitud[1])->where('SOL1COD', $solicitud[2])
+            ->first(['FAC2DEL', 'FAC2SER', 'FAC2COD']);
+        if ($s === null || (int) $s->FAC2COD === 0) {
+            return;
+        }
+        $clave = [(string) $s->FAC2DEL, (string) $s->FAC2SER, (int) $s->FAC2COD];
+        $factura = fn () => $db->table('FACFAC')->where('DEL3COD', $clave[0])->where('FAC1SER', $clave[1])->where('FAC1COD', $clave[2]);
+        $f = $factura()->first(['FACBCOB', 'FACDPAG', 'FACNTOT']);
+        if ($f === null || (($f->FACBCOB ?? '') === 'T') === $pagado) {
+            return;
+        }
+        if ($pagado) {
+            $factura()->update(['FACBCOB' => 'T', 'FACNPEN' => 0, 'FACDPAG' => $f->FACDPAG ?? now()->format('Y-m-d 00:00:00')]);
+            self::auditarPago('FACFAC', $clave, 'FACFACFACBCOB', true);
+            // Configurar operaciones: archivar al cobrar la factura. Solo las validadas y las enviadas
+            if ($db->table('LABCON')->where('CON1COD', 1)->value('CONCARC') === 'C') {
+                $db->table('LABOPE')->where('FAC2DEL', $clave[0])->where('FAC2SER', $clave[1])->where('FAC2COD', $clave[2])
+                    ->whereIn('OPENEST', [5, 6])->update(['OPENEST' => 7, 'OPEDARC' => now()->format('Y-m-d 00:00:00')]);
+            }
+
+            return;
+        }
+        // Una factura rectificada no vuelve a tener importe pendiente
+        $rectificada = $db->table('FACFAC')->where('FAC2DEL', $clave[0])->where('FAC2SER', $clave[1])->where('FAC2COD', $clave[2])
+            ->where('FACBREC', 'T')->where(fn ($q) => $q->whereNull('FACBBOR')->orWhere('FACBBOR', '<>', 'T'))->exists();
+        $factura()->update(['FACBCOB' => 'F', 'FACDPAG' => null] + ($rectificada ? [] : ['FACNPEN' => $f->FACNTOT]));
+        self::auditarPago('FACFAC', $clave, 'FACFACFACBCOB', false);
+    }
+
+    /** Suceso de auditoría de un cobro de la tienda, o de su anulación: lo hace el banco, no un usuario. Dentro de la transacción. */
+    public static function auditarPago(string $tabla, array $clave, string $campo, bool $pagado): void
+    {
+        if (! VeolabAudit::enabled(VeolabAudit::MODIFICACION)) {
+            return;
+        }
+        [$si, $no] = VeolabResults::yesNo();
+        VeolabAudit::recordAs('Tienda online', VeolabAudit::MODIFICACION, $tabla,
+            VeolabCodes::format($tabla, (string) $clave[2], $clave[0], $clave[1]), $campo, $pagado ? $si : $no, $pagado ? $no : $si);
+    }
+
     /** Borrada la factura, el pedido se puede volver a facturar. Dentro de la transacción. */
     public static function borrada(array $factura): void
     {

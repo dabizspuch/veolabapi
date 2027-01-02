@@ -330,6 +330,7 @@ class PedidoController extends BaseController
 
         // Como la ficha: un suceso de campo "ALMLPE" al cambiar las líneas de un pedido grabado
         if ($this->before) {
+            $this->auditOnlyLists($data, $keys);
             VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, 'ALMPED', $this->auditRow($keys), 'ALMLPE');
         }
 

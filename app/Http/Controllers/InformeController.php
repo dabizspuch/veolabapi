@@ -364,6 +364,7 @@ class InformeController extends BaseController
             }
         }
         if (! $data['_nuevo'] && (isset($data['_operaciones']) || isset($data['_historicas']))) {
+            $this->auditOnlyLists($data, $keys);
             VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, $this->table, $this->auditRow($keys), 'LABIYO');
         }
 
@@ -666,7 +667,7 @@ class InformeController extends BaseController
             ->where('INF1COD', $keys['codigo'])->update(['INFBSUS' => null]);
         // Como LVW_ObtenValorSiNo: el texto de Sí / No del idioma.
         [$yes, $no] = VeolabResults::yesNo();
-        VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, $this->table, $this->auditRow($keys), 'LABINFINFBSUS', $no, $yes);
+        VeolabAudit::record(VeolabAudit::MODIFICACION, $this->table, $this->auditRow($keys), 'LABINFINFBSUS', $no, $yes);
     }
 
     /**

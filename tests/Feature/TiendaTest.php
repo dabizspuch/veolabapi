@@ -110,6 +110,7 @@ class TiendaTest extends TestCase
 
     public function test_el_pedido_de_un_comprador_nuevo_con_nif_da_de_alta_su_cliente(): void
     {
+        $this->conAuditoria(2);
         $respuesta = $this->postJson('/api/tienda/pruebas/pedidos', $this->pedido([
             'nif' => '12.345.678-z', 'direccion' => 'Rúa Nova 1', 'codigo_postal' => '15001', 'poblacion' => 'A Coruña',
         ]))->assertCreated();
@@ -119,6 +120,7 @@ class TiendaTest extends TestCase
         $cliente = DB::connection('dynamic')->table('SINCLI')->where('CLICEMA', 'marta@ejemplo.com')->first();
         $this->assertSame('12345678Z', $cliente->CLICNIF);
         $this->assertSame('A Coruña', $cliente->CLICPO1);
+        $this->assertSame(1, DB::connection('dynamic')->table('ACCAUD')->where('AUDCTIP', 'I')->where('AUDCTAB', 'SINCLI')->count());
 
         $s = $this->ultimaSolicitud();
         $this->assertSame(['T', 'P', 'F', 'E'], [$s->SOLCORI, $s->SOLCEST, $s->SOLBPAG, $s->SOLCTOM]);
@@ -579,6 +581,56 @@ class TiendaTest extends TestCase
         $this->getJson("/api/tienda/pruebas/pagos/{$token}")->assertJsonPath('estado', 'C');
         $this->postJson("/api/tienda/pruebas/pagos/{$token}/reintento")->assertNotFound();
         $this->getJson('/api/tienda/pruebas/pagos/no-existe')->assertNotFound();
+    }
+
+    /** Igual que TIE_PagoFactura de Veolab: la factura del pedido sigue a su pago. */
+    public function test_la_factura_del_pedido_sigue_a_su_pago(): void
+    {
+        $this->comprarBono();
+        $esquema = Schema::connection('dynamic');
+        $esquema->table('LABSOL', function (Blueprint $t) {
+            $t->string('FAC2DEL')->nullable();
+            $t->string('FAC2SER')->nullable();
+            $t->integer('FAC2COD')->nullable();
+        });
+        $esquema->dropIfExists('FACFAC');
+        $esquema->create('FACFAC', function (Blueprint $t) {
+            foreach (['DEL3COD', 'FAC1SER', 'FACBCOB', 'FACDPAG', 'FACBREC', 'FACBBOR', 'FAC2DEL', 'FAC2SER'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->integer('FAC1COD');
+            $t->integer('FAC2COD')->nullable();
+            $t->decimal('FACNTOT', 12, 2)->nullable();
+            $t->decimal('FACNPEN', 12, 2)->nullable();
+        });
+        VeolabEsquema::olvidar();
+        $db = DB::connection('dynamic');
+        $s = $this->ultimaSolicitud();
+        $clave = [(string) $s->DEL3COD, (string) $s->SOL1SER, (int) $s->SOL1COD];
+        VeolabFacturaPedido::pago($clave, true);        // Sin factura no hace nada
+
+        $db->table('LABSOL')->update(['FAC2DEL' => '', 'FAC2SER' => 'A', 'FAC2COD' => 9]);
+        $db->table('FACFAC')->insert([
+            ['DEL3COD' => '', 'FAC1SER' => 'A', 'FAC1COD' => 9, 'FACBCOB' => 'F', 'FACNTOT' => 121, 'FACNPEN' => 121],
+            ['DEL3COD' => '', 'FAC1SER' => 'A', 'FAC1COD' => 10, 'FACBCOB' => 'F', 'FACNTOT' => 50, 'FACNPEN' => 50],
+        ]);
+        $factura = fn (int $cod = 9) => $db->table('FACFAC')->where('FAC1COD', $cod)->first();
+        $this->conAuditoria(2);
+        VeolabFacturaPedido::pago($clave, true);
+        VeolabFacturaPedido::pago($clave, true);        // Ya cobrada: ni cambia ni se anota otra vez
+        $this->assertSame(['FACFACFACBCOB'], $db->table('ACCAUD')->where('AUDCTIP', 'M')->pluck('AUDCCAM')->all());
+        $this->assertSame(['T', 0.0, now()->format('Y-m-d 00:00:00')], [$factura()->FACBCOB, (float) $factura()->FACNPEN, $factura()->FACDPAG]);
+        $this->assertSame(['F', 50.0], [$factura(10)->FACBCOB, (float) $factura(10)->FACNPEN]);     // Las demás, no
+
+        VeolabFacturaPedido::pago($clave, false);
+        $this->assertSame(['F', 121.0, null], [$factura()->FACBCOB, (float) $factura()->FACNPEN, $factura()->FACDPAG]);
+
+        // Rectificada: al anular el pago no vuelve a tener importe pendiente
+        VeolabFacturaPedido::pago($clave, true);
+        $db->table('FACFAC')->insert(['DEL3COD' => '', 'FAC1SER' => 'R', 'FAC1COD' => 1, 'FACBREC' => 'T', 'FACBBOR' => 'F',
+            'FAC2DEL' => '', 'FAC2SER' => 'A', 'FAC2COD' => 9]);
+        VeolabFacturaPedido::pago($clave, false);
+        $this->assertSame(['F', 0.0], [$factura()->FACBCOB, (float) $factura()->FACNPEN]);
     }
 
     public function test_al_cobrar_los_bonos_quedan_pagados(): void

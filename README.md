@@ -628,7 +628,9 @@ Los errores llevan siempre `message` en español; los de validación, además, `
 ### Auditoría y sesiones
 
 - Los cambios se auditan como en Veolab, según el nivel de auditoría del laboratorio: altas, bajas,
-  modificaciones de fila o de cada campo con su valor anterior.
+  modificaciones de fila o de cada campo con su valor anterior. Cambiar solo listas (líneas, operaciones,
+  autodefinibles...) deja un suceso de fila; los valores se recortan a 255 caracteres, o a 50 si la base
+  no tiene ampliadas `ACCAUD` y `ACAAUD`.
 - Cada token aparece en Veolab como una sesión `API REST v2 (token N)`. Con la cabecera opcional
   `X-Veolab-Sesion: <texto>` (por ejemplo, el usuario de su aplicación) la sesión pasa a ser
   `API REST v2 (token N) - <texto>`, para saber en Veolab quién hizo cada cambio.
@@ -1461,6 +1463,13 @@ en el cron para borrar a diario los tokens caducados. Compruebe la licencia de u
 - Veolab Web, muestreo: la posición (llegada a la visita, tomas y puntos cercanos) solo con el
   módulo de geoposicionamiento (`GEO`) activo, como en Veolab; `GET /web/muestreo` lo dice en
   `geoposicion`. Las coordenadas de los puntos admiten la letra del hemisferio.
+- Clientes: `aviso_registro` (hasta 255 caracteres), el «Aviso al registrar» de la ficha del cliente:
+  nota interna del laboratorio que Veolab muestra al elegir el cliente en una operación. Solo en
+  bases 3.2 o posteriores.
+- Órdenes de trabajo: `laboratorio_externo_delegacion` y `laboratorio_externo_codigo`, el laboratorio
+  subcontratado al que va la orden (un proveedor marcado como laboratorio subcontratado; si no lo es,
+  `422`). Vacío en las órdenes internas. Veolab acota con él la exportación de la orden a los parámetros
+  subcontratados a ese laboratorio. Solo en bases 3.2 o posteriores.
 
 ### 2.0.0 — octubre de 2026
 - Reescritura completa con rutas `/api/v2`, claves con nombre, respuesta `{data, meta}`, filtros,

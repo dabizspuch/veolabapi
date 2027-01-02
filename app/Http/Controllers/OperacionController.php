@@ -906,6 +906,9 @@ class OperacionController extends BaseController
             $this->completeFromPlanning($data, $del, $ser, $cod);
         }
 
+        if (! request()->isMethod('post') && (! empty($data['servicios']) || ! empty($data['_autodefinibles']))) {
+            $this->auditOnlyLists($data, $keys);
+        }
         VeolabCustomFields::save('LABOPE', [$del, $ser, $cod], $data['_autodefinibles'] ?? [], $this->auditRow($keys));
 
         // Veolab 3: próxima calibración, verificación o mantenimiento de la serie (al finalizar, anular, generar...)

@@ -352,12 +352,6 @@ class EntregaController extends BaseController
         VeolabStock::recalculateProducts(array_values($products));
     }
 
-    /** Como la ficha: la modificación es un suceso de fila (sin detalle de campos). */
-    protected function auditUpdated(array $before, array $dbData, array $keyParams): void
-    {
-        VeolabAudit::record(VeolabAudit::MODIFICACION_FILA, $this->table, $this->auditRow($keyParams));
-    }
-
     /** ?pedido_delegacion=&pedido_serie=&pedido_codigo=: entregas con líneas de ese pedido. */
     protected function applyCustomFilters(Request $request, $query): void
     {
@@ -752,7 +746,7 @@ class EntregaController extends BaseController
             }
             $db->table('ALMSEL')->where('PRD3DEL', $s->PRD3DEL)->where('PRD3COD', $s->PRD3COD)->where('SEL1COD', $s->SEL1COD)
                 ->update(['SELCESA' => 'F']);
-            VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, 'ALMSEL', $s->PRD3COD.' - '.$s->SEL1COD, 'ALMSELSELCESA', 'F', $state);
+            VeolabAudit::record(VeolabAudit::MODIFICACION, 'ALMSEL', $s->PRD3COD.' - '.$s->SEL1COD, 'ALMSELSELCESA', 'F', $state);
             $count++;
         }
 

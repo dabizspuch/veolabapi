@@ -954,11 +954,23 @@ abstract class BaseController extends Controller
         foreach ($dbData as $column => $new) {
             $new = VeolabAudit::value($new);
             $old = VeolabAudit::value($before[$column] ?? null);
-            if ($old === $new) {
+            // En las columnas numéricas (4.ª letra N) "5" y "5.0000" son el mismo valor
+            if ($old === $new || (substr($column, 3, 1) === 'N' && is_numeric($old) && is_numeric($new) && (float) $old === (float) $new)) {
                 continue;
             }
             VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, $this->table, $row,
                 $this->table.$column, $new, $old);
+        }
+    }
+
+    /**
+     * Modificación que solo trae listas (líneas, operaciones, autodefinibles...), sin campos de la tabla:
+     * no pasa por auditUpdated y con nivel 2 no quedaba constancia. $data, el de updateAdditionalData.
+     */
+    protected function auditOnlyLists(array $data, array $keyParams): void
+    {
+        if (! array_intersect_key($data, array_diff_key($this->mapping, $this->keys))) {
+            VeolabAudit::record(VeolabAudit::MODIFICACION_FILA, $this->table, $this->auditRow($keyParams));
         }
     }
 }

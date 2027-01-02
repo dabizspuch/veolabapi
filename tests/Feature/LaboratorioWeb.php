@@ -33,6 +33,25 @@ trait LaboratorioWeb
     /** Tienda online contratada, además de Veolab Web. */
     private bool $tiendaContratada = true;
 
+    /** Registro de cambios con ese nivel de auditoría, también con la sesión de la API (usa NOW() y los textos Sí y No). */
+    protected function conAuditoria(int $nivel): void
+    {
+        $db = DB::connection('dynamic');
+        $db->getPdo()->sqliteCreateFunction('NOW', fn () => now()->format('Y-m-d H:i:s'));
+        if (! Schema::connection('dynamic')->hasTable('IDICAD')) {
+            Schema::connection('dynamic')->create('IDICAD', function (Blueprint $t) {
+                $t->integer('IDI3COD');
+                $t->string('CAD1COD');
+                $t->string('CADCDES')->nullable();
+            });
+        }
+        if (! Schema::connection('dynamic')->hasTable('ACCCFC')) {
+            Schema::connection('dynamic')->create('ACCCFC', fn (Blueprint $t) => $t->string('CFCCNOM'));
+        }
+        $db->table('ACCPAR')->update(['PARNAUN' => $nivel]);
+        VeolabAudit::reset();
+    }
+
     protected function prepararLaboratorioWeb(): void
     {
         config([

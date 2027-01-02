@@ -30,6 +30,7 @@ class VeolabAudit
     private static array $billing = [];
     private static array $reads = [];
     private static array $sessions = [];
+    private static array $valueLengths = [];
 
     /** Nivel de auditoría del laboratorio (ACCPAR.PARNAUN). */
     public static function level(): int
@@ -62,7 +63,33 @@ class VeolabAudit
     /** Olvida la configuración leída de cada BD (tests). */
     public static function reset(): void
     {
-        self::$levels = self::$billing = self::$reads = self::$sessions = [];
+        self::$levels = self::$billing = self::$reads = self::$sessions = self::$valueLengths = [];
+    }
+
+    /**
+     * Largo de AUDCVAM y AUDCVAA (SES_ObtenLongitudValorAuditoria): 255 si la auditoría vigente y la
+     * archivada están ampliadas; si no, 50. Al archivar se copian filas completas de una a otra.
+     */
+    public static function valueLength(): int
+    {
+        $db = DB::connection('dynamic');
+
+        return self::$valueLengths[$db->getDatabaseName()] ??= (function () use ($db) {
+            try {
+                $lengths = [];
+                foreach (['ACCAUD', 'ACAAUD'] as $table) {
+                    foreach ($db->getSchemaBuilder()->getColumns($table) as $column) {
+                        if (in_array(strtoupper($column['name']), ['AUDCVAM', 'AUDCVAA'], true)) {
+                            $lengths[] = preg_match('/\((\d+)\)/', (string) $column['type'], $m) ? (int) $m[1] : 0;
+                        }
+                    }
+                }
+
+                return count($lengths) === 4 && min($lengths) >= 255 ? 255 : 50;
+            } catch (\Exception) {
+                return 50;
+            }
+        })();
     }
 
     /** Registra un suceso si el nivel configurado lo requiere. */
@@ -77,8 +104,8 @@ class VeolabAudit
             'AUDCTAB' => mb_substr($table, 0, 6),
             'AUDCFIL' => mb_substr($row, 0, 50),
             'AUDCCAM' => mb_substr($field, 0, 13),
-            'AUDCVAM' => mb_substr((string) $new, 0, 50),
-            'AUDCVAA' => mb_substr((string) $old, 0, 50),
+            'AUDCVAM' => mb_substr((string) $new, 0, self::valueLength()),
+            'AUDCVAA' => mb_substr((string) $old, 0, self::valueLength()),
         ];
 
         DB::connection('dynamic')->table('ACCAUD')->insert($values + [

@@ -382,6 +382,7 @@ class PresupuestoController extends BaseController
         if ($data['_lineas'] !== null) {
             VeolabBillingLines::save($this->table, $budget, $data['_lineas']);
             if (! $data['_nuevo']) {
+                $this->auditOnlyLists($data, $keys);
                 VeolabAudit::record(VeolabAudit::MODIFICACION_CAMPO, $this->table, $row, 'FACLIP');
             }
         }

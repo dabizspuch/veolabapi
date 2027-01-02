@@ -279,7 +279,7 @@ class VeolabCollections
         });
         $row = VeolabCodes::format('LABRCG', (string) $cod, $del, $ser);
         // Mismo campo que anota FichaRecogida al cambiar la firma dibujada (rótulo CAM_LABRFI)
-        VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION_CAMPO, 'LABRCG', $row, 'LABRFI',
+        VeolabAudit::recordAs($actor, VeolabAudit::MODIFICACION, 'LABRCG', $row, 'LABRFI',
             $png === null ? '' : 'Imagen', '');
     }
 

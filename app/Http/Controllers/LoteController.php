@@ -117,6 +117,9 @@ class LoteController extends BaseController
     /** Tras crear/modificar: autodefinibles (LABLYA). */
     protected function updateAdditionalData(array $data, array $keys): array
     {
+        if (! $data['_nuevo'] && ! empty($data['_autodefinibles'])) {
+            $this->auditOnlyLists($data, $keys);
+        }
         VeolabCustomFields::save('LABLOT',
             [(string) $keys['delegacion'], (string) $keys['serie'], (string) $keys['codigo']],
             $data['_autodefinibles'] ?? [], $this->auditRow($keys), $data['_nuevo']);

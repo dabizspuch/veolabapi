@@ -425,6 +425,7 @@ class VeolabTienda
                 'TAR2DEL' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (string) $tarifa->TAR2DEL : null,
                 'TAR2COD' => (int) ($tarifa->TAR2COD ?? 0) > 0 ? (int) $tarifa->TAR2COD : null,
             ] + $fiscales);
+            VeolabAudit::recordAs('Tienda online', VeolabAudit::INSERCION, 'SINCLI', VeolabCodes::format('SINCLI', $codigo, $delegacion));
 
             return [$delegacion, $codigo];
         });
@@ -477,6 +478,7 @@ class VeolabTienda
                 'CLIBBAJ' => 'F',
                 'CLICOBS' => self::OBS_GENERICO,
             ]);
+            VeolabAudit::recordAs('Tienda online', VeolabAudit::INSERCION, 'SINCLI', VeolabCodes::format('SINCLI', $codigo, $delegacion));
 
             return [$delegacion, $codigo, true];
         });

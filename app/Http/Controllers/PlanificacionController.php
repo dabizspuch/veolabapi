@@ -549,6 +549,9 @@ class PlanificacionController extends BaseController
             VeolabPlanningDates::regenerate($del, $cod, $data['_fechas'], $data['_nueva']);
         }
 
+        if (! $data['_nueva'] && (isset($data['_fechas']) || ! empty($data['_autodefinibles']))) {
+            $this->auditOnlyLists($data, $keys);
+        }
         VeolabCustomFields::save('LABPLO', [$del, $cod], $data['_autodefinibles'] ?? [], $this->auditRow($keys), $data['_nueva']);
 
         if ($data['_agenda']) {

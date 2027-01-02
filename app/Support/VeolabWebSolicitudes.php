@@ -1831,7 +1831,7 @@ class VeolabWebSolicitudes
                 $donde()->update(self::sinVer());
             }
             if ($request !== null) {
-                VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION_CAMPO, 'LABSOL',
+                VeolabWebRegistro::suceso($request, VeolabAudit::MODIFICACION, 'LABSOL',
                     VeolabCodes::format('LABSOL', (string) $clave[2], $clave[0], $clave[1]), 'LABSOM', count($muestras).' muestras', $antes.' muestras');
             }
         });
@@ -1871,6 +1871,10 @@ class VeolabWebSolicitudes
             };
             self::donde($clave)->update(['SOLCNOI' => trim($notas.' '.$nota)] + self::sinVer() + ($resultado !== '' ? []
                 : ['SOLBPAG' => 'T'] + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => now()->format('Y-m-d H:i:s')] : [])));
+            if ($resultado === '') {
+                VeolabFacturaPedido::auditarPago('LABSOL', $clave, 'LABSOLSOLBPAG', true);
+                VeolabFacturaPedido::pago($clave, true);
+            }
             if ($resultado === '' && VeolabEsquema::tieneTabla('LABBON')) {
                 $meses = self::mesesBono();
                 $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update([
@@ -1894,6 +1898,10 @@ class VeolabWebSolicitudes
             }
             self::donde($clave)->update(['SOLBPAG' => 'F', 'SOLCNOI' => trim($s->SOLCNOI.' El pago de pruebas se ha anulado al pasar al entorno real: sin pagar.')]
                 + (VeolabEsquema::tieneColumna('LABSOL', 'SOLTPAG') ? ['SOLTPAG' => null] : []));
+            if (($s->SOLBPAG ?? '') === 'T') {
+                VeolabFacturaPedido::auditarPago('LABSOL', $clave, 'LABSOLSOLBPAG', false);
+            }
+            VeolabFacturaPedido::pago($clave, false);
             if (VeolabEsquema::tieneTabla('LABBON')) {
                 $db->table('LABBON')->where('DEL3COD', $clave[0])->where('BONCORI', 'T')->where('BONCPED', mb_substr($pedido, 0, 50))->update(['BONBPAG' => 'F']);
             }

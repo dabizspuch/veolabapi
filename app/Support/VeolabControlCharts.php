@@ -227,6 +227,33 @@ class VeolabControlCharts
         return $type;
     }
 
+    /**
+     * Número de resultados por defecto de una carta de ese tipo de sección: CONNNRM en microbiología
+     * (Veolab 3.2; 15 si está vacío, como LAB_NUMERO_RESULTADOS_MICRO) y CONNNUM en las demás. En las bases
+     * sin CONNNRM (anteriores a la 3.2), también CONNNUM en microbiología.
+     */
+    public static function defaultCount(string $section): int
+    {
+        $config = DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->first();
+
+        if ($section === 'M' && $config !== null && property_exists($config, 'CONNNRM')) {
+            return (int) $config->CONNNRM > 0 ? (int) $config->CONNNRM : 15;
+        }
+
+        return (int) ($config->CONNNUM ?? 0);
+    }
+
+    /**
+     * Número de resultados de la carta que sigue a otra llena: hereda el de la anterior, salvo que esta
+     * llevara CONNNUM; entonces toma el de su tipo de sección (LAB_NumeroResultadosSiguiente).
+     */
+    public static function nextCount(int $previous, string $section): int
+    {
+        $general = (int) DB::connection('dynamic')->table('LABCON')->where('CON1COD', 1)->value('CONNNUM');
+
+        return $previous <= 0 || $previous === $general ? self::defaultCount($section) : $previous;
+    }
+
     /** Técnicas de la carta [[del, cod], ...] en el orden de LABCYT. */
     public static function techniques(string $del, int $cod): array
     {
@@ -361,7 +388,7 @@ class VeolabControlCharts
      * Graba un resultado de control de la operación en la carta de la técnica
      * (AcumulaGrabarControl). Sin carta no hace nada. Con la carta llena
      * (CDCNNUM resultados) abre una nueva con las mismas técnicas y matriz, el
-     * promedio y la desviación recalculados y CONNNUM resultados, y cierra la
+     * promedio y la desviación recalculados y nextCount() resultados, y cierra la
      * anterior. Acumula en $events las cartas con error, aviso y nuevas.
      * Devuelve false si la técnica no tiene carta del tipo y número (el valor no va a ninguna).
      */
@@ -394,6 +421,9 @@ class VeolabControlCharts
             $now = (string) $db->selectOne('SELECT NOW() AS n')->n;
             $newCod = self::nextCode($sessionDel);
             $techniques = self::techniques($chartDel, $chartCod);
+            // Veolab 2 abre siempre con el general; Veolab 3 conserva el de la anterior o toma el de su tipo.
+            $count = VeolabVersion::isV3() ? self::nextCount((int) $chart->CDCNNUM, $section) : self::defaultCount('');
+            $sample = VeolabVersion::isV3() ? $count : (int) $chart->CDCNNUM;
             if ($limits === 'F') {
                 // Fijos: los de la carta anterior (p. ej. de la validación del método).
                 [$average, $deviation] = [(float) $chart->CDCNPRO, (float) $chart->CDCNDES];
@@ -402,7 +432,7 @@ class VeolabControlCharts
                 $average = (float) $chart->CDCNPRO;
                 $deviation = self::percentDeviation($average, $percent);
             } else {
-                [$average, $deviation] = self::averageDeviation($type, $section, (int) $chart->CDCNNUM, $techniques, $number, $evalType === self::BLANCO, $chartDel);
+                [$average, $deviation] = self::averageDeviation($type, $section, $sample, $techniques, $number, $evalType === self::BLANCO, $chartDel);
             }
             $incidence = self::incidence($evalType, $section, $average, $deviation, [$value], $rules);
 
@@ -416,7 +446,7 @@ class VeolabControlCharts
                 'CDCCTIP' => $type,
                 'CDCCEST' => $incidence !== '' ? $incidence : 'N',
                 'CDCDCRE' => $now,
-                'CDCNNUM' => (int) $db->table('LABCON')->where('CON1COD', 1)->value('CONNNUM'),
+                'CDCNNUM' => $count,
                 'CDCNPRO' => $average,
                 'CDCNDES' => $deviation,
                 'MAT2DEL' => (string) ($chart->MAT2DEL ?? ''),
@@ -426,9 +456,6 @@ class VeolabControlCharts
                 // La carta nueva sigue la serie de la anterior: mismo número, nombre, nº de resultados y criterios.
                 $newChart['CDCNCAR'] = self::chartNumber($chart->CDCNCAR ?? null);
                 $newChart['CDCCNOM'] = $chart->CDCCNOM ?? null;
-                if ((int) $chart->CDCNNUM > 0) {
-                    $newChart['CDCNNUM'] = (int) $chart->CDCNNUM;
-                }
                 $newChart['CDCCREG'] = $rules;
                 $newChart['CDCCLIM'] = $limits;
                 $newChart['CDCNPLC'] = $percent > 0 ? $percent : null;

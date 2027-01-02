@@ -153,7 +153,8 @@ class CartaControlController extends BaseController
             $data['tipo'] ??= VeolabControlCharts::EXACTITUD;
             $data['estado'] ??= 'N';
             $data['fecha_creacion'] ??= (string) $db->selectOne('SELECT NOW() AS n')->n;
-            $data['numero_resultados'] ??= (int) $db->table('LABCON')->where('CON1COD', 1)->value('CONNNUM');
+            $data['numero_resultados'] ??= VeolabControlCharts::defaultCount(VeolabControlCharts::sectionType(array_map(
+                fn ($t) => [(string) ($t['tecnica_delegacion'] ?? ''), (string) $t['tecnica_codigo']], $data['tecnicas'] ?? [])));
             $data['promedio'] ??= 0;
             $data['desviacion'] ??= 0;
             if (VeolabVersion::isV3()) {

@@ -235,7 +235,7 @@ class VeolabMuestreoAcreditado
         }
         $db = DB::connection('dynamic');
         $f = $db->table('LABOPE')->where('DEL3COD', $op[0])->where('OPE1SER', $op[1])->where('OPE1COD', $op[2])
-            ->first(['TEM2DEL', 'TEM2COD', 'OPECPMU', 'OPEDPMU']);
+            ->first(['TEM2DEL', 'TEM2COD', 'OPECPMU', 'OPEDPMU', 'OPETREC']);
         if ($f === null || trim((string) $f->TEM2COD) === '') {
             return null;
         }
@@ -247,7 +247,8 @@ class VeolabMuestreoAcreditado
             'nombre' => $nombre ?: $metodo,
             // Sin metodología, la copia es el propio nombre
             'metodo' => $metodo === '' || $metodo === $nombre ? null : $metodo,
-            'acreditado' => $f->OPEDPMU !== null,
+            // Una acreditación posterior a la toma no cuenta (el escritorio guarda la fecha sin compararla)
+            'acreditado' => $f->OPEDPMU !== null && ($f->OPETREC === null || substr((string) $f->OPEDPMU, 0, 10) <= substr((string) $f->OPETREC, 0, 10)),
         ];
     }
 

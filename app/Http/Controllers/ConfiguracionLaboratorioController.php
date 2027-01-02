@@ -42,6 +42,7 @@ class ConfiguracionLaboratorioController extends BaseController
         'notificar_ensayos_aptitud'           => VeolabVersion::V3,
         'motivo_rechazo_firmas'               => VeolabVersion::V3,
         'url_qr'                              => VeolabVersion::V3,
+        'cartas_control_resultados_micro'     => '3.2',
     ];
 
     protected array $mapping = [
@@ -127,6 +128,7 @@ class ConfiguracionLaboratorioController extends BaseController
 
         // Cartas de control
         'cartas_control_resultados'           => 'CONNNUM',
+        'cartas_control_resultados_micro'     => 'CONNNRM',   // 3.2: microbiológicas; las demás, CONNNUM
         'cartas_control_tandas'               => 'CONBTAC',
         'cartas_control_avisos'               => 'CONBCAA',
         'cartas_control_errores'              => 'CONBCAE',

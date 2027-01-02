@@ -1205,7 +1205,8 @@ class DocumentoController extends BaseController
 
             $update = ['FATTMOD' => DB::raw('NOW()'), 'FATNTAM' => $size];
 
-            if ($dual && (int) $row->VER2DUA > 0) {
+            // Nunca la principal: pasa a ser la dual
+            if ($dual && (int) $row->VER2DUA > 0 && (int) $row->VER2DUA !== $current) {
                 VeolabDocuments::deleteBlocks($delegation, $code, (int) $row->VER2DUA);
                 $db->table('DOCVER')->where('DEL3COD', $delegation)->where('FAT3COD', $code)
                     ->where('VER1COD', (int) $row->VER2DUA)->delete();

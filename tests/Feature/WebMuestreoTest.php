@@ -1521,6 +1521,12 @@ class WebMuestreoTest extends TestCase
         // Si el PNT cambia después, la muestra conserva la edición con la que se tomó
         $db->table('LABTEC')->where('TEC1COD', 'MUE1')->update(['TECCMET' => 'PNT-01 rev. 4']);
         $this->assertSame('PNT-01 rev. 3', $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('procedimiento.metodo'));
+
+        // Una acreditación posterior a la toma (la puede guardar el escritorio) no cuenta; la del mismo día, sí
+        foreach (['2026-12-10 00:00:00' => false, '2026-12-09 00:00:00' => true] as $acreditacion => $esperado) {
+            $db->table('LABOPE')->where('OPE1COD', 99)->update(['OPETREC' => '2026-12-09 10:20:00', 'OPEDPMU' => $acreditacion]);
+            $this->assertSame($esperado, $this->web()->getJson("/api/web/muestreo/muestras/{$muestra}/toma")->json('procedimiento.acreditado'));
+        }
     }
 
     public function test_sin_procedimiento_elegido_no_se_pone_el_propuesto(): void

@@ -1032,6 +1032,9 @@ class FacturaController extends BaseController
         $db = DB::connection('dynamic');
         $invoice = [(string) $keys['delegacion'], (string) $keys['serie'], (int) $keys['codigo']];
         $row = $this->auditRow($keys);
+        if (! $data['_nuevo'] && ($data['_lineas'] !== null || $data['_operaciones'] !== null)) {
+            $this->auditOnlyLists($data, $keys);
+        }
 
         if ($data['_lineas'] !== null) {
             VeolabBillingLines::save($this->table, $invoice, $data['_lineas']);

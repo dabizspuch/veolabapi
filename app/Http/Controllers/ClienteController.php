@@ -19,6 +19,11 @@ class ClienteController extends BaseController
     protected ?string $inactiveField = 'CLIBBAJ';
     protected array $searchFields = ['CLICNOM', 'CLICRAS'];
 
+    // Aviso al registrar (SINCLI.CLICAVI): nota interna que Veolab muestra al elegir el cliente en una operación
+    protected array $since = [
+        'aviso_registro' => '3.2',
+    ];
+
     protected bool $generatesCode = true;
     protected string $codeKey = 'codigo';
     protected ?string $delegationKey = 'delegacion';
@@ -107,6 +112,7 @@ class ClienteController extends BaseController
         'informacion_adicional'         => 'CLICADI',
         'otros_datos'                   => 'CLICOTD',
         'proyecto'                      => 'CLICPRO',
+        'aviso_registro'                => 'CLICAVI',
         'tarifa_delegacion'             => 'TAR2DEL',
         'tarifa_codigo'                 => 'TAR2COD',
         'cliente_igeo'                  => 'CLICIGC',
@@ -190,6 +196,7 @@ class ClienteController extends BaseController
             'informacion_adicional'         => 'nullable|string|max:255',
             'otros_datos'                   => 'nullable|string|max:255',
             'proyecto'                      => 'nullable|string|max:255',
+            'aviso_registro'                => 'nullable|string|max:255',
             'tarifa_delegacion'             => 'nullable|string|max:10',
             'tarifa_codigo'                 => 'nullable|integer',
             'cliente_igeo'                  => 'nullable|string|max:20',

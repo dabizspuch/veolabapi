@@ -20,6 +20,11 @@ use Illuminate\Support\Facades\DB;
  *    que se añaden, como hace la ficha al seleccionarlas.
  *  - Con LABCON.CONBBTD no se graba si alguna técnica de las operaciones
  *    está bloqueada (operación interna abierta con dictamen no satisfactorio).
+ *  - Laboratorio externo (LABORD.PRO2DEL/PRO2COD, Veolab 3.2): una orden para
+ *    un laboratorio subcontratado en vez de para el personal propio. Tiene que
+ *    ser un proveedor marcado como laboratorio subcontratado (SINPRO.PROBLAS).
+ *    Veolab acota con él la exportación de la orden a los parámetros
+ *    subcontratados a ese laboratorio.
  *  - Borrado (Ordenes.Borrar): renumera las operaciones, borra operaciones y
  *    personal de la orden y envía los documentos a la papelera.
  */
@@ -41,8 +46,15 @@ class OrdenController extends BaseController
     protected ?string $seriesKey = 'serie';
 
     protected array $foreignKeys = [
-        'departamento' => 'int',
-        'tecnica'      => 'string',
+        'departamento'        => 'int',
+        'tecnica'             => 'string',
+        'laboratorio_externo' => 'string',
+    ];
+
+    // Laboratorio externo de la orden (LABORD.PRO2DEL/PRO2COD)
+    protected array $since = [
+        'laboratorio_externo_delegacion' => '3.2',
+        'laboratorio_externo_codigo'     => '3.2',
     ];
 
     protected array $mapping = [
@@ -56,6 +68,8 @@ class OrdenController extends BaseController
         'departamento_codigo'     => 'DEP2COD',
         'tecnica_delegacion'      => 'TEC2DEL',
         'tecnica_codigo'          => 'TEC2COD',
+        'laboratorio_externo_delegacion' => 'PRO2DEL',
+        'laboratorio_externo_codigo'     => 'PRO2COD',
     ];
 
     /**
@@ -75,6 +89,8 @@ class OrdenController extends BaseController
             'departamento_codigo'      => 'nullable|integer',
             'tecnica_delegacion'       => 'nullable|string|max:10',
             'tecnica_codigo'           => 'nullable|string|max:30',
+            'laboratorio_externo_delegacion' => 'nullable|string|max:10',
+            'laboratorio_externo_codigo'     => 'nullable|string|max:15',
             'operaciones'              => 'sometimes|array|min:1',
             'operaciones.*.delegacion' => 'nullable|string|max:10',
             'operaciones.*.serie'      => 'nullable|string|max:10',
@@ -88,6 +104,20 @@ class OrdenController extends BaseController
     protected function validateRelationships(array $data): void
     {
         $this->checkReferences($data);
+
+        // Laboratorio externo: un proveedor marcado como laboratorio subcontratado.
+        if (isset($this->mapping['laboratorio_externo_codigo']) && ! empty($data['laboratorio_externo_codigo'])) {
+            $lab = DB::connection('dynamic')->table('SINPRO')
+                ->where('DEL3COD', (string) ($data['laboratorio_externo_delegacion'] ?? ''))
+                ->where('PRO1COD', (string) $data['laboratorio_externo_codigo'])
+                ->first(['PROBLAS']);
+            if ($lab === null) {
+                throw new BusinessRuleException('El laboratorio externo no existe');
+            }
+            if ($lab->PROBLAS !== 'T') {
+                throw new BusinessRuleException('El proveedor indicado no está marcado como laboratorio subcontratado');
+            }
+        }
 
         foreach ($data['operaciones'] ?? [] as $operation) {
             [$del, $ser, $cod] = self::operationKey($operation);
@@ -186,6 +216,9 @@ class OrdenController extends BaseController
         $order = [(string) $keys['delegacion'], (string) $keys['serie'], (int) $keys['codigo']];
         $isNew = $data['_nueva'];
         $added = [];
+        if (! $isNew && (isset($data['_operaciones']) || isset($data['_personal']))) {
+            $this->auditOnlyLists($data, $keys);
+        }
 
         if (isset($data['_operaciones'])) {
             $previous = $isNew ? [] : $this->storedOperations($keys);

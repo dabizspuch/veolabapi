@@ -190,9 +190,23 @@ class DocumentoVersionController extends BaseController
             return $data;
         }
 
-        DB::connection('dynamic')->table('DOCFAT')
-            ->where('DEL3COD', (string) $keys['delegacion'])->where('FAT1COD', $keys['documento'])
-            ->update(['VER2COD' => (int) $keys['codigo']]);
+        $db = DB::connection('dynamic');
+        $version = (int) $keys['codigo'];
+        $filter = ['DEL3COD' => (string) $keys['delegacion'], 'FAT1COD' => $keys['documento']];
+        $document = $db->table('DOCFAT')->where($filter)->lockForUpdate()->first(['VER2COD', 'VER2DUA']);
+        $update = ['VER2COD' => $version, 'FATTMOD' => DB::raw('NOW()')];
+
+        // Si se restablece la copia dual, la principal de ahora pasa a ser la dual: con las dos
+        // iguales, el siguiente guardado borraba lo restablecido
+        if ($document && (int) $document->VER2DUA === $version) {
+            $update['VER2DUA'] = (int) $document->VER2COD === $version ? 0 : (int) $document->VER2COD;
+        }
+        $size = (int) $db->table('DOCVER')->where('DEL3COD', (string) $keys['delegacion'])
+            ->where('FAT3COD', $keys['documento'])->where('VER1COD', $version)->value('VERNTAM');
+        if ($size > 0) {
+            $update['FATNTAM'] = $size;
+        }
+        $db->table('DOCFAT')->where($filter)->update($update);
 
         VeolabAudit::record(VeolabAudit::MODIFICACION, 'DOCVER', $this->auditRow($keys));
 

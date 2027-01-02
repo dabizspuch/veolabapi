@@ -391,7 +391,8 @@ GET  /api/v2/documentos/contenido?delegacion=&codigo=[&version=][&inline=T]
   (`PARBDUA`), versión nueva borrando la dual anterior; si no, se sobrescribe.
   No se admite en documentos de solo lectura ni en la papelera.
 - `PUT /documentos/versiones` con `es_actual=T` restablece una versión; la
-  actual no se puede borrar.
+  actual no se puede borrar. Si es la copia dual, la
+  principal de antes pasa a ser la dual.
 
 **Almacenamiento.** Trozos de 65534 bytes (`DBS_MAX_BUFFER_BLOB`) ordenados por
 `BLO1COD`, del contador `ACCCLT 'DOCBLO'` de la delegación, reservando de una
@@ -949,7 +950,7 @@ licenciado, las escrituras dan `422`.
 | `tipo` | `E` exactitud (columnas de control `CORBCON`), `P` precisión (`CORBCOP`). Por defecto `E`. |
 | `estado` | `N` normal, `A` aviso, `E` error, `C` corregida. Por defecto `N`. |
 | `fecha_creacion`, `fecha_cierre` | Por defecto, creada ahora; se cierra al abrirse la siguiente. |
-| `numero_resultados` | Resultados que admite; por defecto `LABCON.CONNNUM`. |
+| `numero_resultados` | Resultados que admite; por defecto `LABCON.CONNNUM` o, en las microbiológicas (sección de tipo `M`), `LABCON.CONNNRM` (3.2). |
 | `promedio`, `desviacion` | Base de los límites. `calcular_promedio: "T"` los calcula (botón de la ficha). |
 | `matriz_*`, `observaciones` | |
 | `tecnicas` | `[{tecnica_delegacion, tecnica_codigo}]`; en escritura sustituye la lista. |
@@ -973,7 +974,8 @@ licenciado, las escrituras dan `422`.
   modificado (no vacío ni `N/A`) va a la carta del tipo de su técnica: la que ya tiene un
   resultado de la operación o, si no, la última de la delegación de la sesión. Con la carta
   llena se abre una nueva (mismas técnicas y matriz, promedio y desviación recalculados,
-  `CONNNUM` resultados) y se cierra la anterior. La incidencia sube el estado de la carta
+  y los resultados de la anterior, o los de su tipo de sección si llevaba `CONNNUM`)
+  y se cierra la anterior. La incidencia sube el estado de la carta
   (nunca baja de error). Una técnica con la carta en error **no se puede grabar** en ninguna
   operación hasta corregirla.
 - **Notificaciones** (módulo COM, `CONBCAE`/`CONBCAA`/`CONBCAN`): errores y cartas nuevas a los
