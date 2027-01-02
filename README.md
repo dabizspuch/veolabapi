@@ -427,7 +427,9 @@ del portal antiguo. Solo consulta, con las reglas del Explorador de documentos d
 - El **especial 3 de `DOC_EXP`** ve todas las carpetas y la versión principal de todo.
 - **Clientes:** no ven los documentos vinculados a fichas de otro cliente (su ficha, operaciones,
   informes sin los históricos, facturas, contratos y presupuestos tienen que ser suyos o de sus
-  subclientes). El personal y los «otros» ven todo lo de sus carpetas.
+  subclientes), ni lo que no verían en su apartado: informes no visibles (`INFBVIS`), sustituidos o
+  de operaciones anuladas o fuera de los estados del perfil, presupuestos sin enviar o archivados y
+  facturas en borrador. El personal y los «otros» ven todo lo de sus carpetas.
 - **Controlados** (módulo Calidad, `DCT_VersionAAbrir`): con otra edición en curso, quien solo
   consulta recibe la aprobada; quien lo elabora, puede aprobar (especial 1 de `DOC_CTL`) o tiene el
   especial 3 de `DOC_EXP`, la principal. Uno nunca aprobado (borrador) sale con su versión

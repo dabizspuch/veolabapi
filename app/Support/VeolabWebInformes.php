@@ -1258,7 +1258,7 @@ class VeolabWebInformes
     }
 
     /** Estados que el usuario puede ver [desde, hasta], de 0 a 7. */
-    private static function rangoEstados(array $ctx): array
+    public static function rangoEstados(array $ctx): array
     {
         $desde = $ctx['estado_desde'] > 0 ? $ctx['estado_desde'] : 0;
         $hasta = $ctx['estado_hasta'] > 0 ? min($ctx['estado_hasta'], 7) : 7;

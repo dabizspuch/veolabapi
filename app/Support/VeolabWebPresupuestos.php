@@ -37,6 +37,9 @@ class VeolabWebPresupuestos
 {
     public const POR_PAGINA = 25;
 
+    /** Estados que se ven en la web: enviados o ya respondidos (PRECEST) */
+    public const ESTADOS = ['E', 'A', 'V', 'R', 'C'];
+
     /** Servicios de cada presupuesto en el listado (la web los muestra en una línea, cortada) */
     private const MAX_SERVICIOS = 12;
 
@@ -104,7 +107,7 @@ class VeolabWebPresupuestos
     private static function presupuestos(array $ctx): Builder
     {
         $q = DB::connection('dynamic')->table('FACPRE as PRE')
-            ->whereIn('PRE.PRECEST', ['E', 'A', 'V', 'R', 'C'])
+            ->whereIn('PRE.PRECEST', self::ESTADOS)
             ->where(fn ($w) => $w->whereNull('PRE.PREBARC')->orWhere('PRE.PREBARC', '<>', 'T'));
 
         if ($ctx['clientes'] !== null) {

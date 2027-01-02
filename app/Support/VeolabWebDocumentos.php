@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\DB;
  *  - El especial 3 de DOC_EXP ve todas las carpetas y la versión principal de todo.
  *  - Un cliente no ve los documentos vinculados a fichas de otro cliente: su ficha, operaciones,
  *    informes (sin los históricos), facturas, contratos y presupuestos tienen que ser suyos (o de
- *    sus subclientes, como en el resto de Veolab Web).
+ *    sus subclientes, como en el resto de Veolab Web), y los mismos que ve en esos apartados: ni
+ *    informes no visibles o sustituidos, ni presupuestos sin enviar o archivados, ni facturas en borrador.
  *  - Documentos controlados (módulo Calidad), DCT_VersionAAbrir: quien solo consulta ve la edición
  *    aprobada; quien lo elabora, puede aprobar o ve todas las versiones, la principal; uno nunca
  *    aprobado (borrador), la principal para todos. Los obsoletos no salen.
@@ -117,11 +118,19 @@ class VeolabWebDocumentos
         $especial = fn (string $fun, int $n) => VeolabPermissions::access((int) ($permisos[$fun] ?? 0)) !== null
             && ((int) $permisos[$fun] & (VeolabPermissions::ESPECIAL1 << ($n - 1))) !== 0;
         $empleado = (int) ($usuario->EMP2COD ?? 0);
+        $estados = $cliente === null ? null : $db->table('ACCPER')->where('DEL3COD', $perfil[0])->where('PER1COD', $perfil[1])
+            ->first(['PERNESD', 'PERNESH']);
 
         return [
             'tipo'       => $tipo,
             'clientes'   => $cliente === null ? null : VeolabWebInformes::conSubclientes($cliente),
             'perfil'     => $perfil,
+            // Estados de operación que ve en Informes (PERNESD/PERNESH y especial 6 de LAB_INF)
+            'estados'    => VeolabWebInformes::rangoEstados([
+                'estado_desde' => (int) ($estados->PERNESD ?? 0),
+                'estado_hasta' => (int) ($estados->PERNESH ?? 0),
+                'especiales'   => (int) ($permisos['LAB_INF'] ?? 0),
+            ]),
             'funciones'  => array_keys(array_filter($permisos, fn ($v) => VeolabPermissions::access((int) $v) !== null)),
             'delegacion' => (string) $usuario->DEL3COD,
             // Especial 3 de DOC_EXP: todas las carpetas y todas las versiones (DOC_VerTodasCarpetas)
@@ -504,14 +513,30 @@ class VeolabWebDocumentos
         $q->where(fn ($w) => $vacio($w, 'OPE2COD')->orWhereExists(fn ($e) => $e->from('LABOPE')
             ->whereColumn('LABOPE.DEL3COD', 'DOCFAT.DEL3COD')->whereColumn('LABOPE.OPE1SER', 'DOCFAT.OPE2SER')
             ->whereColumn('LABOPE.OPE1COD', 'DOCFAT.OPE2COD')->where(fn ($w2) => $deCliente($w2, 'LABOPE'))));
-        // Sus informes (sin los enlaces históricos)
+        // Sus informes: los que ve en Informes (visibles, sin sustituir ni enlaces históricos, y con alguna
+        // operación suya sin anular y en los estados de su perfil)
+        [$desde, $hasta] = $ctx['estados'];
         $q->where(fn ($w) => $vacio($w, 'INF2COD')->orWhereExists(fn ($e) => $e->from('LABIYO')
             ->join('LABOPE', fn ($j) => $j->on('LABOPE.DEL3COD', '=', 'LABIYO.OPE3DEL')
                 ->on('LABOPE.OPE1SER', '=', 'LABIYO.OPE3SER')->on('LABOPE.OPE1COD', '=', 'LABIYO.OPE3COD'))
+            ->join('LABINF', fn ($j) => $j->on('LABINF.DEL3COD', '=', 'LABIYO.INF3DEL')
+                ->on('LABINF.INF1SER', '=', 'LABIYO.INF3SER')->on('LABINF.INF1COD', '=', 'LABIYO.INF3COD'))
             ->whereColumn('LABIYO.INF3DEL', 'DOCFAT.DEL3COD')->whereColumn('LABIYO.INF3SER', 'DOCFAT.INF2SER')
             ->whereColumn('LABIYO.INF3COD', 'DOCFAT.INF2COD')
             ->where(fn ($h) => $h->whereNull('LABIYO.IYOBHIS')->orWhere('LABIYO.IYOBHIS', '<>', 'T'))
+            ->where('LABINF.INFBVIS', 'T')
+            ->where(fn ($h) => $h->whereNull('LABINF.INFBSUS')->orWhere('LABINF.INFBSUS', '<>', 'T'))
+            ->where(fn ($h) => $h->whereNull('LABOPE.OPEBANU')->orWhere('LABOPE.OPEBANU', '<>', 'T'))
+            ->when($desde > 0, fn ($h) => $h->where('LABOPE.OPENEST', '>=', $desde))
+            ->when($hasta < 7, fn ($h) => $h->where('LABOPE.OPENEST', '<=', $hasta))
             ->where(fn ($w2) => $deCliente($w2, 'LABOPE'))));
+        // Lo que no ve en Facturas y Presupuestos tampoco sale aquí: facturas en borrador y presupuestos sin
+        // enviar o archivados
+        $publicado = [
+            'FAC' => fn ($w) => $w->where(fn ($b) => $b->whereNull('FACFAC.FACBBOR')->orWhere('FACFAC.FACBBOR', '<>', 'T')),
+            'PRE' => fn ($w) => $w->whereIn('FACPRE.PRECEST', VeolabWebPresupuestos::ESTADOS)
+                ->where(fn ($b) => $b->whereNull('FACPRE.PREBARC')->orWhere('FACPRE.PREBARC', '<>', 'T')),
+        ];
         // Sus facturas, contratos y presupuestos, y sus solicitudes y recogidas (el Explorador de Veolab 3
         // no filtra estas dos, pero allí no entran clientes; en bases sin esos enlaces, nada que filtrar)
         foreach ([['FACFAC', 'FAC'], ['FACCON', 'CON'], ['FACPRE', 'PRE'], ['LABSOL', 'SOL'], ['LABRCG', 'RCG']] as [$tabla, $p]) {
@@ -520,7 +545,8 @@ class VeolabWebDocumentos
             }
             $q->where(fn ($w) => $vacio($w, "{$p}2COD")->orWhereExists(fn ($e) => $e->from($tabla)
                 ->whereColumn("{$tabla}.DEL3COD", 'DOCFAT.DEL3COD')->whereColumn("{$tabla}.{$p}1SER", "DOCFAT.{$p}2SER")
-                ->whereColumn("{$tabla}.{$p}1COD", "DOCFAT.{$p}2COD")->where(fn ($w2) => $deCliente($w2, $tabla))));
+                ->whereColumn("{$tabla}.{$p}1COD", "DOCFAT.{$p}2COD")->where(fn ($w2) => $deCliente($w2, $tabla))
+                ->when(isset($publicado[$p]), fn ($w2) => $publicado[$p]($w2))));
         }
 
         return $q;

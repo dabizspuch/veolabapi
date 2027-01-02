@@ -58,6 +58,7 @@ class WebDocumentosTest extends TestCase
     private function crearTablasDocumentos(): void
     {
         $tablas = [
+            'ACCPER' => ['s' => ['DEL3COD'], 'i' => ['PER1COD', 'PERNESD', 'PERNESH']],
             'DOCDIR' => ['s' => ['DEL3COD', 'DIRCNOM', 'DIRCDES', 'DIRCTAB', 'DIRCCOM', 'DIR2DEL', 'DIRBCON'], 'i' => ['DIR1COD', 'DIR2COD']],
             'DOCDYP' => ['s' => ['DIR3DEL', 'PER3DEL'], 'i' => ['DIR3COD', 'PER3COD']],
             'DOCFAT' => [
@@ -69,11 +70,12 @@ class WebDocumentosTest extends TestCase
             'DOCVER' => ['s' => ['DEL3COD', 'VERCEDI', 'VERBZIP'], 'i' => ['FAT3COD', 'VER1COD', 'VERNTAM'], 'd' => ['VERTEMI', 'VERDEDI', 'VERDAPR']],
             'DOCBLO' => ['s' => ['DEL3COD', 'BLOLCON'], 'i' => ['BLO1COD', 'FAT3COD', 'VER3COD', 'BLONTAM']],
             'DOCLEC' => ['s' => ['DEL3COD'], 'i' => ['FAT3COD']],
-            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'CLI2DEL', 'CLI2COD'], 'i' => ['OPE1COD']],
+            'LABOPE' => ['s' => ['DEL3COD', 'OPE1SER', 'CLI2DEL', 'CLI2COD', 'OPEBANU'], 'i' => ['OPE1COD', 'OPENEST']],
+            'LABINF' => ['s' => ['DEL3COD', 'INF1SER', 'INFBVIS', 'INFBSUS'], 'i' => ['INF1COD']],
             'LABIYO' => ['s' => ['INF3DEL', 'INF3SER', 'OPE3DEL', 'OPE3SER', 'IYOBHIS'], 'i' => ['INF3COD', 'OPE3COD']],
-            'FACFAC' => ['s' => ['DEL3COD', 'FAC1SER', 'CLI2DEL', 'CLI2COD'], 'i' => ['FAC1COD']],
+            'FACFAC' => ['s' => ['DEL3COD', 'FAC1SER', 'CLI2DEL', 'CLI2COD', 'FACBBOR'], 'i' => ['FAC1COD']],
             'FACCON' => ['s' => ['DEL3COD', 'CON1SER', 'CLI2DEL', 'CLI2COD'], 'i' => ['CON1COD']],
-            'FACPRE' => ['s' => ['DEL3COD', 'PRE1SER', 'CLI2DEL', 'CLI2COD'], 'i' => ['PRE1COD']],
+            'FACPRE' => ['s' => ['DEL3COD', 'PRE1SER', 'CLI2DEL', 'CLI2COD', 'PRECEST', 'PREBARC'], 'i' => ['PRE1COD']],
             'SINCLI' => ['s' => ['DEL3COD', 'CLI1COD', 'CLICNOM', 'CLI2DEL', 'CLI2COD'], 'i' => []],
         ];
         foreach ($tablas as $tabla => $tipos) {
@@ -116,6 +118,7 @@ class WebDocumentosTest extends TestCase
             $carpeta(108, 'Delegación 2', 'C', 0, 'ZZZDIR', 'D2'),
             $carpeta(109, 'Sin compartir', null),
         ]);
+        $db->table('ACCPER')->insert(['DEL3COD' => '', 'PER1COD' => 5]);
         $db->table('DOCDYP')->insert([
             ['DIR3DEL' => '', 'DIR3COD' => 104, 'PER3DEL' => '', 'PER3COD' => 5],
             ['DIR3DEL' => '', 'DIR3COD' => 105, 'PER3DEL' => '', 'PER3COD' => 9],
@@ -240,6 +243,54 @@ class WebDocumentosTest extends TestCase
         // Aunque FATCEST diga borrador: con edición aprobada, Veolab 3 abre la aprobada (DCT_VersionAAbrir)
         DB::connection('dynamic')->table('DOCFAT')->where('FAT1COD', 2)->update(['FATCEST' => 'B']);
         $this->assertSame('aprobada', $this->web()->get('/api/web/documentos/'.$this->id('', 2).'/contenido')->assertOk()->streamedContent());
+    }
+
+    public function test_el_cliente_no_ve_documentos_de_lo_que_no_ve_en_su_apartado(): void
+    {
+        $db = DB::connection('dynamic');
+        $doc = fn (int $cod, string $nombre, array $enlace) => $enlace + ['DEL3COD' => '', 'FAT1COD' => $cod, 'FATCNOM' => $nombre,
+            'FATCTIP' => 'pdf', 'FATCDES' => '', 'FATBZIP' => 'F', 'FATNTAM' => 1, 'VER2COD' => 1, 'DIR2DEL' => '', 'DIR2COD' => 102];
+
+        // Operaciones del cliente: 11 y 12 finalizadas, 13 anulada, 14 iniciada
+        foreach ([11 => [null, 5], 12 => [null, 5], 13 => ['T', 5], 14 => [null, 3]] as $ope => [$anulada, $estado]) {
+            $db->table('LABOPE')->insert(['DEL3COD' => '', 'OPE1SER' => 'A', 'OPE1COD' => $ope, 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
+                'OPEBANU' => $anulada, 'OPENEST' => $estado]);
+        }
+        // [informe, operación, visible, sustituido]
+        foreach ([[21, 11, 'T', null], [22, 11, 'F', null], [23, 11, null, null], [24, 12, 'T', 'T'], [25, 13, 'T', null], [26, 14, 'T', null]] as [$inf, $ope, $vis, $sus]) {
+            $db->table('LABINF')->insert(['DEL3COD' => '', 'INF1SER' => 'I', 'INF1COD' => $inf, 'INFBVIS' => $vis, 'INFBSUS' => $sus]);
+            $db->table('LABIYO')->insert(['INF3DEL' => '', 'INF3SER' => 'I', 'INF3COD' => $inf, 'OPE3DEL' => '', 'OPE3SER' => 'A', 'OPE3COD' => $ope]);
+            $db->table('DOCFAT')->insert($doc(200 + $inf, "Informe $inf", ['INF2SER' => 'I', 'INF2COD' => $inf]));
+        }
+        foreach ([[31, 'E', null], [32, 'P', null], [33, 'A', 'T']] as [$pre, $estado, $archivado]) {
+            $db->table('FACPRE')->insert(['DEL3COD' => '', 'PRE1SER' => 'P', 'PRE1COD' => $pre, 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
+                'PRECEST' => $estado, 'PREBARC' => $archivado]);
+            $db->table('DOCFAT')->insert($doc(200 + $pre, "Presupuesto $pre", ['PRE2SER' => 'P', 'PRE2COD' => $pre]));
+        }
+        foreach ([41 => null, 42 => 'T'] as $fac => $borrador) {
+            $db->table('FACFAC')->insert(['DEL3COD' => '', 'FAC1SER' => 'F', 'FAC1COD' => $fac, 'CLI2DEL' => '', 'CLI2COD' => 'C00001',
+                'FACBBOR' => $borrador]);
+            $db->table('DOCFAT')->insert($doc(200 + $fac, "Factura $fac", ['FAC2SER' => 'F', 'FAC2COD' => $fac]));
+        }
+
+        $carpeta = '?carpeta='.$this->id('', 102);
+        $fijos = ['Guía de muestreo.pdf', 'Guía.html'];
+        $esperados = fn (array $mas) => collect([...$fijos, ...$mas])->sort()->values()->all();
+        $ven = fn () => collect($this->nombres($carpeta))->sort()->values()->all();
+
+        $this->assertSame($esperados(['Factura 41.pdf', 'Informe 21.pdf', 'Informe 26.pdf', 'Presupuesto 31.pdf']), $ven());
+        // Tampoco por su dirección
+        foreach ([222, 224, 225, 232, 233, 242] as $oculto) {
+            $this->web()->get('/api/web/documentos/'.$this->id('', $oculto).'/contenido')->assertNotFound();
+        }
+
+        // Estados del perfil: la operación iniciada queda fuera
+        $db->table('ACCPER')->where('PER1COD', 5)->update(['PERNESD' => 4]);
+        $this->assertSame($esperados(['Factura 41.pdf', 'Informe 21.pdf', 'Presupuesto 31.pdf']), $ven());
+
+        // El personal los ve todos
+        $this->entrarComoTecnico();
+        $this->assertCount(2 + 6 + 3 + 2, $this->nombres($carpeta));
     }
 
     public function test_el_cliente_no_ve_documentos_de_solicitudes_ni_recogidas_de_otros_clientes(): void
