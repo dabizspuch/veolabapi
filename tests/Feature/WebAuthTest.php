@@ -618,10 +618,16 @@ class WebAuthTest extends TestCase
         // El email antiguo ya no entra
         $this->entrarTecnico()->assertUnauthorized();
 
+        // La persona anterior tenía las notificaciones activadas en su móvil
+        $endpoint = 'https://fcm.googleapis.com/fcm/send/anterior';
+        WebPush::create(['web_usuario_id' => WebUsuario::where('email', 'tecnico@ejemplo.com')->value('id'), 'endpoint' => $endpoint,
+            'endpoint_hash' => WebPush::hash($endpoint), 'p256dh' => 'p', 'auth' => 'a']);
+
         // El nuevo pide enlace: es la misma cuenta, con el email cambiado
         $this->pedirEnlace('tecnico.nuevo@ejemplo.com')->assertStatus(202);
         $cuenta = WebUsuario::where('usuario_codigo', 'tecnico1')->sole();
         $this->assertSame('tecnico.nuevo@ejemplo.com', $cuenta->email);
+        $this->assertSame(0, WebPush::count());
         Mail::assertSent(WebEnlaceMail::class, fn ($mail) => $mail->hasTo('tecnico.nuevo@ejemplo.com'));
 
         // Puede ser otra persona (usuario reutilizado): la contraseña y los enlaces de la anterior no valen

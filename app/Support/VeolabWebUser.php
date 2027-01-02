@@ -136,11 +136,13 @@ class VeolabWebUser
             ]);
         // El laboratorio ha cambiado el email del usuario de Veolab: puede ser otra persona (un
         // usuario reutilizado), así que la contraseña, el «recordar» y los enlaces pendientes de la
-        // anterior dejan de valer (y con la huella de la contraseña, también sus sesiones abiertas)
+        // anterior dejan de valer (y con la huella de la contraseña, también sus sesiones abiertas).
+        // Y sus dispositivos: seguirían recibiendo las notificaciones del nuevo
         if ($cuenta->exists && $cuenta->email !== $email) {
             $cuenta->password = null;
             $cuenta->setRememberToken(Str::random(60));
             WebEnlace::anularPendientes($cuenta);
+            $cuenta->suscripcionesPush()->delete();
         }
         $cuenta->email = $email;
         $cuenta->save();
